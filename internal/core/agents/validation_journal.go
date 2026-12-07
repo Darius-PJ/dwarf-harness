@@ -134,6 +134,9 @@ func (s *Service) commitValidationLocked(ctx context.Context, command uuid.UUID,
 			if err != nil {
 				return err
 			}
+			if err := s.guardLauncherMatch(ctx, reads, commandMatch{command: ledger.Command{CommandID: command}}, s.p.through); err != nil {
+				return err
+			}
 			match, err := s.findCommand(ctx, reads, command, 0, s.p.through)
 			if err != nil {
 				return err
