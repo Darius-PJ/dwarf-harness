@@ -222,8 +222,13 @@ func validationWait(t *testing.T, f *validationFixture, id uuid.UUID) session.Va
 		}
 		f.service.mu.Lock()
 		live := f.service.validation.live[id]
+		ended := f.service.p.validation.requests[id].ending != nil
 		f.service.mu.Unlock()
 		if live == nil {
+			if ended {
+				// Completion may have committed after the status read.
+				continue
+			}
 			t.Fatalf("nonterminal request lost its reservation: %+v", view)
 		}
 		select {
