@@ -42,8 +42,8 @@ type ValidationHook struct {
 	Event  string `json:"event"`
 }
 
-// CheckSpec's common identity precedes its adapter's closed member set. V1
-// defines only go-test-json/1; Package selects one package, never a pattern.
+// CheckSpec's common identity precedes its adapter's closed member set.
+// Package selects one package directory, never a pattern.
 type CheckSpec struct {
 	CheckID          string                    `json:"check_id"`
 	Adapter          string                    `json:"adapter"`
@@ -51,6 +51,8 @@ type CheckSpec struct {
 	ExecutableID     string                    `json:"executable_id"`
 	Package          string                    `json:"package"`
 	WorkingDirectory string                    `json:"working_directory"`
+	PytestConfig     string                    `json:"pytest_config,omitempty"`
+	ImportRoots      []string                  `json:"import_roots,omitempty"`
 	DefiningFiles    []ValidationFile          `json:"defining_files"`
 	Inventory        []ValidationInventoryNode `json:"inventory"`
 	Canary           ValidationCanarySpec      `json:"canary"`
@@ -95,20 +97,21 @@ type EnvironmentPolicy struct {
 }
 
 type EnvironmentSpec struct {
-	EnvironmentID            string               `json:"environment_id"`
-	OS                       string               `json:"os"`
-	Arch                     string               `json:"arch"`
-	ExecutableID             string               `json:"executable_id"`
-	ExecutablePath           string               `json:"executable_path"`
-	ExecutableSHA256         Digest               `json:"executable_sha256"`
-	ToolchainVersion         string               `json:"toolchain_version"`
-	ToolchainRoot            string               `json:"toolchain_root"`
-	ToolchainManifestSHA256  Digest               `json:"toolchain_manifest_sha256"`
-	DependencyManifestSHA256 Digest               `json:"dependency_manifest_sha256"`
-	LockFiles                []ValidationFile     `json:"lock_files"`
-	Variables                []ValidationVariable `json:"variables"`
-	GOMAXPROCS               int64                `json:"gomaxprocs"`
-	MemoryReservationBytes   int64                `json:"memory_reservation_bytes"`
+	EnvironmentID            string                 `json:"environment_id"`
+	OS                       string                 `json:"os"`
+	Arch                     string                 `json:"arch"`
+	ExecutableID             string                 `json:"executable_id"`
+	ExecutablePath           string                 `json:"executable_path"`
+	ExecutableSHA256         Digest                 `json:"executable_sha256"`
+	ToolchainVersion         string                 `json:"toolchain_version"`
+	ToolchainRoot            string                 `json:"toolchain_root"`
+	ToolchainManifestSHA256  Digest                 `json:"toolchain_manifest_sha256"`
+	DependencyManifestSHA256 Digest                 `json:"dependency_manifest_sha256"`
+	LockFiles                []ValidationFile       `json:"lock_files"`
+	Variables                []ValidationVariable   `json:"variables"`
+	GOMAXPROCS               int64                  `json:"gomaxprocs,omitempty"`
+	Python                   *PythonEnvironmentSpec `json:"python,omitempty"`
+	MemoryReservationBytes   int64                  `json:"memory_reservation_bytes"`
 }
 
 // Value is a pointer so an explicitly empty literal is distinct from absence.
@@ -382,11 +385,23 @@ func readCheckSpec(m *members) CheckSpec {
 	if m.err != nil {
 		return p
 	}
-	if p.Adapter != "go-test-json" || p.AdapterVersion != 1 {
+	if p.AdapterVersion != 1 {
 		m.err = ErrUnsupportedValidation
 		return p
 	}
-	validationClosed(m, "check_id", "adapter", "adapter_version", "executable_id", "package", "working_directory", "defining_files", "inventory", "canary", "environment_id", "network_grant_refs", "secret_grant_refs", "wall_ms", "output_bytes", "processes")
+	switch p.Adapter {
+	case "go-test-json":
+		validationClosed(m, "check_id", "adapter", "adapter_version", "executable_id", "package", "working_directory", "defining_files", "inventory", "canary", "environment_id", "network_grant_refs", "secret_grant_refs", "wall_ms", "output_bytes", "processes")
+	case "pytest-junit":
+		validationClosed(m, "check_id", "adapter", "adapter_version", "executable_id", "package", "working_directory", "pytest_config", "import_roots", "defining_files", "inventory", "canary", "environment_id", "network_grant_refs", "secret_grant_refs", "wall_ms", "output_bytes", "processes")
+		p.PytestConfig, _ = m.optionalText("pytest_config")
+		if _, ok := m.get("import_roots", false); ok {
+			p.ImportRoots = readScopedStrings(m, "import_roots")
+		}
+	default:
+		m.err = ErrUnsupportedValidation
+		return p
+	}
 	p.ExecutableID = m.text("executable_id")
 	p.Package = m.text("package")
 	p.WorkingDirectory = m.text("working_directory")
@@ -413,16 +428,32 @@ func readValidationVariable(m *members) ValidationVariable {
 	return p
 }
 
-func readEnvironmentSpec(m *members) EnvironmentSpec {
-	validationClosed(m, "environment_id", "os", "arch", "executable_id", "executable_path", "executable_sha256", "toolchain_version", "toolchain_root", "toolchain_manifest_sha256", "dependency_manifest_sha256", "lock_files", "variables", "gomaxprocs", "memory_reservation_bytes")
-	return EnvironmentSpec{
+func readEnvironmentSpec(m *members, schema int64) EnvironmentSpec {
+	_, python := m.get("python", false)
+	python = python && schema == 2
+	variant := "gomaxprocs"
+	if python {
+		variant = "python"
+	}
+	validationClosed(m, "environment_id", "os", "arch", "executable_id", "executable_path", "executable_sha256", "toolchain_version", "toolchain_root", "toolchain_manifest_sha256", "dependency_manifest_sha256", "lock_files", "variables", variant, "memory_reservation_bytes")
+	p := EnvironmentSpec{
 		EnvironmentID: m.text("environment_id"), OS: m.text("os"), Arch: m.text("arch"),
 		ExecutableID: m.text("executable_id"), ExecutablePath: m.text("executable_path"), ExecutableSHA256: m.digest("executable_sha256"),
 		ToolchainVersion: m.text("toolchain_version"), ToolchainRoot: m.text("toolchain_root"),
 		ToolchainManifestSHA256: m.digest("toolchain_manifest_sha256"), DependencyManifestSHA256: m.digest("dependency_manifest_sha256"),
 		LockFiles: readScopedObjects(m, "lock_files", readValidationFile), Variables: readScopedObjects(m, "variables", readValidationVariable),
-		GOMAXPROCS: m.nat("gomaxprocs", true), MemoryReservationBytes: m.nat("memory_reservation_bytes", true),
 	}
+	if python {
+		value := graphObject(m, "python", func(b *members) PythonEnvironmentSpec {
+			validationClosed(b, "pytest_version", "cpu_units")
+			return PythonEnvironmentSpec{PytestVersion: b.text("pytest_version"), CPUUnits: b.nat("cpu_units", true)}
+		})
+		p.Python = &value
+	} else {
+		p.GOMAXPROCS = m.nat("gomaxprocs", true)
+	}
+	p.MemoryReservationBytes = m.nat("memory_reservation_bytes", true)
+	return p
 }
 
 // LoadWorkspaceChecks validates the closed configuration and hashes its exact
@@ -462,12 +493,14 @@ func LoadEnvironmentPolicy(js []byte) (EnvironmentPolicy, Digest, error) {
 		if m.err != nil {
 			return m.err
 		}
-		if err := validationHeader(p.Format, p.Schema, EnvironmentPolicyFormat); err != nil {
+		if err := p.checkHeader(); err != nil {
 			return err
 		}
 		validationClosed(m, "format", "schema", "workspace_id", "revision", "environments")
 		p.WorkspaceID, p.Revision = m.id("workspace_id"), m.nat("revision", true)
-		p.Environments = readScopedObjects(m, "environments", readEnvironmentSpec)
+		p.Environments = readScopedObjects(m, "environments", func(b *members) EnvironmentSpec {
+			return readEnvironmentSpec(b, p.Schema)
+		})
 		return p.check()
 	})
 	if err != nil {
@@ -506,8 +539,15 @@ func (p WorkspaceChecks) check() error {
 	return nil
 }
 
+func (p EnvironmentPolicy) checkHeader() error {
+	if p.Format != EnvironmentPolicyFormat || (p.Schema != 1 && p.Schema != 2) {
+		return ErrUnsupportedValidation
+	}
+	return nil
+}
+
 func (p EnvironmentPolicy) check() error {
-	if err := validationHeader(p.Format, p.Schema, EnvironmentPolicyFormat); err != nil {
+	if err := p.checkHeader(); err != nil {
 		return err
 	}
 	if !isV7(p.WorkspaceID) || p.Revision <= 0 || len(p.Environments) == 0 {
@@ -516,6 +556,9 @@ func (p EnvironmentPolicy) check() error {
 	for i, e := range p.Environments {
 		if i > 0 && p.Environments[i-1].EnvironmentID >= e.EnvironmentID {
 			return errors.New("environment order")
+		}
+		if p.Schema == 1 && e.Python != nil {
+			return errors.New("python member in schema-1 environment policy")
 		}
 		if err := e.check(); err != nil {
 			return err
@@ -559,20 +602,31 @@ func (p CheckSpec) InventoryPreimage() (json.RawMessage, error) {
 }
 
 func (p CheckSpec) check() error {
-	if p.Adapter != "go-test-json" || p.AdapterVersion != 1 {
+	if p.AdapterVersion != 1 {
+		return ErrUnsupportedValidation
+	}
+	invalid := "invalid Go check specification"
+	var validMembers bool
+	switch p.Adapter {
+	case "go-test-json":
+		validMembers = p.PytestConfig == "" && p.ImportRoots == nil && validationInventory(p.Inventory)
+	case "pytest-junit":
+		invalid = "invalid pytest check specification"
+		validMembers = validationPytestOptions(p) && validationPytestInventory(p.Inventory, p.Package)
+	default:
 		return ErrUnsupportedValidation
 	}
 	if !scopedToken(p.CheckID) || !scopedToken(p.ExecutableID) || !validationPackage(p.Package) ||
 		!validationDirectory(p.WorkingDirectory) || !validationFiles(p.DefiningFiles) ||
-		!validationInventory(p.Inventory) || !scopedToken(p.EnvironmentID) ||
+		!validMembers || !scopedToken(p.EnvironmentID) ||
 		!scopedIDs(p.NetworkGrantRefs, true) || !scopedIDs(p.SecretGrantRefs, true) ||
 		p.WallMS <= 0 || p.OutputBytes <= 0 || p.Processes <= 0 {
-		return errors.New("invalid Go check specification")
+		return errors.New(invalid)
 	}
 	if len(p.NetworkGrantRefs) != 0 || len(p.SecretGrantRefs) != 0 {
 		return ErrUnsupportedValidation
 	}
-	if err := p.Canary.check(); err != nil {
+	if err := p.Canary.check(p.Adapter); err != nil {
 		return err
 	}
 	for _, f := range p.DefiningFiles {
@@ -582,7 +636,7 @@ func (p CheckSpec) check() error {
 		}
 	}
 	for _, n := range p.Inventory {
-		if strings.HasPrefix(strings.SplitN(n.Name, "/", 2)[0], "TestDwarfCanary") {
+		if p.Adapter == "go-test-json" && strings.HasPrefix(strings.SplitN(n.Name, "/", 2)[0], "TestDwarfCanary") {
 			return errors.New("canary collides with inventory")
 		}
 	}
@@ -603,8 +657,14 @@ func (p EnvironmentSpec) check() error {
 	if !scopedToken(p.EnvironmentID) || !scopedToken(p.OS) || !scopedToken(p.Arch) || !scopedToken(p.ExecutableID) ||
 		!validationAbsolutePath(p.ExecutablePath) || !validationAbsolutePath(p.ToolchainRoot) ||
 		!validationText(p.ToolchainVersion) || !validationDigests(p.ExecutableSHA256, p.ToolchainManifestSHA256, p.DependencyManifestSHA256) ||
-		!validationFiles(p.LockFiles) || p.Variables == nil || p.GOMAXPROCS <= 0 || p.MemoryReservationBytes <= 0 {
+		!validationFiles(p.LockFiles) || p.Variables == nil || p.ValidationCPUUnits() <= 0 || p.MemoryReservationBytes <= 0 {
 		return errors.New("invalid validation environment")
+	}
+	if p.Python != nil {
+		if p.GOMAXPROCS != 0 || !validationText(p.Python.PytestVersion) || len(p.LockFiles) == 0 {
+			return errors.New("invalid Python validation environment")
+		}
+		return p.checkVariables()
 	}
 	mod := false
 	for _, f := range p.LockFiles {
@@ -631,7 +691,17 @@ func validationIdentifier(s string) bool {
 	return true
 }
 
-func (p ValidationCanarySpec) check() error {
+func (p ValidationCanarySpec) check(adapter string) error {
+	if adapter == "pytest-junit" {
+		if p.Protocol != "pytest-fail-v1" || p.TemplateKind != "pytest-assert-v1" {
+			return ErrUnsupportedValidation
+		}
+		if p.PackageName != "pytest" || p.File != "dwarf_canary_v1.py" ||
+			p.TestName != "test_dwarf_canary_v1" || p.TemplateSHA256 == (Digest{}) {
+			return errors.New("invalid pytest canary specification")
+		}
+		return nil
+	}
 	if p.Protocol != "go-fail-v1" || p.TemplateKind != "testing-error-v1" {
 		return ErrUnsupportedValidation
 	}
@@ -645,14 +715,22 @@ func (p ValidationCanarySpec) check() error {
 func (p EnvironmentSpec) checkVariables() error {
 	seen := map[string]bool{}
 	systemRoot := false
+	runPaths := []string{"home", "temp", "gocache", "gopath", "gomodcache", "gotmp"}
+	if p.Python != nil {
+		runPaths = runPaths[:2]
+	}
 	for i, v := range p.Variables {
 		name := strings.ToUpper(v.Name)
 		if !validationIdentifier(v.Name) || (i > 0 && p.Variables[i-1].Name >= v.Name) || seen[name] {
 			return errors.New("environment variables are not uniquely name-sorted")
 		}
 		seen[name] = true
-		if strings.HasPrefix(name, "GO") || strings.HasPrefix(name, "CGO_") ||
-			slices.Contains([]string{"PATH", "TMP", "TEMP", "TMPDIR", "HOME", "USERPROFILE"}, name) {
+		reserved := strings.HasPrefix(name, "GO") || strings.HasPrefix(name, "CGO_")
+		if p.Python != nil {
+			reserved = strings.HasPrefix(name, "PYTHON") || strings.HasPrefix(name, "PYTEST") ||
+				strings.HasPrefix(name, "PIP") || name == "VIRTUAL_ENV"
+		}
+		if reserved || slices.Contains([]string{"PATH", "TMP", "TEMP", "TMPDIR", "HOME", "USERPROFILE"}, name) {
 			return errors.New("reserved environment variable")
 		}
 		if (v.Value == nil) == (v.RunPath == "") {
@@ -667,7 +745,7 @@ func (p EnvironmentSpec) checkVariables() error {
 					return errors.New("control byte in environment value")
 				}
 			}
-		} else if !slices.Contains([]string{"home", "temp", "gocache", "gopath", "gomodcache", "gotmp"}, v.RunPath) {
+		} else if !slices.Contains(runPaths, v.RunPath) {
 			return errors.New("unknown environment run_path")
 		}
 		if p.OS == "windows" && (name == "SYSTEMROOT" || name == "WINDIR") {

@@ -1,0 +1,1 @@
+{"schema":1,"inventory":[{"package":"./tests","name":"tests/test_sample.py::test_add[1-2]","expected":"passed"},{"package":"./tests","name":"tests/test_sample.py::test_plain","expected":"passed"}]}
