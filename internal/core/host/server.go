@@ -260,6 +260,17 @@ func (c *connection) enqueue(message outbound) {
 	c.cancel()
 	_ = c.conn.Close()
 }
+
+// Reserve half the resource budget for replies while stream output is blocked.
+// Five agents need ten close/attach RPCs, five event pumps, one command worker
+// and one host watch: at most 17 concurrent requests/waits. Conservatively,
+// their request/reply pairs (34), five new streams, five wait tokens and seven
+// serial RPC handoffs charge 51 slots. Existing streams, tokens and pending
+// waits already count against the stream allowance; they are not free slots.
+// The 64-slot reserve covers that burst, not arbitrary request fanout. Once
+// wider pressure reaches MaxResources, enqueue still closes the connection.
+const streamResponseReserve = launcher.MaxResources / 2
+
 func (c *connection) streamOutput(message outbound) bool {
 	for {
 		c.resources.Lock()
@@ -267,7 +278,7 @@ func (c *connection) streamOutput(message outbound) bool {
 			c.resources.Unlock()
 			return false
 		}
-		if c.resourceCount() < launcher.MaxResources {
+		if c.resourceCount() < launcher.MaxResources-streamResponseReserve {
 			c.output <- message
 			c.queued++
 			c.resources.Unlock()

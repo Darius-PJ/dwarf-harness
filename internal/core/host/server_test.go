@@ -204,3 +204,176 @@ func TestHostDispatch(t *testing.T) {
 		t.Fatal("read or protocol refusal appended a command")
 	}
 }
+
+// Done is consulted by streamOutput only after it has exhausted its allowance.
+// Observing that wait avoids a scheduler-dependent number of queued deltas.
+type streamWaitContext struct {
+	context.Context
+	waiting chan struct{}
+}
+
+func (c streamWaitContext) Done() <-chan struct{} {
+	select {
+	case c.waiting <- struct{}{}:
+	default:
+	}
+	return c.Context.Done()
+}
+
+func TestStreamLeavesResponseRoom(t *testing.T) {
+	t.Parallel()
+	owner, err := localipc.CurrentOwner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	colonyID, hostID := uuid.NewV7(), uuid.NewV7()
+	listener, err := owner.Listen(colonyID, hostID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	root := t.TempDir()
+	if err := owner.PrepareRun(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.Publish(root, colonyID, hostID, listener.Endpoint()); err != nil {
+		t.Fatal(err)
+	}
+	discovery, err := owner.ReadDiscovery(root, colonyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted := make(chan *localipc.Conn, 1)
+	acceptError := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		accepted <- conn
+		acceptError <- err
+	}()
+	client, err := owner.Dial(discovery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	server := <-accepted
+	if err := <-acceptError; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	waiting := make(chan struct{}, 1)
+	c := &connection{
+		host: &Host{status: launcher.HostStatusResult{HostID: hostID, ColonyID: colonyID, State: "ready", LifecycleRevision: 3}},
+		conn: server, decoder: launcher.NewServerDecoder(), next: 1,
+		ctx: streamWaitContext{Context: ctx, waiting: waiting}, cancel: cancel,
+		output: make(chan outbound, launcher.MaxResources), rpcs: map[int64]struct{}{}, resourceChanged: make(chan struct{}),
+	}
+	handshake := make(chan bool, 1)
+	go func() { handshake <- c.handshake(false) }()
+	hello := launcher.Hello{Kind: "hello", Versions: []int64{launcher.DraftVersion}, Profile: "base", ColonyID: colonyID, ConnectionID: uuid.NewV7()}
+	raw, err := launcher.Encode(hello, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := localipc.WriteFrame(client, raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := localipc.ReadFrame(client, true); err != nil {
+		t.Fatal(err)
+	}
+	if !<-handshake {
+		t.Fatal("handshake refused")
+	}
+	request := func(rpc int64) {
+		t.Helper()
+		r := launcher.Request{Envelope: launcher.Envelope{Version: launcher.DraftVersion, ConnectionID: hello.ConnectionID, Seq: rpc, Kind: "request"}, RPCID: rpc, Operation: "host.status", Arguments: launcher.HostStatus{}}
+		raw, err := launcher.Encode(r, "")
+		if err == nil {
+			err = localipc.WriteFrame(client, raw)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err = localipc.ReadFrame(server, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		message, err := c.decoder.Decode(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.resources.Lock()
+		c.rpcs[rpc] = struct{}{}
+		c.resources.Unlock()
+		c.dispatch(message.(launcher.Request))
+	}
+	produced := make(chan struct{})
+	const deltas = 2 * launcher.MaxResources
+	turnID, subscriptionID := uuid.NewV7(), uuid.NewV7()
+	go func() {
+		defer close(produced)
+		for i := range deltas {
+			if !c.streamOutput(outbound{delta: &launcher.TextDelta{SubscriptionID: subscriptionID, TurnID: turnID, Index: int64(i + 1), Text: "live"}}) {
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() { cancel(); <-produced })
+	// No output reader runs until the real producer is blocked on capacity.
+	select {
+	case <-waiting:
+	case <-ctx.Done():
+		t.Fatal("stream did not reach backpressure:", ctx.Err())
+	}
+	request(1)
+	if ctx.Err() != nil {
+		t.Fatal("stream backpressure closed the connection when a response became due")
+	}
+	written := make(chan error, 1)
+	go func() {
+		for range deltas + 1 {
+			message := <-c.output
+			if err := c.write(message); err != nil {
+				written <- err
+				return
+			}
+			c.outputWritten(message)
+		}
+		written <- nil
+	}()
+	foundResponse := false
+	for range deltas + 1 {
+		raw, err := localipc.ReadFrame(client, true)
+		if err != nil {
+			t.Fatal("connection lost while draining stream and response:", err)
+		}
+		message, err := launcher.Decode(raw, "host.status")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response, ok := message.(launcher.Response); ok {
+			if response.RPCID != 1 || response.Code != launcher.OK || foundResponse {
+				t.Fatalf("response behind stream: %#v", response)
+			}
+			foundResponse = true
+		}
+	}
+	if err := <-written; err != nil {
+		t.Fatal(err)
+	}
+	<-produced
+	if !foundResponse {
+		t.Fatal("stream drained without the due response")
+	}
+	// Reserving response room must not remove the unread-request flood limit.
+	for rpc := int64(2); rpc < 2+2*launcher.MaxResources && ctx.Err() == nil; rpc++ {
+		request(rpc)
+	}
+	if ctx.Err() == nil {
+		t.Fatal("unread responses no longer bound a flooding connection")
+	}
+	if _, err := localipc.ReadFrame(client, true); !errors.Is(err, io.EOF) {
+		t.Fatal("flooding connection was not closed:", err)
+	}
+}

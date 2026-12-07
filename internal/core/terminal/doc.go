@@ -21,9 +21,9 @@
 //
 // Run serves the given Sessions. Plain text sends message.send to the
 // selected context with fresh command and turn IDs; /context <agent>
-// <context>, /status <turn>, /cancel <turn>, /service [agent], /outages,
-// /send <command JSON>, /shutdown and /quit are the commands, and any other
-// /command refuses locally. /send decodes one strict schema-1 command
+// <context>, /status <turn>, /final <turn>, /cancel <turn>, /service [agent],
+// /outages, /send <command JSON>, /shutdown and /quit are the commands, and any
+// other /command refuses locally. /send decodes one strict schema-1 command
 // (DecodeCommand) whose JSON escapes carry multiline text and artifact
 // references; nothing is shell-evaluated. It accepts expected only on
 // message.send, turn.cancel and promotion.request, and passes it unchanged.
@@ -35,6 +35,29 @@
 // never the current selection, and escapes controls, ANSI and OSC sequences,
 // carriage returns, format characters and invalid UTF-8 while keeping
 // printable Unicode; each line of multiline text is labelled.
+// /final verifies turn.status and reads FinalText in the same worker job,
+// using the turn's recorded origin when known, otherwise the selection. A
+// wrong origin is refused, never relabelled; unfinished turns have no answer.
+// These reads start no model call.
+//
+// Attach takes one authorized Snapshot per agent before ready. Each row prints
+// its context, eligibility, service, active turns, latest result and validations.
+// Last-result lines carry the full turn ID and source sequence, offer /final,
+// and never replay old answer text automatically. A snapshot through_seq=H line
+// precedes the event pump at H. Snapshot failures print snapshot_failed (or
+// recovery_unavailable for invalid_command) and start no pump or head fallback.
+// Code maps wire failures before Describe, including client conversion failures.
+// Cursors belong to the output runner, keyed by agent and execution session,
+// and advance only after a page's events are applied, including empty pages.
+// Only cursor_gap clears the position and takes one recovery snapshot in the
+// pump. A failed snapshot or a second gap before any page stops that stream;
+// other stream errors stop without recovery. Restart the view to attach again.
+// A recovery snapshot settles tracked turns present as its latest results.
+//
+// Refused mutations carrying MutationView print their request ID, state,
+// binding and available native sequences and turn ID under the request's
+// origin. They are never described as applied; resolved successes keep the
+// ordinary command line.
 //
 // Held sends show session.ErrEligibilityHeld's fixed class and the copied gate's
 // state, reason, version, operation and through-sequence. The same gate appears
@@ -67,8 +90,12 @@
 // selection. Provisional text prints as "live (provisional):" and is never the
 // answer; after the recorded ending and the end of provisional text, a
 // finished turn's durable answer prints as "final (durable):" from
-// Session.FinalText. A subscription that falls behind reattaches and prints
-// only the suffix beyond what it displayed. Turns recovered from an earlier
+// Session.FinalText. Each turnState counts accepted live bytes, including a
+// pending partial line. Only ErrReattachRequired takes a new live snapshot,
+// printing its suffix beyond that count. A shorter still-live snapshot prints
+// live_reset and replaces the provisional segment; an ended turn's empty
+// snapshot is not a reset. Other typed ends stop with their cause, except
+// ErrFinished and ErrClosed, which stay silent. Turns recovered from an earlier
 // run show as unresumable; no resume is offered.
 //
 // An interrupt while the selected context has an active turn requests its

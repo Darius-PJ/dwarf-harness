@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"uuid"
+
+	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
 )
 
 // Model and tool text reach the owner's terminal; a control sequence there
@@ -34,5 +36,23 @@ func TestTerminalRender(t *testing.T) {
 	want := label + " final (durable): plain é漢字🙂\\u001b[2J\\u001b]0;title\\u0007\\rover\\u009b31m\\u202edesrever\\u007f\\tend\\xff"
 	if lines[0] != want || lines[1] != label+" final (durable): second line" || lines[2] != label+" final (durable):" || lines[3] != label+" final (durable): fourth" {
 		t.Fatalf("printable text changed or escapes are ambiguous: %q", got)
+	}
+}
+
+func TestValidationVisibilityLines(t *testing.T) {
+	t.Parallel()
+	ids := lineIDs{agent: uuid.NewV7(), context: uuid.NewV7()}
+	v := session.ValidationView{ValidationID: uuid.NewV7(), State: "ended", Visibility: "sealed", Gate: "failed", Reason: "check_failed", Checks: []session.ValidationCheckView{{CheckID: "private-check", Outcome: "failed"}}, Incident: &session.ValidationIncidentView{IncidentID: uuid.NewV7(), Version: 2, FailureGrade: "reproducible"}}
+	sealed := renderValidationView(ids, v)
+	fields := strings.Fields(sealed)
+	if len(fields) != 5 || fields[0] != ids.label() || fields[1] != "validation" || fields[2] != "id="+v.ValidationID.String() || fields[3] != "state=ended" || fields[4] != "visibility=sealed" {
+		t.Fatalf("sealed validation disclosed more than identity and lifecycle: %q", sealed)
+	}
+	v.Visibility = "released"
+	released := renderValidationView(ids, v)
+	for _, field := range []string{"incident_id=" + v.Incident.IncidentID.String(), "incident_version=2", "failure_grade=reproducible"} {
+		if !strings.Contains(released, field) {
+			t.Fatalf("released validation omitted %s: %q", field, released)
+		}
 	}
 }

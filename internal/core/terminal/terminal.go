@@ -19,9 +19,10 @@ import (
 
 // Agent is one registered agent's Session and the contexts the host enabled.
 type Agent struct {
-	AgentID  uuid.UUID
-	Session  session.Session
-	Contexts []Context
+	AgentID   uuid.UUID
+	SessionID uuid.UUID
+	Session   session.Session
+	Contexts  []Context
 }
 
 // Context is an enabled context and its public display title.
@@ -43,6 +44,8 @@ type Config struct {
 	// Describe maps a Core error to fixed text without paths, values or
 	// locators; nil prints only "refused".
 	Describe func(error) string
+	// Code returns a safe wire error token, or empty for a native error.
+	Code func(error) string
 	// Shutdown is the explicit host control. Leaving a view never calls it.
 	Shutdown        func(context.Context, func(string)) error
 	ConnectionDone  <-chan struct{}
@@ -65,6 +68,8 @@ type runner struct {
 	titles   map[uuid.UUID]string
 	selected lineIDs
 	turns    map[uuid.UUID]*turnState
+	origins  map[uuid.UUID]lineIDs
+	cursors  map[cursorKey]eventCursor
 	paused   bool
 	finals   int
 	inflight int
@@ -79,10 +84,23 @@ type runner struct {
 type turnState struct {
 	ids        lineIDs
 	live       []byte
+	shown      int
 	liveDone   bool
 	ended      bool
 	outcome    string
 	finalAsked bool
+}
+
+type cursorKey struct{ agent, session uuid.UUID }
+
+type eventCursor struct {
+	through uint64
+	have    bool
+}
+
+type finalAnswer struct {
+	state, text string
+	finished    bool
 }
 
 type outageJoin struct {
@@ -100,6 +118,7 @@ type job struct {
 	command session.Command
 	ids     lineIDs
 	notice  session.Event
+	final   bool
 }
 
 type input struct {
@@ -116,6 +135,8 @@ const liveLineBytes = 160
 // Interactive mutations read their expectation before entering the worker queue.
 func Run(ctx context.Context, cfg Config) error {
 	r := &runner{cfg: cfg, notes: make(chan func()), jobs: make(chan job), resume: make(chan struct{}, 1), agents: map[uuid.UUID]*Agent{}, owners: map[uuid.UUID]uuid.UUID{}, titles: map[uuid.UUID]string{}, turns: map[uuid.UUID]*turnState{}}
+	r.origins = make(map[uuid.UUID]lineIDs)
+	r.cursors = make(map[cursorKey]eventCursor)
 	valid := len(cfg.Agents) != 0 && cfg.Input != nil && cfg.Output != nil
 	for i := range cfg.Agents {
 		a := &cfg.Agents[i]
@@ -150,7 +171,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	first := cfg.Agents[0]
 	r.selected = lineIDs{agent: first.AgentID, context: first.Contexts[0].ContextID}
-	r.say(lineIDs{}, "ready", "selected "+r.selected.label()+" "+r.titles[r.selected.context]+"; commands: /context <agent> <context>, /status <turn>, /cancel <turn>, /send <command JSON>, /shutdown, /quit")
+	r.say(lineIDs{}, "ready", "selected "+r.selected.label()+" "+r.titles[r.selected.context]+"; commands: /context <agent> <context>, /status <turn>, /final <turn>, /cancel <turn>, /send <command JSON>, /shutdown, /quit")
 	// Leaving first finishes the commands already read and the durable
 	// answers already being fetched, so a script's last lines and an answer
 	// that ended just before /quit are not dropped. Another interrupt leaves
@@ -207,35 +228,79 @@ func Run(ctx context.Context, cfg Config) error {
 	return r.written
 }
 
-// start lists each enabled context, attaches every active turn and starts the
-// agent's event stream at the high-water of its first status query.
+// start takes one authorized snapshot, renders it, then starts the event
+// stream at that snapshot's height. A failed snapshot has no head fallback.
 func (r *runner) start(a *Agent) {
-	var cursor uint64
-	for i, c := range a.Contexts {
-		ids := lineIDs{agent: a.AgentID, context: c.ContextID}
-		r.say(ids, "context", c.Title)
-		result, err := a.Session.Do(r.ctx, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: c.ContextID, Operation: "context.status", Arguments: session.ContextStatus{}})
-		view, ok := result.Data.(session.ContextView)
-		if err != nil || !ok {
-			r.say(ids, "refused:", "context.status "+r.describe(err))
-			continue
+	snapshot, err := a.Session.Snapshot(r.ctx)
+	if err != nil {
+		r.snapshotFailed(a, err)
+		return
+	}
+	r.snapshot(a, snapshot)
+	r.wg.Add(1)
+	go r.pump(a)
+}
+
+func (r *runner) snapshot(a *Agent, snapshot session.Snapshot) {
+	for _, row := range snapshot.Contexts {
+		ids := lineIDs{agent: row.AgentID, context: row.ContextID}
+		r.say(ids, "context", row.Title)
+		r.eligibilityView(ids, row.View.Eligibility)
+		if row.View.Service != nil {
+			r.writeService(renderServiceView(*row.View.Service) + renderServiceRecovery(row.View.Service.Recovery))
 		}
-		if i == 0 {
-			cursor = view.ThroughSequence
-		}
-		r.eligibilityView(ids, view.Eligibility)
-		if view.Service != nil {
-			r.writeService(renderServiceView(*view.Service) + renderServiceRecovery(view.Service.Recovery))
-		}
-		for _, turn := range view.Turns {
-			r.turnView(lineIDs{agent: a.AgentID, context: c.ContextID, turn: turn.TurnID}, turn)
+		for _, turn := range row.View.Turns {
+			turnIDs := lineIDs{agent: row.AgentID, context: row.ContextID, turn: turn.TurnID}
+			r.turnView(turnIDs, turn)
 			if turn.State != "recovery_pending" {
-				r.track(lineIDs{agent: a.AgentID, context: c.ContextID, turn: turn.TurnID})
+				r.track(turnIDs)
 			}
 		}
+		if last := row.LastTurn; last != nil {
+			turnIDs := lineIDs{agent: row.AgentID, context: row.ContextID, turn: last.TurnID}
+			r.origins[last.TurnID] = turnIDs
+			v := last.Result
+			r.say(turnIDs, "last-result", fmt.Sprintf("turn=%s sequence=%d outcome=%s reason=%s model_calls=%d tool_dispatches=%d; next: /final %s", last.TurnID, last.Sequence, v.Outcome, v.Reason, v.ModelCalls, v.ToolDispatches, last.TurnID))
+			if t := r.turns[last.TurnID]; t != nil {
+				t.ended, t.outcome = true, v.Outcome
+				r.settle(t)
+			}
+		}
+		for _, validation := range row.Validations {
+			r.writeService(renderValidationView(ids, validation))
+		}
 	}
-	r.wg.Add(1)
-	go r.pump(a, cursor)
+	r.say(lineIDs{agent: a.AgentID}, "snapshot", fmt.Sprintf("through_seq=%d", snapshot.ThroughSequence))
+	r.cursors[cursorKey{a.AgentID, a.SessionID}] = eventCursor{through: snapshot.ThroughSequence, have: true}
+}
+
+func (r *runner) snapshotFailed(a *Agent, err error) {
+	if r.ctx.Err() != nil {
+		return
+	}
+	code := ""
+	if r.cfg.Code != nil {
+		code = r.cfg.Code(err)
+	}
+	if code == "" {
+		switch {
+		case errors.Is(err, session.ErrClosed):
+			code = "closed"
+		case errors.Is(err, context.Canceled):
+			code = "cancelled"
+		case errors.Is(err, context.DeadlineExceeded):
+			code = "deadline_exceeded"
+		}
+	}
+	failure := "snapshot_failed"
+	if code == "invalid_command" {
+		failure = "recovery_unavailable"
+	}
+	if code == "" {
+		code = r.describe(err)
+	}
+	cause := HostCauseFor(failure)
+	r.say(lineIDs{agent: a.AgentID}, failure+":", cause.Cause+"; next: "+cause.Next+"; "+code)
 }
 
 // post hands f to the output goroutine; it fails once Run is stopping.
@@ -410,19 +475,19 @@ func (r *runner) line(line string) {
 		}
 		r.selected = lineIDs{agent: agent, context: contextID}
 		r.say(r.selected, "selected", r.titles[contextID])
-	case "/status", "/cancel":
+	case "/status", "/cancel", "/final":
 		turn, ok := parseFieldID(fields, 0, 1)
 		if !ok {
 			r.say(lineIDs{}, "refused:", name+" needs one turn UUID")
 			return
 		}
 		ids := r.selected
-		if t := r.turns[turn]; t != nil {
-			ids = t.ids
+		if origin, known := r.origins[turn]; known {
+			ids = origin
 		}
 		ids.turn = turn
-		if name == "/status" {
-			r.queue(ids, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "turn.status", Arguments: session.TurnStatus{TurnID: turn}})
+		if name == "/status" || name == "/final" {
+			r.pending = append(r.pending, job{session: r.agents[ids.agent].Session, ids: ids, final: name == "/final", command: session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "turn.status", Arguments: session.TurnStatus{TurnID: turn}}})
 		} else {
 			r.prepare(ids, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "turn.cancel", Arguments: session.TurnCancel{TurnID: turn}})
 		}
@@ -465,7 +530,7 @@ func (r *runner) line(line string) {
 		}
 		r.queue(ids, command)
 	default:
-		r.say(lineIDs{}, "refused:", "unknown command; use /context, /status, /cancel, /service, /outages, /send, /shutdown or /quit")
+		r.say(lineIDs{}, "refused:", "unknown command; use /context, /status, /final, /cancel, /service, /outages, /send, /shutdown or /quit")
 	}
 }
 
@@ -521,6 +586,19 @@ func (r *runner) worker() {
 			} else {
 				result, err = j.session.Do(r.ctx, j.command)
 			}
+			if j.final && err == nil {
+				view, ok := result.Data.(session.TurnView)
+				if !ok {
+					err = ErrConfig
+				} else {
+					answer := finalAnswer{state: view.State}
+					if view.Result != nil && view.Result.Outcome == "finished" {
+						answer.finished = true
+						answer.text, err = j.session.FinalText(r.ctx, j.ids.turn)
+					}
+					result.Data = answer
+				}
+			}
 			if !r.post(func() { r.result(j, result, err) }) {
 				return
 			}
@@ -566,6 +644,9 @@ func collectServiceOutages(ctx context.Context, s session.Session, command sessi
 func (r *runner) result(j job, result session.CommandResult, err error) {
 	r.inflight--
 	operation := j.command.Operation
+	if j.final {
+		operation = "/final"
+	}
 	if operation == "host.shutdown" {
 		r.shutting = false
 		if err == nil {
@@ -578,9 +659,28 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 		if view, ok := result.Data.(session.EligibilityView); ok {
 			r.eligibilityView(j.ids, &view)
 		}
+		if view, ok := result.Data.(session.MutationView); ok && view.State != "" {
+			text := fmt.Sprintf("id=%s state=%s binding_sequence=%d", view.RequestID, view.State, view.BindingSequence)
+			if view.TurnID != (uuid.UUID{}) {
+				text += " turn=" + view.TurnID.String()
+			}
+			if view.NativeReceiptSequence != 0 {
+				text += fmt.Sprintf(" native_receipt_sequence=%d", view.NativeReceiptSequence)
+			}
+			if view.NativeEffectSequence != 0 {
+				text += fmt.Sprintf(" native_effect_sequence=%d", view.NativeEffectSequence)
+			}
+			r.say(j.ids, "request", text)
+		}
 		return
 	}
 	switch v := result.Data.(type) {
+	case finalAnswer:
+		if v.finished {
+			r.say(j.ids, "final (durable):", v.text)
+		} else {
+			r.say(j.ids, "final (durable)", "none: state="+v.state)
+		}
 	case session.ValidationView:
 		r.writeService(renderValidationView(j.ids, v))
 	case session.ServiceView:
@@ -692,32 +792,74 @@ func (r *runner) interrupt() {
 	r.exit = true
 }
 
-// pump pages the agent's durable events and waits on Wake, never polling.
-func (r *runner) pump(a *Agent, cursor uint64) {
+// cursor hands a position out only from the output goroutine. The pump never
+// advances its own copy ahead of the displayed page.
+func (r *runner) cursor(key cursorKey) (eventCursor, bool) {
+	answer := make(chan eventCursor, 1)
+	if !r.post(func() { answer <- r.cursors[key] }) {
+		return eventCursor{}, false
+	}
+	select {
+	case cursor := <-answer:
+		return cursor, cursor.have
+	case <-r.ctx.Done():
+		return eventCursor{}, false
+	}
+}
+
+// pump pages durable events and waits on Wake, never polling. Consecutive gaps
+// without an applied page get only one recovery snapshot.
+func (r *runner) pump(a *Agent) {
 	defer r.wg.Done()
+	key := cursorKey{a.AgentID, a.SessionID}
+	recovered := false
 	for {
-		page, err := a.Session.Since(r.ctx, cursor, 128)
+		cursor, ok := r.cursor(key)
+		if !ok {
+			return
+		}
+		page, err := a.Session.Since(r.ctx, cursor.through, 128)
+		if errors.Is(err, session.ErrCursorGap) {
+			if !r.post(func() {
+				r.cursors[key] = eventCursor{}
+				cause := HostCauseFor("cursor_gap")
+				r.say(lineIDs{agent: a.AgentID}, "cursor_gap:", cause.Cause+"; next: "+cause.Next)
+			}) || recovered {
+				return
+			}
+			snapshot, err := a.Session.Snapshot(r.ctx)
+			if err != nil {
+				r.post(func() { r.snapshotFailed(a, err) })
+				return
+			}
+			if !r.post(func() { r.snapshot(a, snapshot) }) {
+				return
+			}
+			recovered = true
+			continue
+		}
 		if err != nil {
 			if r.ctx.Err() == nil {
 				r.post(func() { r.say(lineIDs{agent: a.AgentID}, "refused:", "event stream "+r.describe(err)) })
 			}
 			return
 		}
-		if events := page.Events; len(events) != 0 && !r.post(func() {
-			for _, e := range events {
+		if !r.post(func() {
+			for _, e := range page.Events {
 				r.event(e)
 			}
+			r.cursors[key] = eventCursor{through: page.ThroughSequence, have: true}
 		}) {
 			return
 		}
-		if page.ThroughSequence == cursor {
+		recovered = false
+		if page.ThroughSequence == cursor.through {
 			select {
 			case <-page.Wake:
 			case <-r.ctx.Done():
 				return
 			}
 		}
-		cursor = page.ThroughSequence
 	}
 }
 
@@ -773,6 +915,7 @@ func (r *runner) event(e session.Event) {
 		r.say(ids, "event", text)
 	case ledger.RuntimeTurnResult:
 		r.say(ids, "event", fmt.Sprintf("%s outcome=%s reason=%s model_calls=%d tool_dispatches=%d", e.Type, v.Outcome, v.Reason, v.ModelCalls, v.ToolDispatches))
+		r.origins[ids.turn] = ids
 		t := r.turns[ids.turn]
 		if t == nil {
 			t = &turnState{ids: ids, liveDone: true}
@@ -793,6 +936,7 @@ func (r *runner) queueOutage(event session.Event, outage uuid.UUID) {
 
 // track attaches live text once per turn; the turn keeps its bound IDs.
 func (r *runner) track(ids lineIDs) {
+	r.origins[ids.turn] = ids
 	if r.turns[ids.turn] != nil {
 		return
 	}
@@ -805,19 +949,17 @@ func (r *runner) track(ids lineIDs) {
 // suffix beyond the bytes it already displayed.
 func (r *runner) live(s session.Session, ids lineIDs) {
 	defer r.wg.Done()
-	shown := 0
 	for {
 		snapshot, sub, err := s.LiveText(r.ctx, ids.turn)
 		if err != nil {
 			r.post(func() { r.liveDone(ids, err) })
 			return
 		}
-		if len(snapshot.Text) > shown {
-			text := snapshot.Text[shown:]
-			shown = len(snapshot.Text)
-			if !r.post(func() { r.liveText(ids, text) }) {
-				return
+		if !r.post(func() { r.liveSnapshot(ids, snapshot.Text, sub != nil) }) {
+			if sub != nil {
+				sub.Close()
 			}
+			return
 		}
 		if sub == nil {
 			r.post(func() { r.liveDone(ids, nil) })
@@ -825,7 +967,6 @@ func (r *runner) live(s session.Session, ids lineIDs) {
 		}
 		for delta := range sub.Deltas {
 			text := delta.Text
-			shown += len(text)
 			if !r.post(func() { r.liveText(ids, text) }) {
 				sub.Close()
 				return
@@ -840,11 +981,28 @@ func (r *runner) live(s session.Session, ids lineIDs) {
 	}
 }
 
+func (r *runner) liveSnapshot(ids lineIDs, text string, subscribed bool) {
+	t := r.turns[ids.turn]
+	if t == nil {
+		return
+	}
+	if len(text) < t.shown {
+		if !subscribed {
+			return
+		}
+		cause := HostCauseFor("live_reset")
+		r.say(ids, "live_reset:", cause.Cause+"; next: "+cause.Next)
+		t.live, t.shown = nil, 0
+	}
+	r.liveText(ids, text[t.shown:])
+}
+
 func (r *runner) liveText(ids lineIDs, text string) {
 	t := r.turns[ids.turn]
 	if t == nil {
 		return
 	}
+	t.shown += len(text)
 	t.live = append(t.live, text...)
 	for {
 		end := bytes.IndexByte(t.live, '\n')

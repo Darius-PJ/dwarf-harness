@@ -695,6 +695,7 @@ func TestTerminalIsAView(t *testing.T) {
 	first.until(t, " ready ")
 	child := <-line.notices
 	second := startTerminalProcess(t, line.command(t, "--attach", "--colony-dir", root))
+	second.until(t, " snapshot through_seq=")
 	second.until(t, " ready ")
 	first.send(t, "/quit")
 	firstOutput := first.end(t, 0)
@@ -722,6 +723,7 @@ func TestTerminalIsAView(t *testing.T) {
 		t.Fatal("unknown operations appended native, launcher or provider effects")
 	}
 	third := startTerminalProcess(t, line.command(t, "--attach", "--colony-dir", root))
+	third.until(t, " snapshot through_seq=")
 	third.until(t, " ready ")
 	if !strings.Contains(third.output.String(), child.HostID.String()) || !strings.Contains(third.output.String(), "colony opened:") || !strings.Contains(third.output.String(), "credential scope=") {
 		t.Fatal("reattach omitted the original host or startup summary")

@@ -118,7 +118,7 @@ func runView(inv invocation, stdin *os.File, output io.Writer, interrupts <-chan
 		if !ok {
 			i = len(views)
 			indices[row.AgentID] = i
-			views = append(views, terminal.Agent{AgentID: row.AgentID})
+			views = append(views, terminal.Agent{AgentID: row.AgentID, SessionID: row.SessionID})
 		}
 		views[i].Contexts = append(views[i].Contexts, terminal.Context{ContextID: row.ContextID, Title: row.Title})
 		grouped[row.AgentID] = append(grouped[row.AgentID], row)
@@ -132,7 +132,19 @@ func runView(inv invocation, stdin *os.File, output io.Writer, interrupts <-chan
 	}
 	info, statErr := stdin.Stat()
 	interactive := statErr == nil && info.Mode()&os.ModeCharDevice != 0
-	err = terminal.Run(ctx, terminal.Config{Agents: views, Input: stdin, Output: output, Interactive: interactive, Interrupts: interrupts, Describe: describe, Shutdown: client.Shutdown, ConnectionDone: client.Done(), ConnectionError: client.Err})
+	err = terminal.Run(ctx, terminal.Config{Agents: views, Input: stdin, Output: output, Interactive: interactive, Interrupts: interrupts, Describe: describe, Code: func(err error) string {
+		var refusal *launcherclient.Refusal
+		switch {
+		case errors.As(err, &refusal):
+			return string(refusal.Code)
+		case errors.Is(err, launcher.ErrProtocol):
+			return "protocol_error"
+		case errors.Is(err, launcherclient.ErrConnectionLost):
+			return "host_connection_lost"
+		default:
+			return ""
+		}
+	}, Shutdown: client.Shutdown, ConnectionDone: client.Done(), ConnectionError: client.Err})
 	if err != nil {
 		return 1
 	}

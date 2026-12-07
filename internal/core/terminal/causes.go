@@ -10,6 +10,10 @@ import (
 type HostCause struct{ Cause, Next string }
 
 var hostCauses = map[string]HostCause{
+	"cursor_gap":                  {"this position cannot continue the verified event stream", "take a new authorized snapshot; no work was acknowledged"},
+	"snapshot_failed":             {"the snapshot did not complete; its height was not adopted", "start the view again to reload before new work"},
+	"recovery_unavailable":        {"the recovery operation is unavailable in this host or connection", "use matching builds; shut down with the host's build before replacing it"},
+	"live_reset":                  {"the live snapshot was shorter than the previous provisional text", "old provisional text was discarded; inspect the replacement or durable answer"},
 	"unauthorized":                {"this terminal uses another sign-in session or a restricted token", "use the colony owner's unrestricted sign-in session"},
 	"request_unauthorized":        {"the session has no authority for this operation", "inspect its grants before sending new work"},
 	"incompatible":                {"the host was started by a different build", "shut it down with that build or end its process, then start again"},
