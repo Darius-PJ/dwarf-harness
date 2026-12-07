@@ -23,6 +23,15 @@ func DecodeCommand(raw []byte) (session.Command, error) {
 	if err != nil {
 		return session.Command{}, &RefusalError{Kind: ErrCommand, Path: "$", Allowed: "one UTF-8 JSON object without duplicate members, null, deep nesting or trailing data"}
 	}
+	if operation := root.members["operation"]; operation != nil && operation.kind == 's' && operation.text == "validation.reproduce" {
+		for member := range root.members {
+			switch member {
+			case "schema", "command_id", "context_id", "operation", "arguments":
+			default:
+				r.fail(member, "absent for validation.reproduce")
+			}
+		}
+	}
 	if !r.object(root, "$", []string{"schema", "command_id", "context_id", "operation", "arguments"}, []string{"expected"}) {
 		return session.Command{}, r.err
 	}
@@ -31,7 +40,7 @@ func DecodeCommand(raw []byte) (session.Command, error) {
 		Schema:    int(r.integer(m["schema"], "schema", 1, 1)),
 		CommandID: r.id(m["command_id"], "command_id"),
 		ContextID: r.id(m["context_id"], "context_id"),
-		Operation: r.choice(m["operation"], "operation", "message.send", "turn.cancel", "turn.status", "context.status", "promotion.request", "service.status", "service.outages", "validation.request", "validation.status", "validation.cancel"),
+		Operation: r.choice(m["operation"], "operation", "message.send", "turn.cancel", "turn.status", "context.status", "promotion.request", "service.status", "service.outages", "validation.request", "validation.status", "validation.cancel", "validation.reproduce"),
 	}
 	if expected := m["expected"]; expected != nil {
 		kind := "context"
@@ -150,6 +159,23 @@ func DecodeCommand(raw []byte) (session.Command, error) {
 				c.Arguments = session.ValidationStatus{ValidationID: id}
 			} else {
 				c.Arguments = session.ValidationCancel{ValidationID: id}
+			}
+		}
+	case "validation.reproduce":
+		if args != nil {
+			for member := range args.members {
+				switch member {
+				case "incident_id", "expected_incident_version", "mode":
+				default:
+					r.fail(join("arguments", member), "absent for validation.reproduce")
+				}
+			}
+		}
+		if r.object(args, "arguments", []string{"incident_id", "expected_incident_version", "mode"}, nil) {
+			c.Arguments = session.ValidationReproduce{
+				IncidentID:              r.id(args.members["incident_id"], "arguments.incident_id"),
+				ExpectedIncidentVersion: r.integer(args.members["expected_incident_version"], "arguments.expected_incident_version", 1, math.MaxInt64-1),
+				Mode:                    r.choice(args.members["mode"], "arguments.mode", "same_subject", "adjacent"),
 			}
 		}
 	case "promotion.request":

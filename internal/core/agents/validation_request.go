@@ -87,8 +87,18 @@ func (s *Service) validationPriorLocked(ctx context.Context, reads *historyReadS
 }
 
 func (s *Service) validationPreflight(ctx context.Context, ids submissionIDs, selector workspace.ValidationSelector, trigger ledger.ValidationTrigger, turn uuid.UUID, runtime *validationRuntime) (validationPlan, error) {
+	return s.validationPreflightDefinition(ctx, ids, selector, trigger, turn, runtime, nil, nil)
+}
+
+func (s *Service) validationPreflightDefinition(ctx context.Context, ids submissionIDs, selector workspace.ValidationSelector, trigger ledger.ValidationTrigger, turn uuid.UUID, runtime *validationRuntime, retained *ledger.ValidationCheckDefined, descriptor *ledger.ValidationSubject) (validationPlan, error) {
 	plan := validationPlan{selector: selector}
-	subject, err := runtime.workspace.ResolveValidationSubject(ctx, selector)
+	var subject workspace.ValidationSubject
+	var err error
+	if descriptor == nil {
+		subject, err = runtime.workspace.ResolveValidationSubject(ctx, selector)
+	} else {
+		subject, err = runtime.workspace.ResolveRetainedValidationSubject(ctx, *descriptor)
+	}
 	if err != nil {
 		if errors.Is(err, workspace.ErrNotBound) {
 			return plan, validationRefuse("denied", "source_permissions", "arguments.subject")
@@ -104,6 +114,9 @@ func (s *Service) validationPreflight(ctx context.Context, ids submissionIDs, se
 		if candidate.WorkspaceID == selector.WorkspaceID {
 			policy = candidate
 		}
+	}
+	if retained != nil {
+		policy = ledger.WorkspacePolicy{WorkspaceID: retained.WorkspaceID, CheckPolicyHash: retained.CheckPolicyHash, EnvironmentPolicyHash: retained.EnvironmentPolicyHash}
 	}
 	if policy.CheckPolicyHash == (ledger.Digest{}) {
 		return plan, validationRefuse("unavailable", "definition_unavailable", "workspace_id")
@@ -122,6 +135,9 @@ func (s *Service) validationPreflight(ctx context.Context, ids submissionIDs, se
 	checks, _, err := ledger.LoadWorkspaceChecks(body)
 	if err != nil || checks.WorkspaceID != selector.WorkspaceID {
 		return plan, validationRefuse("unavailable", "definition_unavailable", "workspace_id")
+	}
+	if retained != nil {
+		checks.Required = []string{retained.CheckID}
 	}
 	if trigger.Kind == "hook" {
 		found := false
@@ -142,8 +158,10 @@ func (s *Service) validationPreflight(ctx context.Context, ids submissionIDs, se
 	if err != nil || environments.WorkspaceID != selector.WorkspaceID {
 		return plan, validationRefuse("unavailable", "environment_unavailable", "workspace_id")
 	}
-	if _, _, _, err := s.validationPolicy(ctx, active.Target.ValidationPolicyHash); err != nil {
-		return plan, validationRefuse("unavailable", "policy_unavailable", "validation_policy")
+	if retained == nil {
+		if _, _, _, err := s.validationPolicy(ctx, active.Target.ValidationPolicyHash); err != nil {
+			return plan, validationRefuse("unavailable", "policy_unavailable", "validation_policy")
+		}
 	}
 	if _, err := read(active.Target.FieldLawSHA256); err != nil {
 		return plan, validationRefuse("unavailable", "policy_unavailable", "field_law")
@@ -206,6 +224,12 @@ func (s *Service) validationPreflight(ctx context.Context, ids submissionIDs, se
 		environmentBytes, _ := plan.environments[i].EnvironmentPreimage()
 		inventory, _ := check.InventoryPreimage()
 		plan.attempts = append(plan.attempts, ledger.ValidationAttemptQueued{Ordinal: int64(i + 1), Subject: plan.request.Subject, CheckSHA256: ledger.Digest(sha256.Sum256(checkBytes)), EnvironmentSHA256: ledger.Digest(sha256.Sum256(environmentBytes)), InventorySHA256: ledger.Digest(sha256.Sum256(inventory)), RunnerSHA256: runner, AdapterSHA256: validation.AdapterDigest(runner)})
+		if retained != nil {
+			q := plan.attempts[len(plan.attempts)-1]
+			if q.CheckSHA256 != retained.CheckSHA256 || q.EnvironmentSHA256 != retained.EnvironmentSHA256 || q.InventorySHA256 != retained.InventorySHA256 {
+				return plan, validationRefuse("unavailable", "definition_unavailable", retained.CheckID)
+			}
+		}
 	}
 	capacity, _ := json.Marshal(runtime.capacity)
 	plan.request.CapacityProfileSHA256 = ledger.Digest(sha256.Sum256(capacity))

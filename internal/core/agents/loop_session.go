@@ -178,22 +178,28 @@ func (v *loopSession) Do(ctx context.Context, command session.Command) (session.
 		view.Eligibility = &eligibility
 		return session.CommandResult{CommandID: command.CommandID, Outcome: "ok", Data: view}, nil
 	case session.ValidationRequest:
-		if command.Operation != "validation.request" {
+		if command.Operation != "validation.request" || command.Expected != nil {
 			return result, ErrInvalid
 		}
 		view, err := s.requestValidation(ctx, ids, command.CommandID, args, ledger.ValidationTrigger{Kind: "explicit"}, uuid.UUID{})
 		return session.CommandResult{CommandID: command.CommandID, Outcome: "accepted", Data: view}, err
 	case session.ValidationStatus:
-		if command.Operation != "validation.status" {
+		if command.Operation != "validation.status" || command.Expected != nil {
 			return result, ErrInvalid
 		}
 		view, err := s.validationStatus(ctx, ids, args.ValidationID)
 		return session.CommandResult{CommandID: command.CommandID, Outcome: "ok", Data: view}, err
 	case session.ValidationCancel:
-		if command.Operation != "validation.cancel" {
+		if command.Operation != "validation.cancel" || command.Expected != nil {
 			return result, ErrInvalid
 		}
 		view, err := s.cancelValidation(ctx, ids, command.CommandID, args.ValidationID)
+		return session.CommandResult{CommandID: command.CommandID, Outcome: "accepted", Data: view}, err
+	case session.ValidationReproduce:
+		if command.Operation != "validation.reproduce" || command.Expected != nil {
+			return result, ErrInvalid
+		}
+		view, err := s.reproduceValidation(ctx, ids, command.CommandID, args)
 		return session.CommandResult{CommandID: command.CommandID, Outcome: "accepted", Data: view}, err
 	case session.PromotionRequest:
 		if command.Operation != "promotion.request" || !validID(args.WorkspaceID) {

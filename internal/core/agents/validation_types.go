@@ -124,4 +124,6 @@ type validationPlan struct {
 	subject      workspace.ValidationSubject
 	selector     workspace.ValidationSelector
 	resources    workspace.ValidationResources
+	subjects     []workspace.ValidationSubject
+	adjacent     *ledger.ValidationAdjacent
 }

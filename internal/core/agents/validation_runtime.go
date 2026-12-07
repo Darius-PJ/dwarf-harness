@@ -235,9 +235,17 @@ func (s *Service) validationTransitionLocked(ctx context.Context, id uuid.UUID, 
 }
 
 func (s *Service) validationLaunchGuard(ctx context.Context, runtime *validationRuntime, plan validationPlan) error {
-	current, err := runtime.workspace.ResolveValidationSubject(ctx, plan.selector)
-	if err != nil || current.Descriptor() != plan.request.Subject {
-		return validationRefuse("unavailable", "subject_unavailable", "arguments.subject")
+	if plan.request.Trigger.Kind == "reproduction" {
+		for _, entry := range plan.request.ReproductionPlan {
+			if _, err := runtime.workspace.ResolveRetainedValidationSubject(ctx, entry.Subject); err != nil {
+				return validationRefuse("unavailable", "subject_unavailable", "arguments.incident_id")
+			}
+		}
+	} else {
+		current, err := runtime.workspace.ResolveValidationSubject(ctx, plan.selector)
+		if err != nil || current.Descriptor() != plan.request.Subject {
+			return validationRefuse("unavailable", "subject_unavailable", "arguments.subject")
+		}
 	}
 	active, err := runtime.workspace.ActivePolicy(ctx, ledger.ActorOwner)
 	if err != nil || active.RecordHash != plan.request.ActivationRecordHash {
@@ -285,8 +293,12 @@ func (s *Service) runValidation(ctx context.Context, runtime *validationRuntime,
 			break
 		}
 		environment := plan.environments[i]
+		subject := plan.subject
+		if plan.request.Trigger.Kind == "reproduction" {
+			subject = plan.subjects[i]
+		}
 		dependencyRoot := filepath.Join(s.colony, "validation", "dependencies", environment.DependencyManifestSHA256.String()[:16])
-		result, runErr := runtime.engine.Run(ctx, validation.Attempt{Queued: q, Subject: plan.subject, Check: plan.checks[i], Environment: environment, DependencyRoot: dependencyRoot}, validation.Notices{Prepared: func(ctx context.Context, inputs validation.Inputs) error {
+		result, runErr := runtime.engine.Run(ctx, validation.Attempt{Queued: q, Subject: subject, Check: plan.checks[i], Environment: environment, DependencyRoot: dependencyRoot}, validation.Notices{Prepared: func(ctx context.Context, inputs validation.Inputs) error {
 			// Resolve the workspace outside mu; the launch builder below
 			// rechecks its frontier and authority after every cold read.
 			for _, body := range [][]byte{inputs.MaterializedManifest, inputs.OverlayManifest} {
@@ -351,6 +363,9 @@ func (s *Service) runValidation(ctx context.Context, runtime *validationRuntime,
 		s.mu.Lock()
 		r = s.p.validation.requests[id]
 		evidence := s.validationEvidenceLocked(r, q, finish, prior, confidence, required)
+		if plan.request.Trigger.Kind == "reproduction" {
+			s.validationReproductionEvidenceLocked(plan, finish, &evidence)
+		}
 		arguments := ledger.ValidationFinishArguments{AttemptFinished: finish, Evidence: evidence}
 		if evidence.Canonical && finish.Outcome == "failed" {
 			arguments.FailurePinID = uuid.NewV7()
@@ -421,7 +436,10 @@ func validationEndingArguments(p validationProjection, r *validationRequestState
 	notLaunched := []string{}
 	for _, a := range r.attempts {
 		if a.started == nil && a.finished == nil {
-			notLaunched = append(notLaunched, p.definitions[a.queued.DefinitionID].CheckID)
+			checkID := p.definitions[a.queued.DefinitionID].CheckID
+			if !slices.Contains(notLaunched, checkID) {
+				notLaunched = append(notLaunched, checkID)
+			}
 		}
 	}
 	return ledger.ValidationEndArguments{ValidationID: r.request.ValidationID, Outcome: outcome, Reason: reason, EvidenceIDs: ids, NotLaunchedCheckIDs: notLaunched}

@@ -328,3 +328,109 @@ func validationTerminalID(t *testing.T, line string) uuid.UUID {
 	t.Fatal("validation line lacks its request identity")
 	return uuid.UUID{}
 }
+
+// handAppendedAcceptance writes a hand-appended chain valid under workspace
+// replay, not C2's mechanism. Ticket 20 replaces it with a product acceptance.
+func (f *validationFixture) handAppendedAcceptance(t *testing.T) ledger.ValidationAdjacent {
+	t.Helper()
+	scratch, err := f.workspace.Scratch(t.Context(), f.origin.ContextID, f.registered.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := filepath.Join(testRoot(t), "index")
+	git := func(input string, args ...string) string {
+		t.Helper()
+		command := exec.CommandContext(t.Context(), "git", append([]string{"--git-dir", f.registered.CommonDir, "-c", "user.name=Validation Test", "-c", "user.email=validation@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
+		command.Env = append(os.Environ(), "GIT_INDEX_FILE="+index)
+		command.Stdin = strings.NewReader(input)
+		output, err := command.CombinedOutput()
+		if err != nil {
+			t.Fatalf("acceptance plumbing %v: %v %s", args, err, output)
+		}
+		return strings.TrimSpace(string(output))
+	}
+	beforeCommit := git("", "rev-parse", "refs/heads/main")
+	beforeTree := git("", "rev-parse", beforeCommit+"^{tree}")
+	git("", "read-tree", beforeTree)
+	afterSource := []byte("package check\n// candidate\n")
+	blob := git(string(afterSource), "hash-object", "-w", "--stdin")
+	git("", "update-index", "--add", "--cacheinfo", "100644,"+blob+",subject.go")
+	afterTree := git("", "write-tree")
+	afterCommit := git("candidate\n", "commit-tree", afterTree, "-p", beforeCommit)
+	manifest, err := (ledger.FileManifest{Format: ledger.FileManifestFormat, Schema: 1, Files: []ledger.ValidationFile{{Path: "subject.go", Mode: "100644", Bytes: int64(len(afterSource)), SHA256: ledger.Digest(sha256.Sum256(afterSource))}}}).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, _, err := f.store.PublishBody(t.Context(), bytes.NewReader(manifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.workspace.Close(); err != nil {
+		t.Fatal(err)
+	}
+	admitted := ledger.PromotionAdmitted{RequestID: uuid.NewV7(), WorkspaceID: f.registered.ID, ScratchID: scratch.ID, ContextID: scratch.ContextID, LineageID: uuid.NewV7(), Checkpoint: 1, ScratchBase: scratch.BaseCommit, BaselineTree: scratch.AnchorTree, DeltaBaseTree: scratch.AnchorTree, CaptureID: uuid.NewV7(), SealedTree: afterTree, ManifestSHA256: digest, InputsRevision: int64(f.registered.Revision), CaptureInputsSHA256: f.registered.InputsSHA256, PinID: uuid.NewV7()}
+	payload, err := admitted.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin, err := (ledger.BodyPin{PinID: admitted.PinID}).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.Append(t.Context(), []ledger.Draft{{Type: ledger.TypePromotionAdmitted, TypeVersion: 1, Actor: ledger.ActorAgent, ContextID: scratch.ContextID, BodyRefs: []ledger.Digest{digest}, Payload: payload}, {Type: ledger.TypeBodyPin, TypeVersion: 1, Actor: ledger.ActorAgent, ContextID: scratch.ContextID, BodyRefs: []ledger.Digest{digest}, Payload: pin}}); err != nil {
+		t.Fatal(err)
+	}
+	generation := ledger.GenerationDerived{GenerationID: uuid.NewV7(), RequestID: admitted.RequestID, PredecessorCommit: beforeCommit, PredecessorTree: beforeTree, InputsRevision: int64(f.registered.Revision), IntegrationRules: "integration-rules/1", Outcome: ledger.GenerationClean, DerivedCommit: afterCommit, DerivedTree: afterTree}
+	payload, err = generation.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.Append(t.Context(), []ledger.Draft{{Type: ledger.TypeGenerationDerived, TypeVersion: 1, Actor: ledger.ActorCore, ContextID: scratch.ContextID, Payload: payload}}); err != nil {
+		t.Fatal(err)
+	}
+	intent := ledger.FinalizationIntended{IntentID: uuid.NewV7(), RequestID: admitted.RequestID, GenerationID: generation.GenerationID, PredecessorCommit: beforeCommit, PredecessorTree: beforeTree, TargetCommit: afterCommit, TargetTree: afterTree, FinalizationRules: "finalization-rules/1"}
+	payload, err = intent.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.Append(t.Context(), []ledger.Draft{{Type: ledger.TypeFinalizationIntended, TypeVersion: 1, Actor: ledger.ActorCore, ContextID: scratch.ContextID, Payload: payload}}); err != nil {
+		t.Fatal(err)
+	}
+	git("", "update-ref", "refs/heads/main", afterCommit, beforeCommit)
+	accepted := ledger.PromotionAccepted{IntentID: intent.IntentID, RequestID: admitted.RequestID, GenerationID: generation.GenerationID, PredecessorCommit: beforeCommit, PredecessorTree: beforeTree, AcceptedCommit: afterCommit, AcceptedTree: afterTree, ChangedPaths: []string{"subject.go"}}
+	payload, err = accepted.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	unpin, err := (ledger.BodyUnpin{PinID: admitted.PinID}).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.Append(t.Context(), []ledger.Draft{{Type: ledger.TypePromotionAccepted, TypeVersion: 1, Actor: ledger.ActorCore, ContextID: scratch.ContextID, Payload: payload}, {Type: ledger.TypeBodyUnpin, TypeVersion: 1, Actor: ledger.ActorCore, ContextID: scratch.ContextID, Payload: unpin}}); err != nil {
+		t.Fatal(err)
+	}
+	var record ledger.Record
+	if err := f.service.scan(t.Context(), 0, f.store.Durable(), func(commit ledger.Commit) error {
+		for _, candidate := range commit.Records {
+			if candidate.Type == ledger.TypePromotionAccepted {
+				record = candidate
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.workspace, _, err = workspace.Open(t.Context(), f.store, f.root, workspace.Config{Capacity: &f.capacity})
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject, err := f.workspace.ResolveValidationSubject(t.Context(), workspace.ValidationSelector{Kind: "canonical", WorkspaceID: f.registered.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptor := subject.Descriptor()
+	if descriptor.Commit != afterCommit || descriptor.Tree != afterTree || descriptor.SourceSequence != int64(record.Seq) || descriptor.SourceRecordHash != validationRecordHash(record) {
+		t.Fatalf("hand-appended acceptance is not workspace's canonical witness: %+v", descriptor)
+	}
+	return ledger.ValidationAdjacent{PromotionRequestID: admitted.RequestID, AcceptanceSequence: int64(record.Seq), AcceptanceHash: validationRecordHash(record), BeforeCommit: beforeCommit, BeforeTree: beforeTree, AfterCommit: afterCommit, AfterTree: afterTree}
+}

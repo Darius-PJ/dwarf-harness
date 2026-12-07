@@ -4434,6 +4434,7 @@
 //	unsupported_adapter | unavailable | adapter version unsupported | install support
 //	incident_executions_unset | unavailable | incident cap absent | configure cap
 //	budget_exhausted | refused | whole plan exceeds incident cap | review cap/plan
+//	nothing_to_reproduce | refused | recorded failures already meet the required count | inspect the incident's evidence
 //	revision_mismatch | refused | expected version stale | refresh request state
 //	subject_unavailable | refused/unavailable/infra_failure | immutable source unavailable | select valid source
 //	acceptance_unavailable | refused/unavailable | adjacency lacks witness | select real acceptance

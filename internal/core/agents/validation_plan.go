@@ -101,7 +101,15 @@ func (s *Service) validationRequestSources(ctx context.Context, reads *historyRe
 			policyFound = true
 		}
 	}
-	if !policyFound {
+	if r.Trigger.Kind == "reproduction" {
+		incident := s.p.validation.incidents[r.IncidentID]
+		evidence := s.p.validation.evidence[incident.evidence]
+		definition := s.p.validation.definitions[evidence.DefinitionID]
+		if incident.version == 0 || len(r.RequiredChecks) != 1 || r.RequiredChecks[0].DefinitionID != definition.DefinitionID ||
+			r.CheckPolicyHash != definition.CheckPolicyHash || r.EnvironmentPolicyHash != definition.EnvironmentPolicyHash {
+			return bad()
+		}
+	} else if !policyFound {
 		return bad()
 	}
 	if r.Trigger.Kind == "hook" {

@@ -164,6 +164,13 @@ func (s *Service) validationViewLocked(ids submissionIDs, r *validationRequestSt
 		return view
 	}
 	view.Visibility, view.Reason, view.Gate = "released", r.reason, "pending"
+	for _, id := range r.evidence {
+		evidence := s.p.validation.evidence[id]
+		if evidence.Canonical && (evidence.FailureGrade == "F1" || evidence.FailureGrade == "F2") {
+			incident := s.p.validation.incidents[evidence.IncidentID]
+			view.Incident = &session.ValidationIncidentView{IncidentID: evidence.IncidentID, Version: incident.version, FailureGrade: evidence.FailureGrade}
+		}
+	}
 	if r.state == "stopping" && r.reason == "closure_unconfirmed" {
 		view.State, view.Gate = "recovery_pending", "unavailable"
 	}

@@ -158,7 +158,9 @@ func (s *Service) planValidation(ctx context.Context, reads *historyReadSet, g *
 			}
 			if a.finished == nil {
 				definition := p.definitions[a.queued.DefinitionID]
-				notLaunched = append(notLaunched, definition.CheckID)
+				if !slices.Contains(notLaunched, definition.CheckID) {
+					notLaunched = append(notLaunched, definition.CheckID)
+				}
 			}
 		}
 		if !slices.Equal(notLaunched, e.NotLaunchedCheckIDs) {

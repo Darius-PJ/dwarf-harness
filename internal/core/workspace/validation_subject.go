@@ -26,6 +26,7 @@ type ValidationSubject struct {
 	selector   ValidationSelector
 	descriptor ledger.ValidationSubject
 	inputs     Proposal
+	retained   bool
 }
 
 func (v ValidationSubject) Descriptor() ledger.ValidationSubject { return v.descriptor }
@@ -33,6 +34,10 @@ func (v ValidationSubject) Descriptor() ledger.ValidationSubject { return v.desc
 func (s *Service) validationCurrent(ctx context.Context, v ValidationSubject) error {
 	if v.service != s {
 		return ErrInvalid
+	}
+	if v.retained {
+		_, err := s.ResolveRetainedValidationSubject(ctx, v.descriptor)
+		return err
 	}
 	current, err := s.ResolveValidationSubject(ctx, v.selector)
 	if err != nil {
@@ -258,6 +263,53 @@ func (s *Service) ResolveValidationSubject(ctx context.Context, selector Validat
 		}
 	}
 	return ValidationSubject{service: s, selector: selector, descriptor: d, inputs: w.inputs}, nil
+}
+
+// ResolveRetainedValidationSubject resolves canonical provenance that Core has
+// verified in durable validation evidence or an exact acceptance packet. It is
+// not a caller-selected Git-object entrance. Historical objects need not remain
+// the current tip, but the recorded capture inputs and commit/tree must exist.
+func (s *Service) ResolveRetainedValidationSubject(ctx context.Context, descriptor ledger.ValidationSubject) (ValidationSubject, error) {
+	var zero ValidationSubject
+	if descriptor.Kind != "canonical" || !validID(descriptor.WorkspaceID) || descriptor.SourceSequence <= 0 || descriptor.SourceRecordHash == (ledger.Digest{}) {
+		return zero, ErrInvalid
+	}
+	if err := s.start(); err != nil {
+		return zero, err
+	}
+	defer s.ops.Done()
+	unlock, err := s.lockTrain(ctx, descriptor.WorkspaceID)
+	if err != nil {
+		return zero, err
+	}
+	defer unlock()
+	s.mu.Lock()
+	w := s.workspaces[descriptor.WorkspaceID]
+	revision, exists := w.revisions[descriptor.CaptureInputsRevision]
+	revision.refs = slices.Clone(revision.refs)
+	s.mu.Unlock()
+	unavailable := func() (ValidationSubject, error) {
+		return zero, &UnavailableError{Reason: "subject_unavailable"}
+	}
+	if !exists || w.ObjectFormat != descriptor.ObjectFormat || revision.digest != descriptor.CaptureInputsSHA256 ||
+		!validOID(descriptor.Commit, oidLength(w.ObjectFormat)) || !validOID(descriptor.Tree, oidLength(w.ObjectFormat)) {
+		return unavailable()
+	}
+	w.Revision, w.InputsSHA256, w.refs = descriptor.CaptureInputsRevision, descriptor.CaptureInputsSHA256, revision.refs
+	w, err = s.loadInputs(ctx, w)
+	if err != nil || w.inputsError != "" {
+		return unavailable()
+	}
+	if err := s.git.checkInputsVersion(w.inputs.GitVersion); err != nil {
+		return unavailable()
+	}
+	for _, object := range []struct{ suffix, want string }{{"^{commit}", descriptor.Commit}, {"^{tree}", descriptor.Tree}} {
+		got, err := s.git.readRef(ctx, s.colony, w.CommonDir, descriptor.Commit+object.suffix, oidLength(w.ObjectFormat))
+		if err != nil || got != object.want {
+			return unavailable()
+		}
+	}
+	return ValidationSubject{service: s, descriptor: descriptor, inputs: w.inputs, retained: true}, nil
 }
 
 func cloneRevisions(in map[int64]inputsRevision) map[int64]inputsRevision {

@@ -115,10 +115,14 @@ func WriteValidationStatus(output io.Writer, view session.ValidationView) error 
 func renderValidationView(ids lineIDs, v session.ValidationView) string {
 	label := ids.label()
 	if v.Visibility == "sealed" || v.Visibility == "obsolete" {
-		return render(label, "validation", fmt.Sprintf("id=%s visibility=%s", v.ValidationID, v.Visibility))
+		return render(label, "validation", fmt.Sprintf("id=%s state=%s visibility=%s", v.ValidationID, v.State, v.Visibility))
 	}
 	var out strings.Builder
-	out.WriteString(render(label, "validation", fmt.Sprintf("id=%s state=%s reason=%s required_gate=%s", v.ValidationID, v.State, v.Reason, v.Gate)))
+	status := fmt.Sprintf("id=%s state=%s reason=%s required_gate=%s", v.ValidationID, v.State, v.Reason, v.Gate)
+	if v.Incident != nil {
+		status += fmt.Sprintf(" incident_id=%s incident_version=%d failure_grade=%s", v.Incident.IncidentID, v.Incident.Version, v.Incident.FailureGrade)
+	}
+	out.WriteString(render(label, "validation", status))
 	if v.State == "recovery_pending" {
 		out.WriteString(render(label, "next", "restart Core to retry recovery"))
 	}

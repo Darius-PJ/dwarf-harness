@@ -161,17 +161,28 @@ type ValidationStatus struct {
 type ValidationCancel struct {
 	ValidationID uuid.UUID `json:"validation_id"`
 }
+type ValidationReproduce struct {
+	IncidentID              uuid.UUID `json:"incident_id"`
+	ExpectedIncidentVersion int64     `json:"expected_incident_version"`
+	Mode                    string    `json:"mode"`
+}
 
 // Sealed views contain identity, lifecycle and visibility only. In particular,
 // they have no check names, verdicts, subjects, artifacts or diagnostic hashes.
 type ValidationView struct {
-	ValidationID uuid.UUID             `json:"validation_id"`
-	State        string                `json:"state"`
-	Visibility   string                `json:"visibility"`
-	Reason       string                `json:"reason,omitempty"`
-	Gate         string                `json:"gate,omitempty"`
-	Checks       []ValidationCheckView `json:"checks,omitempty"`
-	NotLaunched  []string              `json:"not_launched,omitempty"`
+	ValidationID uuid.UUID               `json:"validation_id"`
+	State        string                  `json:"state"`
+	Visibility   string                  `json:"visibility"`
+	Reason       string                  `json:"reason,omitempty"`
+	Gate         string                  `json:"gate,omitempty"`
+	Checks       []ValidationCheckView   `json:"checks,omitempty"`
+	NotLaunched  []string                `json:"not_launched,omitempty"`
+	Incident     *ValidationIncidentView `json:"incident,omitempty"`
+}
+type ValidationIncidentView struct {
+	IncidentID   uuid.UUID `json:"incident_id"`
+	Version      int64     `json:"version"`
+	FailureGrade string    `json:"failure_grade"`
 }
 type ValidationCheckView struct {
 	CheckID       string                            `json:"check_id"`
