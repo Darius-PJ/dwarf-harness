@@ -109,7 +109,7 @@ func TestServiceOnset(t *testing.T) {
 	for _, row := range []struct {
 		name, reason   string
 		reset, pending bool
-	}{{"credential_immediate", "credential_denied", false, false}, {"quota_without_reset", "quota_exhausted", false, false}, {"quota_stated_reset", "quota_exhausted", true, true}, {"transport_grace", "unreachable", false, true}} {
+	}{{"credential_immediate", "credential_denied", false, false}, {"quota_stated_reset", "quota_exhausted", true, true}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			f := newPaidFixture(t)

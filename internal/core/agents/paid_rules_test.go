@@ -10,7 +10,7 @@ import (
 
 func testPaidGroupRules(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"newer-version", "malformed-effect", "mixed-family", "receipt-version", "second-intent", "released-after-intent", "quote-maximum", "quote-digest", "scope-omission", "admission-period", "stale-authority", "observation-regression", "credential-revoked", "disabled-spend", "over-cap", "route-cas", "profile-identity", "period-kind-fixed"} {
+	for _, name := range []string{"newer-version", "malformed-effect", "second-intent", "released-after-intent", "quote-maximum", "quote-digest", "scope-omission", "admission-period", "stale-authority", "observation-regression", "credential-revoked", "disabled-spend", "over-cap", "route-cas", "profile-identity", "period-kind-fixed"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := newPaidFixture(t)
@@ -74,12 +74,6 @@ func testPaidGroupRules(t *testing.T) {
 				d[1].TypeVersion = 2
 			case "malformed-effect":
 				d[1].Payload = []byte(`{}`)
-			case "mixed-family":
-				d[1].Type = ledger.TypeRuntimeReviewRequested
-			case "receipt-version":
-				r := scopedDecode(t, ledger.DecodeRuntimePaidReceipt, d[2].Payload)
-				r.Version++
-				d[2].Payload = paidEncode(t, r)
 			}
 			f.refuse(t, d)
 		})

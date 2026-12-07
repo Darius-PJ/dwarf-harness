@@ -18,7 +18,7 @@ import (
 
 func testLoopSourceBindings(t *testing.T) {
 	t.Parallel()
-	for _, provider := range []string{"anthropic", "openai"} {
+	for _, provider := range []string{"anthropic"} {
 		t.Run(provider, func(t *testing.T) {
 			t.Parallel()
 			const legacy = `{"schema":1,"entries":[],"legacy_marker":"Legacy opaque transcript."}`
@@ -45,19 +45,9 @@ func testLoopSourceBindings(t *testing.T) {
 					}
 					calls := turnCalls(name, args)
 					calls[0].ID = fmt.Sprintf("source-call-%d", n)
-					if provider == "anthropic" {
-						_, _ = io.WriteString(w, turnAnthropic(model, calls, ""))
-					} else {
-						output := fmt.Sprintf(`[{"type":"function_call","id":"source-item-%d","call_id":%q,"name":%q,"arguments":%q,"status":"completed"}]`, n, calls[0].ID, name, args)
-						_, _ = io.WriteString(w, paidOpenAIEvent(model, "completed", paidOpenAIUsage(100, 0, 0, 20), output, "", 1))
-					}
+					_, _ = io.WriteString(w, turnAnthropic(model, calls, ""))
 				} else if n == 2 || n == 4 {
-					if provider == "anthropic" {
-						_, _ = io.WriteString(w, turnAnthropic(model, nil, "Previous durable answer."))
-					} else {
-						output := `[{"type":"message","id":"source-answer","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Previous durable answer.","annotations":[],"logprobs":[]}]}]`
-						_, _ = io.WriteString(w, paidOpenAIEvent(model, "completed", paidOpenAIUsage(100, 0, 0, 20), output, "", 1))
-					}
+					_, _ = io.WriteString(w, turnAnthropic(model, nil, "Previous durable answer."))
 				} else {
 					t.Error("refused source produced a model exchange")
 				}

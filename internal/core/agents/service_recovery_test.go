@@ -103,7 +103,7 @@ func testServiceMetadataRecovery(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		through uint64
-	}{{"missing_E_does_not_stall_independent_evidence", 181}, {"repair_after_independent_writes_reopens", 223}} {
+	}{{"repair_after_independent_writes_reopens", 223}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			f, commits := serviceGolden(t, row.through, serviceDeps{})

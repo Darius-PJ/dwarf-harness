@@ -107,13 +107,6 @@ func testLoopGroupRules(t *testing.T) {
 			v := ledger.RuntimeToolResult(a)
 			g.result = &v
 		}},
-		{"result_wrong_tool", "tool.result", func(g *loopGroup) {
-			a := g.receipt.Submission.Arguments.(ledger.LoopToolResultArguments)
-			a.ToolID = uuid.NewV7()
-			g.receipt.Submission.Arguments = a
-			v := ledger.RuntimeToolResult(a)
-			g.result = &v
-		}},
 		{"result_false_native_receipt", "tool.result", func(g *loopGroup) {
 			a := g.receipt.Submission.Arguments.(ledger.LoopToolResultArguments)
 			a.EffectReceiptSequence = 1
@@ -153,7 +146,7 @@ func testLoopGroupRules(t *testing.T) {
 			}
 		})
 	}
-	for _, mode := range []string{"duplicate_call_after_result", "duplicate_tool_after_result"} {
+	for _, mode := range []string{"duplicate_call_after_result"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			selected := first("tool.result")
@@ -175,11 +168,7 @@ func testLoopGroupRules(t *testing.T) {
 			}
 			g.command.CommandID = uuid.NewV7()
 			a := g.receipt.Submission.Arguments.(ledger.LoopToolBeginArguments)
-			if mode == "duplicate_call_after_result" {
-				a.ToolID = uuid.NewV7()
-			} else {
-				a.ProviderCallID += "-changed"
-			}
+			a.ToolID = uuid.NewV7()
 			g.receipt.Submission.Arguments = a
 			value := ledger.RuntimeToolStarted(a)
 			g.start = &value

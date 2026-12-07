@@ -13,13 +13,9 @@ import (
 func FuzzRegistrationGroupReplay(f *testing.F) {
 	for target := range byte(3) {
 		f.Add(target, byte(0), uint64(0), []byte(nil))
-		f.Add(target, byte(1), uint64(0), []byte(`{}`))
-		f.Add(target, byte(2), uint64(0), []byte(`{}`))
-		f.Add(target, byte(3), uint64(1), []byte(nil))
-		f.Add(target, byte(4), uint64(1), []byte(nil))
-		f.Add(target, byte(5), uint64(0), []byte(nil))
-		f.Add(target, byte(6), uint64(0), []byte(nil))
-		f.Add(target, byte(7), uint64(0), []byte(nil))
+	}
+	for mode := byte(1); mode < 8; mode++ {
+		f.Add(mode%3, mode, uint64(1), []byte(`{}`))
 	}
 	prefixes := []int{5, 6, 13}
 	type fixture struct {

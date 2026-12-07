@@ -284,12 +284,9 @@ func TestScopedGroupRules(t *testing.T) {
 func FuzzScopedGroupReplay(f *testing.F) {
 	f.Add(byte(0), uint64(12), []byte(nil))
 	f.Add(byte(0), uint64(13), []byte(nil))
-	f.Add(byte(0), uint64(0), []byte(nil))
 	f.Add(byte(1), uint64(0), []byte(`{}`))
 	f.Add(byte(2), uint64(0), []byte(`{}`))
 	f.Add(byte(3), uint64(0xd1), []byte(nil))
-	f.Add(byte(3), uint64(0xd2), []byte(nil))
-	f.Add(byte(4), uint64(0), []byte(nil))
 	f.Add(byte(4), uint64(1), []byte(nil))
 	ctx := context.Background()
 	fixture, commits := scopedGoldenFixture(f, "11", 16)

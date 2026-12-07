@@ -265,9 +265,11 @@ func (f *validationFixture) activate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Two observations are the minimum that distinguish F2 from a flaky F1:
+	// (1/20)^2 < 1-99/100, whereas one observation is insufficient.
 	target := workspace.ActivationTarget{
 		FieldLawSHA256:       add(readTestFile(t, "../../../contract/law/testdata/law/v1/minimal.json")),
-		ValidationPolicyHash: add(readTestFile(t, "../../../contract/law/testdata/validation-policy/v1/policy.json")),
+		ValidationPolicyHash: add(readTestFile(t, "testdata/validation-policy.json")),
 		WorkspacePolicies:    []ledger.WorkspacePolicy{{WorkspaceID: f.registered.ID, CheckPolicyHash: add(checks), EnvironmentPolicyHash: add(environments)}},
 	}
 	request := workspace.ActivationRequest{RequestID: uuid.NewV7(), OwnerApprovalID: uuid.NewV7(), Actor: ledger.ActorOwner, Target: target, Schedule: workspace.ActivationSchedule{Mode: ledger.ScheduleImmediate}, Artifacts: artifacts}

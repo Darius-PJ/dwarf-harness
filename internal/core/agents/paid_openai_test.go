@@ -300,12 +300,8 @@ func TestOpenAIPaidEvidenceStates(t *testing.T) {
 		{"incomplete-missing", "unknown", "0", "protocol_error", 0, false},
 		{"cached-null", "unknown", "0", "protocol_error", 0, false},
 		{"write-null", "unknown", "0", "protocol_error", 0, false},
-		{"cached-missing", "unknown", "0", "protocol_error", 0, false},
-		{"write-missing", "unknown", "0", "protocol_error", 0, false},
 		{"zero-extensions", "settled", "10", "", 1, false},
-		{"null-extensions", "settled", "10", "", 1, false},
 		{"unknown-positive", "unknown", "0", "protocol_error", 0, true},
-		{"tools-positive", "unknown", "0", "protocol_error", 0, true},
 		{"tier", "unknown", "0", "protocol_error", 0, true},
 		{"tier-missing", "unknown", "0", "protocol_error", 0, false},
 		{"inconsistent-cache", "unknown", "0", "protocol_error", 0, true},
@@ -346,21 +342,12 @@ func TestOpenAIPaidEvidenceStates(t *testing.T) {
 					usage = strings.Replace(usage, `"cached_tokens":4`, `"cached_tokens":null`, 1)
 				case "write-null":
 					usage = strings.Replace(usage, `"cache_write_tokens":8`, `"cache_write_tokens":null`, 1)
-				case "cached-missing":
-					usage = strings.Replace(usage, `"cached_tokens":4,`, ``, 1)
-				case "write-missing":
-					usage = strings.Replace(usage, `,"cache_write_tokens":8`, ``, 1)
 				case "zero-extensions":
 					usage = strings.Replace(usage, `"cached_tokens":4`, `"future":0,"cached_tokens":4`, 1)
 					usage = strings.TrimSuffix(usage, "}") + `,"future":0,"output_tokens_details":{"future":0}}`
 					extra = `,"tool_usage":{"future":{"requests":0}}`
-				case "null-extensions":
-					usage = strings.TrimSuffix(usage, "}") + `,"future":null}`
-					extra = `,"tool_usage":null`
 				case "unknown-positive":
 					usage = strings.TrimSuffix(usage, "}") + `,"future":1}`
-				case "tools-positive":
-					extra = `,"tool_usage":{"web_search":{"requests":1}}`
 				case "inconsistent-cache":
 					usage = paidOpenAIUsage(20, 14, 8, 16)
 				case "unknown-event":

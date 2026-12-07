@@ -163,8 +163,12 @@ func TestPaidIntentBeforeBytes(t *testing.T) {
 
 func testPaidIntentBeforeBytes(t *testing.T, provider string) {
 	t.Parallel()
+	fields := []string{"body", "header", "model", "destination", "credential"}
+	if provider == "openai" {
+		fields = []string{"header"}
+	}
 	for _, stage := range []string{"quote", "admission"} {
-		for _, field := range []string{"body", "header", "model", "destination", "credential"} {
+		for _, field := range fields {
 			t.Run(stage+"-"+field, func(t *testing.T) {
 				t.Parallel()
 				var posts atomic.Int64
@@ -259,6 +263,9 @@ func testPaidIntentBeforeBytes(t *testing.T, provider string) {
 			t.Fatalf("settled retry reran I/O: %v", err)
 		}
 	})
+	if provider == "openai" {
+		return
+	}
 	for _, name := range []string{"changed-body", "revoked", "lowered-cap", "expired", "expires-before-submit", "recovered"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

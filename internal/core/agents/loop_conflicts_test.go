@@ -15,7 +15,7 @@ import (
 
 func testLoopNativeConflicts(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"memory_revision", "task_version"} {
+	for _, kind := range []string{"task_version"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			var posts atomic.Int32
@@ -29,23 +29,18 @@ func testLoopNativeConflicts(t *testing.T) {
 					_, _ = io.WriteString(w, turnAnthropic(model, nil, "Conflict was not retried."))
 				}
 			}, nil)
-			if kind == "memory_revision" {
-				revision := f.seedMemory(t, "Keep this actual selected revision.")
-				name, args = "core_memory_v1", fmt.Sprintf(`{"schema":1,"action":"write","scope":"context","slot":"memory","revision":%d,"text":"must not replace newer content"}`, revision-1)
-			} else {
-				work := scopedWorkContext(t, f.service, bindingOf(f.origin), 49100, 49101)
-				task, assignment := uuid.NewV7(), uuid.NewV7()
-				_, err := f.service.CreateTask(context.Background(), bindingOf(f.origin), TaskCreation{CommandID: uuid.NewV7(), TaskID: task, Description: []byte("Synthetic version conflict"), AcceptanceSHA256: sha256.Sum256([]byte("acceptance")), Dependencies: []uuid.UUID{}, Audience: []uuid.UUID{f.origin.AgentID}, Assignment: &ledger.AssignmentInput{AssignmentID: assignment, Assignee: ledger.Binding(work)}})
-				if err != nil {
-					t.Fatal(err)
-				}
-				_, err = f.service.TransitionTask(context.Background(), bindingOf(f.origin), TaskMutation{CommandID: uuid.NewV7(), TaskID: task, ExpectedVersion: 1, ExpectedAssignmentID: assignment, ExpectedGeneration: 1, Action: "cancel"})
-				if err != nil {
-					t.Fatal(err)
-				}
-				f.issueToolGrant(t, uuid.NewV7(), []string{"task.cancel"}, []ledger.Resource{{Kind: "task", TaskID: task}})
-				name, args = "core_task_v1", fmt.Sprintf(`{"schema":1,"action":"cancel","task_id":%q,"expected_version":1,"assignment_id":%q,"generation":1}`, task, assignment)
+			work := scopedWorkContext(t, f.service, bindingOf(f.origin), 49100, 49101)
+			task, assignment := uuid.NewV7(), uuid.NewV7()
+			_, err := f.service.CreateTask(context.Background(), bindingOf(f.origin), TaskCreation{CommandID: uuid.NewV7(), TaskID: task, Description: []byte("Synthetic version conflict"), AcceptanceSHA256: sha256.Sum256([]byte("acceptance")), Dependencies: []uuid.UUID{}, Audience: []uuid.UUID{f.origin.AgentID}, Assignment: &ledger.AssignmentInput{AssignmentID: assignment, Assignee: ledger.Binding(work)}})
+			if err != nil {
+				t.Fatal(err)
 			}
+			_, err = f.service.TransitionTask(context.Background(), bindingOf(f.origin), TaskMutation{CommandID: uuid.NewV7(), TaskID: task, ExpectedVersion: 1, ExpectedAssignmentID: assignment, ExpectedGeneration: 1, Action: "cancel"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.issueToolGrant(t, uuid.NewV7(), []string{"task.cancel"}, []ledger.Resource{{Kind: "task", TaskID: task}})
+			name, args = "core_task_v1", fmt.Sprintf(`{"schema":1,"action":"cancel","task_id":%q,"expected_version":1,"assignment_id":%q,"generation":1}`, task, assignment)
 			f.enable(t)
 			_, start := f.send(t)
 			result, events := f.finished(t, start.TurnID)

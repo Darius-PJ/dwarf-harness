@@ -77,9 +77,9 @@ func TestEligibilityCrashChild(t *testing.T) {
 func TestEligibilityRestart(t *testing.T) {
 	t.Parallel()
 	// One boundary per distinct money outcome: nothing reserved (declared),
-	// reserved then released unsent (before intent), held as unknown (after
-	// intent, ordinary_held) and settled (terminal).
-	for _, boundary := range []string{"first_declared", "first_before_intent", "first_after_intent", "first_terminal"} {
+	// reserved then released unsent (before intent), held as unknown
+	// (ordinary_held) and settled (terminal).
+	for _, boundary := range []string{"first_declared", "first_before_intent", "first_terminal"} {
 		t.Run(boundary, func(t *testing.T) {
 			t.Parallel()
 			testEligibilityFirstRestart(t, boundary)

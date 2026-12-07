@@ -16,7 +16,7 @@ func FuzzReviewGroupReplay(f *testing.F) {
 	f.Add(byte(1), uint64(0), []byte(`{}`))
 	f.Add(byte(2), uint64(0), []byte(`{}`))
 	f.Add(byte(3), uint64(1), []byte(nil))
-	f.Add(byte(4), uint64(0), []byte(nil))
+	f.Add(byte(4), uint64(1), []byte(nil))
 	f.Add(byte(5), uint64(1), []byte(nil))
 	fixture, commits := openReviewFixture(f, 18)
 	if err := fixture.service.Close(); err != nil {

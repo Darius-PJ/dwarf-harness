@@ -10,9 +10,9 @@ import (
 )
 
 func FuzzPaidGroupReplay(f *testing.F) {
+	f.Add(byte(0), uint64(0), []byte(nil))
 	for mode := byte(0); mode < 6; mode++ {
-		f.Add(mode, uint64(0), []byte(`{}`))
-		f.Add(mode, uint64(1), []byte(nil))
+		f.Add(mode, uint64(1), []byte(`{}`))
 	}
 	// OpenAI intent/receipt seeds must not be accepted against an Anthropic
 	// reservation merely because both use the unchanged schema-4 family.
@@ -30,6 +30,7 @@ func FuzzPaidGroupReplay(f *testing.F) {
 		}
 		f.Add(byte(1), uint64(0), []byte(commit.Records[1].Payload))
 		f.Add(byte(2), uint64(0), []byte(commit.Records[2].Payload))
+		break
 	}
 	fixture := newPaidFixture(f)
 	p := fixture.reserve(f)

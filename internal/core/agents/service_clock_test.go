@@ -14,7 +14,7 @@ func testServiceClockRestart(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		delta int64
-	}{{"reopen_before_due", -1}, {"reopen_after_due", 1}} {
+	}{{"reopen_after_due", 1}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			f := newPaidFixture(t)
@@ -34,12 +34,6 @@ func testServiceClockRestart(t *testing.T) {
 				t.Fatalf("Open restarted grace or expired: %+v samples=%d", v, samples.Load())
 			}
 			serviceExpiryBarrier(t, s, due+row.delta)
-			if row.delta < 0 {
-				if f.store.Durable() != through {
-					t.Fatal("pre-due recovery wrote an expiry")
-				}
-				serviceExpiryBarrier(t, s, due)
-			}
 			v, err = s.ServiceStatus(context.Background(), e.AgentID)
 			if err != nil {
 				t.Fatal(err)

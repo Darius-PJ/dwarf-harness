@@ -441,9 +441,8 @@ func TestServiceCredentialHygiene(t *testing.T) {
 }
 
 // testServiceLiveSameHandleRace records one live handle twice concurrently,
-// with one shared or two distinct command IDs: one E, one result, one
-// restoration, no second POST.
-func testServiceLiveSameHandleRace(t *testing.T, shared bool) {
+// with distinct command IDs: one E, one result, one restoration, no second POST.
+func testServiceLiveSameHandleRace(t *testing.T) {
 	l := newServiceLive(t, "anthropic")
 	l.serviceLostByDenial(t)
 	l.respond(serviceSuccess(t, "anthropic"))
@@ -454,9 +453,6 @@ func testServiceLiveSameHandleRace(t *testing.T, shared bool) {
 		t.Fatal(err)
 	}
 	commands := [2]uuid.UUID{uuid.NewV7(), uuid.NewV7()}
-	if shared {
-		commands[1] = commands[0]
-	}
 	start := make(chan struct{})
 	errs := make(chan error, 2)
 	for _, command := range commands {

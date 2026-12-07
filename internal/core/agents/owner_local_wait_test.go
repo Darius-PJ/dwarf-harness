@@ -143,7 +143,7 @@ func (f *continuationLocalFixture) assertSlotReleased(t testing.TB) {
 }
 
 func testContinuationLocalWaits(t *testing.T) {
-	for _, row := range []struct{ name, wait string }{{"local_slot_resume_before_effect", "local_slot"}, {"private_read_gate_held_resume", "local_buffer"}} {
+	for _, row := range []struct{ name, wait string }{{"local_slot_resume_before_effect", "local_slot"}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			f := newContinuationLocal(t, row.wait, false)

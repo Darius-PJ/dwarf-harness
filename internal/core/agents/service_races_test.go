@@ -14,8 +14,7 @@ import (
 func TestServiceRaces(t *testing.T) {
 	t.Parallel()
 	testServiceSharedGraceRestoration(t)
-	t.Run("live_same_handle_shared_command", func(t *testing.T) { t.Parallel(); testServiceLiveSameHandleRace(t, true) })
-	t.Run("live_same_handle_distinct_commands", func(t *testing.T) { t.Parallel(); testServiceLiveSameHandleRace(t, false) })
+	t.Run("live_same_handle_distinct_commands", func(t *testing.T) { t.Parallel(); testServiceLiveSameHandleRace(t) })
 	t.Run("stale_second_restoration_permit_never_rebases", func(t *testing.T) {
 		t.Parallel()
 		f, commits := serviceGolden(t, 198, serviceDeps{})

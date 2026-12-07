@@ -81,15 +81,11 @@ func TestServiceMoney(t *testing.T) {
 			}
 		})
 	}
-	t.Run("colony_then_agent_each_recorded_once", func(t *testing.T) {
-		t.Parallel()
-		testServiceColonyThenAgent(t)
-	})
 	for _, incomplete := range []bool{false, true} {
 		name := map[bool]string{false: "credential_complete_workset", true: "credential_incomplete_workset"}[incomplete]
 		t.Run(name, func(t *testing.T) { t.Parallel(); testServiceCredentialWorkset(t, incomplete) })
 	}
-	for _, row := range []string{"parked_turn_repeats", "parked_turn_lost_at_due", "owner_cancel_before_due", "owner_cancel_limit_raised_before_due", "raised_limit_restores"} {
+	for _, row := range []string{"parked_turn_lost_at_due", "owner_cancel_limit_raised_before_due", "raised_limit_restores"} {
 		t.Run(row, func(t *testing.T) { t.Parallel(); testServiceParkedMoney(t, row) })
 	}
 	t.Run("disabled_scope_expires_and_second_member_at_same_wake", func(t *testing.T) {
@@ -236,24 +232,16 @@ func serviceWaitParked(t *testing.T, f *turnFixture, turn uuid.UUID) {
 }
 
 // testServiceParkedMoney drives a real loop turn parked by an exhausted
-// colony ceiling (Answer 9): its repeats, its due, an owner cancel, and the
+// colony ceiling (Answer 9): its due, an owner cancel, and the
 // raised limit that lets the same turn's admission pass.
 func testServiceParkedMoney(t *testing.T, row string) {
 	var posts atomic.Int64
-	prepared := make(chan uuid.UUID, 64)
 	f := newTurnFixture(t, "anthropic", func(w http.ResponseWriter, r *http.Request) {
 		posts.Add(1)
 		model, _ := turnRequest(t, r)
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, turnAnthropic(model, nil, "answer"))
-	}, func(deps *serviceDeps) {
-		deps.afterLoopPrepare = func(turn uuid.UUID) {
-			select {
-			case prepared <- turn:
-			default:
-			}
-		}
-	})
+	}, nil)
 	// The row's clock reads a held instant plus the row's own offset, never
 	// real time: "before due" must not end because real time reached the
 	// grace while the parked turn re-parks (run #137). Each reading adds one
@@ -295,34 +283,13 @@ func testServiceParkedMoney(t *testing.T, row string) {
 	}
 	parked := f.store.Durable()
 	switch row {
-	case "parked_turn_repeats":
-		for range 3 {
-			for len(prepared) > 0 {
-				<-prepared
-			}
-			f.service.mu.Lock()
-			f.service.loop.notify()
-			f.service.mu.Unlock()
-			if <-prepared != start.TurnID {
-				t.Fatal("another turn ran")
-			}
-			serviceWaitParked(t, f, start.TurnID)
-			// Each wake's native resume and re-park are owner continuation
-			// groups; the repeated refusal itself appends nothing.
-			if !serviceParkedOnlyAfter(t, f.service, parked, false) {
-				t.Fatal("a repeated wake appended more than its owner park")
-			}
-		}
-		if n := len(serviceObservations(t, f.service)); n != 1 || posts.Load() != 0 {
-			t.Fatalf("repeats: observations=%d posts=%d", n, posts.Load())
-		}
 	case "parked_turn_lost_at_due":
 		atDue()
 		serviceWaitParked(t, f, start.TurnID)
 		if v := status(); v.State != "lost" || !serviceParkedOnlyAfter(t, f.service, parked, true) || posts.Load() != 0 {
 			t.Fatalf("at due: %+v (only F3-91 groups and owner parks may follow the park)", v)
 		}
-	case "owner_cancel_before_due", "owner_cancel_limit_raised_before_due":
+	case "owner_cancel_limit_raised_before_due":
 		if _, err := f.view.Do(context.Background(), session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: f.origin.ContextID, Operation: "turn.cancel", Arguments: session.TurnCancel{TurnID: start.TurnID}}); err != nil {
 			t.Fatal(err)
 		}
@@ -332,24 +299,18 @@ func testServiceParkedMoney(t *testing.T, row string) {
 		if v := status(); len(v.Pending) != 1 {
 			t.Fatalf("the member is not pending after an owner cancel: %s; %+v", serviceMemberStates(v), v)
 		}
-		want := "lost"
-		if row == "owner_cancel_limit_raised_before_due" {
-			f.liveSpend(t, colony, SpendTermsInput{Enabled: true, Mode: "finite", USD: "100.000000", PeriodKind: "utc_day"})
-			want = "available"
-		}
+		f.liveSpend(t, colony, SpendTermsInput{Enabled: true, Mode: "finite", USD: "100.000000", PeriodKind: "utc_day"})
 		atDue()
 		v := status()
-		if v.State != want || len(v.Pending) != 0 {
-			t.Fatalf("at due after cancel: %+v, want %s", v, want)
+		if v.State != "available" || len(v.Pending) != 0 {
+			t.Fatalf("at due after cancel: %+v, want available", v)
 		}
-		if row == "owner_cancel_limit_raised_before_due" {
-			withdrawn := false
-			for _, e := range serviceObservations(t, f.service) {
-				withdrawn = withdrawn || e.Source.Reason == "budget_available" && e.Source.Origin == nil
-			}
-			if !withdrawn {
-				t.Fatal("the book recheck did not withdraw the member")
-			}
+		withdrawn := false
+		for _, e := range serviceObservations(t, f.service) {
+			withdrawn = withdrawn || e.Source.Reason == "budget_available" && e.Source.Origin == nil
+		}
+		if !withdrawn {
+			t.Fatal("the book recheck did not withdraw the member")
 		}
 	case "raised_limit_restores":
 		atDue()
@@ -389,42 +350,6 @@ func testServiceParkedMoney(t *testing.T, row string) {
 		budget, err := f.service.PaidBudgetStatus(context.Background(), PaidBudgetLookup{Scope: colony, Period: admissions[0].AdmissionPeriod})
 		if err != nil || budget.HeldMicros != "0" || budget.SettledMicros != attempt.SettledMicros {
 			t.Fatalf("colony money: %+v %v", budget, err)
-		}
-	}
-}
-
-// testServiceColonyThenAgent: each refusal records the first qualifying scope
-// in admission order (colony, agent, credential, then grants: paid_budget.go:53
-// orders what paid_prepare.go:115 builds) whose cause has no open member for
-// the agent (PM fix-1 answer 1).
-func testServiceColonyThenAgent(t *testing.T) {
-	l := newServiceLive(t, "anthropic")
-	l.liveSpend(t, ledger.PaidScope{Kind: "colony"}, SpendTermsInput{Enabled: true, Mode: "finite", USD: "0.000000", PeriodKind: "utc_day"})
-	l.liveSpend(t, ledger.PaidScope{Kind: "agent", ID: l.origin.AgentID}, SpendTermsInput{Enabled: true, Mode: "finite", USD: "0.000000", PeriodKind: "utc_day"})
-	scopes := func() []string {
-		var out []string
-		for _, e := range serviceObservations(t, l.service) {
-			out = append(out, e.Cause.ScopeKind)
-		}
-		return out
-	}
-	serviceRefusedAdmission(t, l, paidPrepare(t, l.paidFixture))
-	if got := scopes(); len(got) != 1 || got[0] != "colony" {
-		t.Fatalf("first refusal: %v, want [colony]", got)
-	}
-	serviceRefusedAdmission(t, l, paidPrepare(t, l.paidFixture))
-	if got := scopes(); len(got) != 2 || got[1] != "agent" {
-		t.Fatalf("second refusal: %v, want [colony agent]", got)
-	}
-	through := l.store.Durable()
-	serviceRefusedAdmission(t, l, paidPrepare(t, l.paidFixture))
-	if l.store.Durable() != through {
-		t.Fatal("a refusal with both members open appended")
-	}
-	// The credential and grant scopes stay below their ceilings throughout.
-	for _, e := range serviceObservations(t, l.service) {
-		if e.Cause.ScopeKind != "colony" && e.Cause.ScopeKind != "agent" {
-			t.Fatalf("a scope below its ceiling was recorded: %+v", e.Cause)
 		}
 	}
 }

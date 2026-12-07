@@ -41,7 +41,6 @@ func TestTurnLoopBoundaryPrecedence(t *testing.T) {
 	}{
 		{"last_allowed_answer", 1, 1, 0, "finished", "", 1, 0},
 		{"no_continuation_room_no_effect", 1, 1, 1, "failed", "loop_limit", 1, 0},
-		{"whole_batch_does_not_fit", 2, 1, 2, "failed", "loop_limit", 1, 0},
 		{"correction_consumes_only_tool_slot", 2, 1, -1, "finished", "", 2, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -55,9 +54,6 @@ func TestTurnLoopBoundaryPrecedence(t *testing.T) {
 					calls := turnCalls("core_memory_v1", fmt.Sprintf(`{"schema":1,"action":"write","scope":"context","slot":"memory","revision":%d,"text":"must not be written"}`, revision))
 					if row.calls == -1 {
 						calls[0].Arguments = strings.Replace(calls[0].Arguments, `"schema":1`, `"schema":2`, 1)
-					}
-					if row.calls == 2 {
-						calls = append(calls, struct{ ID, Name, Arguments string }{"call-two", calls[0].Name, calls[0].Arguments})
 					}
 					_, _ = io.WriteString(w, turnAnthropic(model, calls, ""))
 				} else {

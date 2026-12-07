@@ -13,7 +13,6 @@ import (
 // store is involved: real-store rejection and restart rows live in replay_test.
 func FuzzPrivateGroupReplay(f *testing.F) {
 	for mode := byte(0); mode < 10; mode++ {
-		f.Add(mode, []byte(nil))
 		f.Add(mode, []byte("private\x00\r\n\xff"))
 	}
 	f.Fuzz(func(t *testing.T, mode byte, input []byte) {

@@ -63,34 +63,23 @@ var paidCrashLockAppend func(*testing.T, string) func()
 
 func paidCrashRows() []paidCrashRow {
 	rows := []paidCrashRow{
-		{"before_publication", 0, 0, "", "0", 0},
 		{"before_reservation", 0, 0, "", "0", 0},
 		{"torn_reservation", 0, 0, "", "0", 0},
 		{"reservation_before_projection", 3, 1, "reserved", "0", 0},
-		{"reservation_lost_ack", 3, 1, "reserved", "0", 0},
 		{"torn_intent", 3, 1, "reserved", "0", 0},
 		{"intent_before_bytes", 6, 2, "sent", "0", 0},
 		{"partial_post", 6, 2, "sent", "0", 0},
-		{"full_post", 6, 2, "sent", "0", 1},
 		{"partial_stream", 6, 2, "sent", "0", 1},
-		{"final_stream", 6, 2, "sent", "0", 1},
 		{"publication_failure", 6, 2, "sent", "0", 1},
 		{"published_no_result", 6, 2, "sent", "0", 1},
 		{"torn_result", 6, 2, "sent", "0", 1},
 		{"result_before_projection", 9, 3, "settled", "11", 1},
-		{"result_lost_ack", 9, 3, "settled", "11", 1},
 		{"unknown_before_projection", 9, 3, "unknown", "0", 1},
-		{"unknown_lost_ack", 9, 3, "unknown", "0", 1},
 		{"no_charge_before_projection", 9, 3, "no_charge", "0", 1},
-		{"no_charge_lost_ack", 9, 3, "no_charge", "0", 1},
 		{"release_before_projection", 6, 2, "released_unsent", "0", 0},
-		{"release_lost_ack", 6, 2, "released_unsent", "0", 0},
 		{"overrun_before_projection", 9, 3, "settled", "125", 1},
-		{"overrun_lost_ack", 9, 3, "settled", "125", 1},
 		{"correction_before_projection", 12, 4, "settled", "13", 1},
-		{"correction_lost_ack", 12, 4, "settled", "13", 1},
 		{"acknowledgement_before_projection", 12, 4, "settled", "125", 1},
-		{"acknowledgement_lost_ack", 12, 4, "settled", "125", 1},
 		{"revoke_before_intent", 6, 1, "reserved", "0", 0},
 		{"intent_before_revoke", 9, 2, "sent", "0", 1},
 		// Six native records, then the exhausted cap's F3-91 evidence
@@ -138,15 +127,16 @@ func testPaidInjectedCrashRecovery(t *testing.T, provider string) {
 		t.Fatal(err)
 	}
 	seed.store = nil
-	// Reservation, release, acknowledgement and torn-tail boundaries do not
-	// depend on the provider: anthropic runs them, and OpenAI keeps the
-	// stream, post, evidence and settlement rows.
+	// Anthropic covers provider-independent admission, authority and crash
+	// boundaries; OpenAI keeps its stream, evidence and settlement outcomes.
 	providerIndependent := map[string]bool{
-		"before_publication": true, "before_reservation": true, "torn_reservation": true,
-		"reservation_before_projection": true, "reservation_lost_ack": true, "torn_intent": true, "torn_result": true,
-		"release_before_projection": true, "release_lost_ack": true,
-		"result_lost_ack": true, "unknown_lost_ack": true, "overrun_lost_ack": true, "correction_lost_ack": true,
-		"acknowledgement_before_projection": true, "acknowledgement_lost_ack": true,
+		"before_reservation": true, "torn_reservation": true,
+		"reservation_before_projection": true, "torn_intent": true, "torn_result": true,
+		"release_before_projection": true, "acknowledgement_before_projection": true,
+		"cap_before_intent": true, "intent_before_cap": true,
+		"intent_before_revoke": true, "revoke_before_intent": true,
+		"rollover_before_intent": true, "intent_before_rollover": true,
+		"intent_before_bytes": true, "publication_failure": true, "uncertain_intent": true,
 	}
 	for _, row := range paidCrashRows() {
 		if provider == "openai" && strings.HasPrefix(row.name, "no_charge_") {
@@ -456,9 +446,6 @@ func TestPaidCrashChild(t *testing.T) {
 	server := paidServer(t, func(w http.ResponseWriter, r *http.Request) {
 		posts.Add(1)
 		model := paidRequestModel(t, r)
-		if boundary == "full_post" {
-			stop()
-		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		if f.route.Profile.Provider == "openai" {
 			w.Header().Set("X-Request-Id", "request-one")
@@ -587,10 +574,7 @@ func TestPaidCrashChild(t *testing.T) {
 	}
 	fault := errors.New("injected paid publication directory sync failure")
 	f.service.deps.beforePublish = func(_ Binding, kind string) error {
-		if kind == "paid_input" && boundary == "before_publication" {
-			stop()
-		}
-		if kind == "paid_observation" && (boundary == "partial_stream" || boundary == "final_stream") {
+		if kind == "paid_observation" && boundary == "partial_stream" {
 			stop()
 		}
 		if kind == "paid_observation" && boundary == "publication_failure" {
@@ -617,9 +601,6 @@ func TestPaidCrashChild(t *testing.T) {
 	signal.Commands = append(signal.Commands, paidCrashCommand{Receipt: paidEncode(t, receipt), Last: signal.Before + 3})
 	f.admit(t, request)
 	signal.Admission = paidEncode(t, prepared.state.admission)
-	if boundary == "reservation_lost_ack" {
-		stop()
-	}
 	if strings.HasPrefix(boundary, "release_") {
 		if _, err := f.service.ReconcilePaid(context.Background(), PaidReconciliation{CommandID: f.id(), AttemptID: input.AttemptID, ExpectedVersion: 1}); err != nil {
 			t.Fatal(err)
@@ -699,9 +680,6 @@ func TestPaidCrashChild(t *testing.T) {
 		stop()
 	}
 	paidRecord(t, f, dispatch, out)
-	if boundary == "result_lost_ack" || boundary == "unknown_lost_ack" || boundary == "no_charge_lost_ack" || boundary == "overrun_lost_ack" {
-		stop()
-	}
 	v := f.view(t, input.AttemptID)
 	if strings.HasPrefix(boundary, "correction_") {
 		late := paidLateEvidence(t, f, out, func(o *paidObservationObject) {

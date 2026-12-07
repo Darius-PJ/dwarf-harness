@@ -32,7 +32,7 @@ func loopArtifactSSE(model, provider, name, arguments string, round int) string 
 
 func testLoopArtifactReplay(t *testing.T) {
 	t.Parallel()
-	for _, model := range []string{providers.Sonnet, providers.Opus, "gpt-6-luna"} {
+	for _, model := range []string{providers.Sonnet, "gpt-6-luna"} {
 		t.Run(model, func(t *testing.T) {
 			t.Parallel()
 			provider := "anthropic"

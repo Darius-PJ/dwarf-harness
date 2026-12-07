@@ -202,28 +202,12 @@ func TestTurnLoopPassiveResults(t *testing.T) {
 		if f.posts.Load() != 2 {
 			t.Fatal("reopen dispatched a task turn")
 		}
-		_, result, input := f.natural(t, f.parentSetting.Binding)
+		turn, result, input := f.natural(t, f.parentSetting.Binding)
 		if result.Outcome != "finished" || f.posts.Load() != 3 {
 			t.Fatalf("natural turn did not finish once: %+v", result)
 		}
 		assertPassiveSelection(t, input, notice, f.registered.ID, <-f.requests)
 		status()
-		f.reopen(t)
-		status()
-		if f.posts.Load() != 3 {
-			t.Fatal("result status or second reopen dispatched work")
-		}
-	})
-	t.Run("cursor_after_eviction", func(t *testing.T) {
-		t.Parallel()
-		f := newPassiveFixture(t)
-		f.enable(t, f.parentSetting)
-		f.merge(t)
-		turn, _, first := f.natural(t, f.parentSetting.Binding)
-		<-f.requests
-		if len(first.TaskResults) != 1 {
-			t.Fatal("first natural turn did not select the notice")
-		}
 		f.service.mu.Lock()
 		_, retained := f.service.p.owners[turn]
 		f.service.mu.Unlock()
@@ -233,6 +217,10 @@ func TestTurnLoopPassiveResults(t *testing.T) {
 		for restart := range 2 {
 			if restart == 1 {
 				f.reopen(t)
+				status()
+				if f.posts.Load() != 4 {
+					t.Fatal("result status or second reopen dispatched work")
+				}
 			}
 			_, result, next := f.natural(t, f.parentSetting.Binding)
 			if result.Outcome != "finished" || next.Schema != 2 || len(next.TaskResults) != 0 || len(next.NoticeCursors) != 0 || strings.Contains(<-f.requests, "Task scratch results:") {

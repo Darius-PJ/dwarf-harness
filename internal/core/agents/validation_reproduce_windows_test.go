@@ -55,11 +55,14 @@ func TestValidationReproduction(t *testing.T) {
 				source = fmt.Sprintf("package check\nimport(\"os\";\"testing\")\nfunc TestRequired(t *testing.T){f,e:=os.OpenFile(%q,os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600);if e==nil{f.Close();t.Error(\"first observation\")}else if !os.IsExist(e){t.Fatal(e)}}\n", marker)
 			}
 			f := newValidationFixture(t, []string{source}, false, nil)
-			cap := int64(3)
+			cap := int64(2)
 			f.capacity.Validation.IncidentExecutions = &cap
 			f.activate(t)
 			f.attach(t, true)
 			initial := validationCanonicalFailure(t, f)
+			if !mixed {
+				validationReproductionRefused(t, f, validationReproductionArgs(initial, "adjacent"), "acceptance_unavailable")
+			}
 			command := validationCommand(f.origin.ContextID, "validation.reproduce", validationReproductionArgs(initial, "same_subject"))
 			result, err := f.view.Do(t.Context(), command)
 			if err != nil {
@@ -71,7 +74,7 @@ func TestValidationReproduction(t *testing.T) {
 			request := f.service.p.validation.requests[id].clone()
 			evidence := f.service.p.validation.evidence[request.evidence[len(request.evidence)-1]]
 			f.service.mu.Unlock()
-			if len(request.attempts) != 2 || len(evidence.AttemptIDs) != 3 || evidence.RequiredCount != 3 {
+			if len(request.attempts) != 1 || len(evidence.AttemptIDs) != 2 || evidence.RequiredCount != 2 {
 				t.Fatalf("reproduction did not run exactly the remaining observations: attempts=%d evidence=%+v", len(request.attempts), evidence)
 			}
 			for i, attempt := range request.attempts {
@@ -80,10 +83,10 @@ func TestValidationReproduction(t *testing.T) {
 				}
 			}
 			if mixed {
-				if evidence.Summary != "flaky" || evidence.FailureGrade != "F1" || evidence.FailureCount != 1 || evidence.PassCount != 2 {
+				if evidence.Summary != "flaky" || evidence.FailureGrade != "F1" || evidence.FailureCount != 1 || evidence.PassCount != 1 {
 					t.Fatalf("mixed observations were not flaky: %+v", evidence)
 				}
-			} else if evidence.Summary != "failed" || evidence.FailureGrade != "F2" || evidence.FailureCount != 3 || evidence.PassCount != 0 || view.Incident == nil || view.Incident.FailureGrade != "F2" {
+			} else if evidence.Summary != "failed" || evidence.FailureGrade != "F2" || evidence.FailureCount != 2 || evidence.PassCount != 0 || view.Incident == nil || view.Incident.FailureGrade != "F2" {
 				t.Fatalf("all-failing reproduction did not reach F2: evidence=%+v view=%+v", evidence, view)
 			}
 			through := f.store.Durable()
@@ -117,13 +120,44 @@ func TestValidationIncidentBudget(t *testing.T) {
 	f := newValidationFixture(t, []string{source}, false, nil)
 	f.activate(t)
 	f.attach(t, true)
+	beforePaid := serviceCountRecords(t, f.service, ledger.TypeRuntimePaidResult)
 	initial := validationCanonicalFailure(t, f)
+	if initial.Gate != "failed" {
+		t.Fatalf("canonical failure: %+v", initial)
+	}
+	f.service.mu.Lock()
+	requests := len(f.service.p.validation.requests)
+	evidence := make([]ledger.ValidationEvidence, 0, len(f.service.p.validation.evidence))
+	incidents := make([]validationIncident, 0, len(f.service.p.validation.incidents))
+	for _, e := range f.service.p.validation.evidence {
+		evidence = append(evidence, e)
+	}
+	for _, incident := range f.service.p.validation.incidents {
+		incidents = append(incidents, incident)
+	}
+	f.service.mu.Unlock()
+	if len(incidents) != 1 || requests != 1 || len(evidence) != 1 {
+		t.Fatalf("failure scheduled work: incidents=%d requests=%d evidence=%d", len(incidents), requests, len(evidence))
+	}
+	for _, e := range evidence {
+		if e.FailureGrade != "F1" || e.RequiredCount != 2 || e.FailureCount != 1 || !e.Canonical {
+			t.Fatalf("F1 evidence: %+v", e)
+		}
+	}
+	for _, incident := range incidents {
+		if incident.version != 1 || incident.charged != 1 {
+			t.Fatalf("F1 charged speculative executions: %+v", incident)
+		}
+	}
+	if serviceCountRecords(t, f.service, ledger.TypeRuntimePaidResult) != beforePaid {
+		t.Fatal("failure called a provider")
+	}
 	args := validationReproductionArgs(initial, "same_subject")
 	validationReproductionRefused(t, f, args, "incident_executions_unset")
-	cap := int64(2)
+	cap := int64(1)
 	validationReopen(t, f, &cap)
 	validationReproductionRefused(t, f, args, "budget_exhausted")
-	cap = 3
+	cap = 2
 	validationReopen(t, f, &cap)
 	stale := args
 	stale.ExpectedIncidentVersion++
@@ -159,7 +193,7 @@ func TestValidationIncidentBudget(t *testing.T) {
 	f.service.mu.Lock()
 	incident := f.service.p.validation.incidents[initial.Incident.IncidentID]
 	f.service.mu.Unlock()
-	if incident.charged != 3 || incident.version != 2 {
+	if incident.charged != 2 || incident.version != 2 {
 		t.Fatalf("cancelled reservation was refunded or changed on reopen: %+v", incident)
 	}
 
@@ -178,71 +212,58 @@ func TestValidationIncidentBudget(t *testing.T) {
 
 func TestValidationAdjacentEvidence(t *testing.T) {
 	t.Parallel()
-	t.Run("no_acceptance", func(t *testing.T) {
-		t.Parallel()
-		f := newValidationFixture(t, []string{validationFailing}, false, nil)
-		cap := int64(6)
-		f.capacity.Validation.IncidentExecutions = &cap
-		f.activate(t)
-		f.attach(t, true)
-		initial := validationCanonicalFailure(t, f)
-		validationReproductionRefused(t, f, validationReproductionArgs(initial, "adjacent"), "acceptance_unavailable")
-	})
-	t.Run("hand_appended_replay_valid_acceptance", func(t *testing.T) {
-		t.Parallel()
-		source := "package check\nimport(\"os\";\"testing\")\nfunc TestRequired(t *testing.T){raw,err:=os.ReadFile(\"subject.go\");if err!=nil{t.Fatal(err)};if string(raw)!=\"package check\\n\"{t.Fatal(\"candidate failed the required check\")}}\n"
-		f := newValidationFixture(t, []string{source}, false, nil)
-		accepted := f.handAppendedAcceptance(t)
-		cap := int64(5)
-		f.capacity.Validation.IncidentExecutions = &cap
-		f.activate(t)
-		f.attach(t, true)
-		initial := validationCanonicalFailure(t, f)
-		args := validationReproductionArgs(initial, "adjacent")
-		validationReproductionRefused(t, f, args, "budget_exhausted")
-		cap++
-		validationReopen(t, f, &cap)
-		result, err := f.view.Do(t.Context(), validationCommand(f.origin.ContextID, "validation.reproduce", args))
-		if err != nil {
-			t.Fatal(err)
+	source := "package check\nimport(\"os\";\"testing\")\nfunc TestRequired(t *testing.T){raw,err:=os.ReadFile(\"subject.go\");if err!=nil{t.Fatal(err)};if string(raw)!=\"package check\\n\"{t.Fatal(\"candidate failed the required check\")}}\n"
+	f := newValidationFixture(t, []string{source}, false, nil)
+	accepted := f.handAppendedAcceptance(t)
+	cap := int64(3)
+	f.capacity.Validation.IncidentExecutions = &cap
+	f.activate(t)
+	f.attach(t, true)
+	initial := validationCanonicalFailure(t, f)
+	args := validationReproductionArgs(initial, "adjacent")
+	validationReproductionRefused(t, f, args, "budget_exhausted")
+	cap++
+	validationReopen(t, f, &cap)
+	result, err := f.view.Do(t.Context(), validationCommand(f.origin.ContextID, "validation.reproduce", args))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := result.Data.(session.ValidationView).ValidationID
+	view := validationWait(t, f, id)
+	f.service.mu.Lock()
+	request := f.service.p.validation.requests[id].clone()
+	initialEvidence := f.service.p.validation.evidence[f.service.p.validation.requests[initial.ValidationID].evidence[0]]
+	var before, after ledger.ValidationEvidence
+	for _, id := range request.evidence {
+		evidence := f.service.p.validation.evidence[id]
+		if evidence.Subject.Commit == accepted.BeforeCommit {
+			before = evidence
+		} else if evidence.Subject.Commit == accepted.AfterCommit {
+			after = evidence
 		}
-		id := result.Data.(session.ValidationView).ValidationID
-		view := validationWait(t, f, id)
-		f.service.mu.Lock()
-		request := f.service.p.validation.requests[id].clone()
-		initialEvidence := f.service.p.validation.evidence[f.service.p.validation.requests[initial.ValidationID].evidence[0]]
-		var before, after ledger.ValidationEvidence
-		for _, id := range request.evidence {
-			evidence := f.service.p.validation.evidence[id]
-			if evidence.Subject.Commit == accepted.BeforeCommit {
-				before = evidence
-			} else if evidence.Subject.Commit == accepted.AfterCommit {
-				after = evidence
-			}
+	}
+	f.service.mu.Unlock()
+	if len(request.request.ReproductionPlan) != 2 || before.RequiredCount < 1 || before.PassCount != before.RequiredCount || before.FailureCount != 0 || before.Summary != "passed" || after.FailureCount != after.RequiredCount || after.PassCount != 0 || after.FailureGrade != "F2" {
+		t.Fatalf("adjacent observations: plan=%+v before=%+v after=%+v", request.request.ReproductionPlan, before, after)
+	}
+	plan := request.request.ReproductionPlan
+	if plan[0].Subject.Commit != accepted.BeforeCommit || plan[1].Subject.Commit != accepted.AfterCommit || plan[0].Executions != before.RequiredCount || plan[1].Executions != after.RequiredCount-initialEvidence.FailureCount {
+		t.Fatalf("adjacent did not run the exact remaining plan: %+v", plan)
+	}
+	for _, attempt := range request.attempts {
+		outcome := "passed"
+		if attempt.queued.Subject.Commit == accepted.AfterCommit {
+			outcome = "failed"
 		}
-		f.service.mu.Unlock()
-		if len(request.request.ReproductionPlan) != 2 || before.RequiredCount < 1 || before.PassCount != before.RequiredCount || before.FailureCount != 0 || before.Summary != "passed" || after.FailureCount != after.RequiredCount || after.PassCount != 0 || after.FailureGrade != "F2" {
-			t.Fatalf("adjacent observations: plan=%+v before=%+v after=%+v", request.request.ReproductionPlan, before, after)
+		if attempt.finished == nil || !attempt.finished.Started || attempt.finished.Outcome != outcome {
+			t.Fatalf("adjacent execution: %+v", attempt)
 		}
-		plan := request.request.ReproductionPlan
-		if plan[0].Subject.Commit != accepted.BeforeCommit || plan[1].Subject.Commit != accepted.AfterCommit || plan[0].Executions != before.RequiredCount || plan[1].Executions != after.RequiredCount-initialEvidence.FailureCount {
-			t.Fatalf("adjacent did not run the exact remaining plan: %+v", plan)
-		}
-		for _, attempt := range request.attempts {
-			outcome := "passed"
-			if attempt.queued.Subject.Commit == accepted.AfterCommit {
-				outcome = "failed"
-			}
-			if attempt.finished == nil || !attempt.finished.Started || attempt.finished.Outcome != outcome {
-				t.Fatalf("adjacent execution: %+v", attempt)
-			}
-		}
-		packet := after.Adjacent
-		if packet == nil || !packet.Complete || packet.PromotionRequestID != accepted.PromotionRequestID || packet.AcceptanceSequence != accepted.AcceptanceSequence || packet.AcceptanceHash != accepted.AcceptanceHash || packet.BeforeCommit != accepted.BeforeCommit || packet.BeforeTree != accepted.BeforeTree || packet.AfterCommit != accepted.AfterCommit || packet.AfterTree != accepted.AfterTree || len(packet.BeforeEvidenceIDs) != 1 || packet.BeforeEvidenceIDs[0] != before.EvidenceID || len(packet.AfterEvidenceIDs) != 1 || packet.AfterEvidenceIDs[0] != after.EvidenceID {
-			t.Fatalf("adjacent packet does not name the hand-appended acceptance and observations: %+v", packet)
-		}
-		if view.Incident == nil || view.Incident.IncidentID != initial.Incident.IncidentID || view.Incident.FailureGrade != "F2" {
-			t.Fatalf("adjacent incident: %+v", view.Incident)
-		}
-	})
+	}
+	packet := after.Adjacent
+	if packet == nil || !packet.Complete || packet.PromotionRequestID != accepted.PromotionRequestID || packet.AcceptanceSequence != accepted.AcceptanceSequence || packet.AcceptanceHash != accepted.AcceptanceHash || packet.BeforeCommit != accepted.BeforeCommit || packet.BeforeTree != accepted.BeforeTree || packet.AfterCommit != accepted.AfterCommit || packet.AfterTree != accepted.AfterTree || len(packet.BeforeEvidenceIDs) != 1 || packet.BeforeEvidenceIDs[0] != before.EvidenceID || len(packet.AfterEvidenceIDs) != 1 || packet.AfterEvidenceIDs[0] != after.EvidenceID {
+		t.Fatalf("adjacent packet does not name the hand-appended acceptance and observations: %+v", packet)
+	}
+	if view.Incident == nil || view.Incident.IncidentID != initial.Incident.IncidentID || view.Incident.FailureGrade != "F2" {
+		t.Fatalf("adjacent incident: %+v", view.Incident)
+	}
 }

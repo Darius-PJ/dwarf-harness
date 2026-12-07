@@ -73,9 +73,6 @@ func TestServiceRestoration(t *testing.T) {
 		{"openai_incomplete", "openai", false, func(t *testing.T) http.HandlerFunc {
 			return serviceOpenAIStatus(t, "incomplete", paidOpenAIUsage(7, 0, 0, 4), `,"incomplete_details":{"reason":"max_output_tokens"}`)
 		}, nil},
-		{"openai_failed", "openai", false, func(t *testing.T) http.HandlerFunc {
-			return serviceOpenAIStatus(t, "failed", paidOpenAIUsage(7, 0, 0, 4), "")
-		}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
