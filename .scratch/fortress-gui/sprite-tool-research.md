@@ -2,7 +2,7 @@
 
 Evidence checked **2026-10-08**, before the owner decided whether to buy an Aseprite licence. This is source and documentation research only. No tool was installed, built or run, and no exported output was compared.
 
-**Outcome:** on 2026-10-08 the owner approved the Go generator and kept importable replacement packs ([D103](../../docs/DECISIONS.md#d103-default-fortress-art-a-go-generator-replaces-aseprite)). The comparison below is the evidence for that choice. [D105](../../docs/DECISIONS.md#d105-default-fortress-art-go-modules-for-sprite-generation-and-art-rounds-before-the-gui) later allowed Go modules from outside the standard library to assist sprite generation, each recorded under D29.
+**Outcome:** on 2026-10-08 the owner approved the Go generator and kept importable replacement packs (D103). The comparison below is the evidence for that choice. D105 later allowed Go modules from outside the standard library to assist sprite generation, each recorded under D29.
 
 ## What the pipeline needs
 

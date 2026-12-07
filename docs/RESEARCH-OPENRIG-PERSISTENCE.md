@@ -62,7 +62,7 @@ Sources: [`session-registry.ts`](https://github.com/mvschwarz/openrig/blob/5fab9
 | Workspace changes | Existing coding-harness workspace/repo behavior | Private Git worktrees and explicit promotion/validation boundary; workspace state is not the ledger |
 | Main cost | Indexed queries and multi-row transactions are familiar; WAL checkpoint and DB lifecycle must be operated correctly | Simple sequential append path is attractive, but custom framing, checksums, rotation, replay/index rebuild, retention and native durability all need proof |
 
-DwarfHarness's current design sets provisional record/segment limits and specifies hash-chain and flush ordering, but these are not a frozen schema or proven runtime. Its intent is one writer and multiple views, not a second database hidden alongside the ledger. See [Core §3.5](DESIGN-CORE-AND-LAUNCHERS.md#35-workspaces-private-scratch-per-work-context-and-fast-forward-promotion), [Core §13.1](DESIGN-CORE-AND-LAUNCHERS.md#131-ledger-bounded-replay-and-producer-ready-freezes-b2b3), [DECISIONS.md D26](DECISIONS.md#d26-one-core-and-one-ledger-per-colony), and the [contract status register](CONTRACTS.md).
+DwarfHarness's current design sets provisional record/segment limits and specifies hash-chain and flush ordering, but these are not a frozen schema or proven runtime. Its intent is one writer and multiple views, not a second database hidden alongside the ledger. See [Core §3.5](DESIGN-CORE-AND-LAUNCHERS.md#35-workspaces-private-scratch-per-work-context-and-fast-forward-promotion), [Core §13.1](DESIGN-CORE-AND-LAUNCHERS.md#131-ledger-bounded-replay-and-producer-ready-freezes-b2b3), D26, and the [contract status register](CONTRACTS.md).
 
 ## Performance and operational consequences
 

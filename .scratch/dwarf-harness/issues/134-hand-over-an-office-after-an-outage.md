@@ -48,6 +48,6 @@ Canonical sections (resolved through the parent specification’s reading map):
 
 ## Comments
 
-2026-10-08 — Published under [D102](../../../docs/DECISIONS.md#d102-officer-service-loss-moved-work-pre-router-onset-and-ticket-landing) after the owner approved the service-loss landing breakdown. This adopts the decomposition for local publication only; it does not grant any separate implementation, contract-freeze, release or study approval.
+2026-10-08 — Published under D102 after the owner approved the service-loss landing breakdown. This adopts the decomposition for local publication only; it does not grant any separate implementation, contract-freeze, release or study approval.
 
 2026-11-27 — Release tier (D182): Release 3, teams layer. Replacing a leader who will not return waits for this layer's go/no-go after real use, which asks whether the owner runs enough agents that teams, leaders and hand-overs would save him work. This changes no criterion or blocker.

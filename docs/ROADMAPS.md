@@ -268,15 +268,15 @@ These rules implement D41, D42, D78, D79, D116, D152 and D153; the existing repo
 
 ### 2026-10-07 — D96 pre-alpha fortress alignment
 
-[D96](DECISIONS.md#d96-pre-alpha-fortress-alignment-and-consolidation-boundary) authorizes this D89–D95 consolidation. The index now distinguishes C8's C9-backend first-action dependency, independent GUI-E parity and separate GUI-F producers, and records bounded presentation persistence without weakening operational history. Existing statuses, six Not-started contracts, D52's pending approval and unrun gates remain unchanged. Conditional edges retain their capability-specific meaning; this update neither closes the open attenuation/recovery/native-qualification work nor regenerates implementation tickets.
+D96 authorizes this D89–D95 consolidation. The index now distinguishes C8's C9-backend first-action dependency, independent GUI-E parity and separate GUI-F producers, and records bounded presentation persistence without weakening operational history. Existing statuses, six Not-started contracts, D52's pending approval and unrun gates remain unchanged. Conditional edges retain their capability-specific meaning; this update neither closes the open attenuation/recovery/native-qualification work nor regenerates implementation tickets.
 
 ### 2026-10-08 — Ordinary service-loss procedure (D97–D102)
 
-[D97–D102](DECISIONS.md#d97-officer-service-loss-causes-onset-held-questions-and-restoration-evidence) specify the ordinary service-loss and officer-recovery procedure that D96 left open (Core §13.11). The index now names its owners: C3's generic service-loss state, R1's grouped outage prompt, C8's outage Corps operation, owner stand-in and office handover, and C7's projections. Statuses, the six Not-started contracts, D52's pending approval and unrun gates are unchanged.
+D97–D102 specify the ordinary service-loss and officer-recovery procedure that D96 left open (Core §13.11). The index now names its owners: C3's generic service-loss state, R1's grouped outage prompt, C8's outage Corps operation, owner stand-in and office handover, and C7's projections. Statuses, the six Not-started contracts, D52's pending approval and unrun gates are unchanged.
 
 ### 2026-10-20 — A Windows first release with portable code (D138)
 
-[D138](DECISIONS.md#d138-a-windows-first-release-with-portable-code) makes Windows the only host the first release needs. The following work follows the release:
+D138 makes Windows the only host the first release needs. The following work follows the release:
 - C10's Linux and macOS executors and qualifications (tickets 47–51);
 - U2's A2 measurements on those hosts (tickets 68–70);
 - GUI-E's macOS and Linux packages;

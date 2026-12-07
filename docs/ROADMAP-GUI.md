@@ -153,12 +153,12 @@ This roadmap records design only. A release claim requires evidence from the rea
 
 ### 2026-10-07 — D96 pre-alpha fortress alignment
 
-[D96](DECISIONS.md#d96-pre-alpha-fortress-alignment-and-consolidation-boundary) authorizes this reconciliation of D89–D95. Active stockpile, relationship, administrator, native-terminal, construction and persistence requirements now follow the agreed pre-alpha semantics; shared leadership stages retain their actual Core/C9-backend producers rather than becoming a GUI-only wizard. Exact attenuation, ordinary officer recovery, producer encodings and native qualification remain open. GUI-E parity stays independently deliverable; GUI-F remains separate. All existing Waiting statuses, six Not-started contracts, D52's pending approval and unrun gates are unchanged; implementation tickets are untouched.
+D96 authorizes this reconciliation of D89–D95. Active stockpile, relationship, administrator, native-terminal, construction and persistence requirements now follow the agreed pre-alpha semantics; shared leadership stages retain their actual Core/C9-backend producers rather than becoming a GUI-only wizard. Exact attenuation, ordinary officer recovery, producer encodings and native qualification remain open. GUI-E parity stays independently deliverable; GUI-F remains separate. All existing Waiting statuses, six Not-started contracts, D52's pending approval and unrun gates are unchanged; implementation tickets are untouched.
 
 ### 2026-10-08 — Ordinary service-loss procedure (D97–D102)
 
-[D97–D102](DECISIONS.md#d97-officer-service-loss-causes-onset-held-questions-and-restoration-evidence) specify the ordinary service-loss and officer-recovery procedure that D96 left open (Core §13.11). GUI-F gains the officer-outage surfaces and acceptance scenario FG22; succession now follows that procedure. GUI-E parity stays independent, and all statuses, contracts and unrun gates are unchanged.
+D97–D102 specify the ordinary service-loss and officer-recovery procedure that D96 left open (Core §13.11). GUI-F gains the officer-outage surfaces and acceptance scenario FG22; succession now follows that procedure. GUI-E parity stays independent, and all statuses, contracts and unrun gates are unchanged.
 
 ### 2026-10-08 — Go art generator (D103)
 
-[D103](DECISIONS.md#d103-default-fortress-art-a-go-generator-replaces-aseprite) replaces B16's Aseprite selection with a Go generator kept in the repository and keeps importable replacement packs. The GUI's runtime pack contract, statuses and unrun gates are unchanged.
+D103 replaces B16's Aseprite selection with a Go generator kept in the repository and keeps importable replacement packs. The GUI's runtime pack contract, statuses and unrun gates are unchanged.

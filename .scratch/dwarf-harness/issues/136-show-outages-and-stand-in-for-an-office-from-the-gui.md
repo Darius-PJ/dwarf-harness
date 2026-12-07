@@ -49,6 +49,6 @@ Canonical sections (resolved through the parent specification’s reading map):
 
 ## Comments
 
-2026-10-08 — Published under [D102](../../../docs/DECISIONS.md#d102-officer-service-loss-moved-work-pre-router-onset-and-ticket-landing) after the owner approved the service-loss landing breakdown. This adopts the decomposition for local publication only; it does not grant any separate implementation, contract-freeze, release or study approval.
+2026-10-08 — Published under D102 after the owner approved the service-loss landing breakdown. This adopts the decomposition for local publication only; it does not grant any separate implementation, contract-freeze, release or study approval.
 
 2026-11-27 — Release tier (D182): Release 3, desktop and fortress layer. Handling outages from the fortress waits for this layer's go/no-go after real use, which asks whether the terminal plus the basic app limits the owner and whether the fortress is worth its tickets. This changes no criterion or blocker.

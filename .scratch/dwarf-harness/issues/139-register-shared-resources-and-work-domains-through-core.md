@@ -9,7 +9,7 @@ Blocked by: 11
 
 ## What to build
 
-Let the owner register the colony's shared resources and work domains in Core, so that the coupling graph can show them as nodes and link them to the work that uses them. [B32](../../../docs/DECISIONS.md#b32-c3-scoped-grants-and-atomic-task-ownership-ticket-11), item 4, assigned this family to C3: registered shared resources are the resources F3-11's grants name, and work domains are the owner's, registered like his root grants and capacity limits, with Core as the registrar. Ticket [61](61-turn-bounded-artifact-and-usage-evidence-into-atomic-causal-graphs.md)'s resource and work-domain nodes and its positive resource-to-consumer usage wait for these records. Undercurrent §§8.2–8.3 set their rules: a resource identity is an opaque host registration, never a secret-bearing URL or account name, and a declaration is scoped and versioned, never a permission.
+Let the owner register the colony's shared resources and work domains in Core, so that the coupling graph can show them as nodes and link them to the work that uses them. B32, item 4, assigned this family to C3: registered shared resources are the resources F3-11's grants name, and work domains are the owner's, registered like his root grants and capacity limits, with Core as the registrar. Ticket [61](61-turn-bounded-artifact-and-usage-evidence-into-atomic-causal-graphs.md)'s resource and work-domain nodes and its positive resource-to-consumer usage wait for these records. Undercurrent §§8.2–8.3 set their rules: a resource identity is an opaque host registration, never a secret-bearing URL or account name, and a declaration is scoped and versioned, never a permission.
 
 ## Start and authority gates
 
@@ -19,8 +19,8 @@ Respect the current status of all six contracts. Their owners may draft and buil
 
 Harness workloads remain testing-only until every C4 end-to-end, adversarial and declared-workload gate passes. Later containment, per-kind release and study approvals remain independent gates.
 
-- Consumes the frozen F3-10 and F3-11 families ([D139](../../../docs/DECISIONS.md#d139-f3-10-private-state-records-frozen), [D140](../../../docs/DECISIONS.md#d140-f3-11-scoped-authority-task-and-non-paid-work-records-frozen)) and changes them only by addition (D40).
-- A ruled design settles the family's records, commands and slices before code (D117). Once the build advisor approves the contract slice with its freeze record, the project manager freezes the family under [D125](../../../docs/DECISIONS.md#d125-completed-contract-slices-are-frozen-without-the-owners-approval); only a breaking change to a frozen contract (D40), a D52 approval, a new dependency (D29) or another change that touches an owner decision (D41) waits for the owner.
+- Consumes the frozen F3-10 and F3-11 families (D139, D140) and changes them only by addition (D40).
+- A ruled design settles the family's records, commands and slices before code (D117). Once the build advisor approves the contract slice with its freeze record, the project manager freezes the family under D125; only a breaking change to a frozen contract (D40), a D52 approval, a new dependency (D29) or another change that touches an owner decision (D41) waits for the owner.
 - D112 approved the D52 boundary before C3 implementation; registrations serve test agents only, and nothing here admits colony work (D52).
 - Each code slice's branch commit passes the three-OS CI (D133) before `main` moves to it (D153); no provider credentials are needed.
 
@@ -57,7 +57,7 @@ Canonical sections (resolved through the parent specification’s reading map):
 
 ## Comments
 
-2026-10-24 — Published at the owner's word, which made the family ticket its own ticket, 139, and with his approval of the breakdown ([D142](../../../docs/DECISIONS.md#d142-tickets-139-and-140-published-with-three-blocker-changes)). This adopts the ticket for local publication only; it does not grant any separate implementation, contract-freeze, release or study approval.
+2026-10-24 — Published at the owner's word, which made the family ticket its own ticket, 139, and with his approval of the breakdown (D142). This adopts the ticket for local publication only; it does not grant any separate implementation, contract-freeze, release or study approval.
 
 2026-10-28 — Claimed for the ruled three-slice Core registration build under D117/D125/D152.
 

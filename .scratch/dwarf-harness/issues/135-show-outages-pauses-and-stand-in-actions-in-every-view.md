@@ -49,6 +49,6 @@ Canonical sections (resolved through the parent specification’s reading map):
 
 ## Comments
 
-2026-10-08 — Published under [D102](../../../docs/DECISIONS.md#d102-officer-service-loss-moved-work-pre-router-onset-and-ticket-landing) after the owner approved the service-loss landing breakdown. This adopts the decomposition for local publication only; it does not grant any separate implementation, contract-freeze, release or study approval.
+2026-10-08 — Published under D102 after the owner approved the service-loss landing breakdown. This adopts the decomposition for local publication only; it does not grant any separate implementation, contract-freeze, release or study approval.
 
 2026-11-27 — Release tier (D182): Release 3, teams layer. Officer outages in every view wait for this layer's go/no-go after real use, which asks whether the owner runs enough agents that teams, leaders and hand-overs would save him work; the owner's basic outage view came with ticket [91](91-record-service-loss-and-restoration-for-every-agent.md), and a go also schedules On-trigger ticket [154](154-hand-over-paused-turns-to-an-owner-selected-provider-through-the-router.md) and router tickets 37 and 38, which this ticket waits on through ticket [130](130-count-router-pauses-toward-service-loss.md). This changes no criterion or blocker.
