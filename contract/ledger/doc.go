@@ -4403,39 +4403,39 @@
 //	token | outcome/state | cause | owner action
 //	required_passed | passed | every required node passed | none
 //	required_failed | failed | required assertion failed | inspect and repair
-//	required_skipped | skipped | required node skipped | remove skip or repair
-//	no_execution | no_status | no required execution observed | inspect runner
-//	terminal_missing | incomplete/no_status | terminal event absent | inspect run
-//	cached_output | incomplete/no_status | output claims cache reuse | fix inputs
-//	invalid_output | incomplete/no_status | malformed/conflicting events | inspect
-//	canary_passed | incomplete/no_status | sentinel did not fail | repair runner
-//	canary_missing | incomplete/no_status | sentinel absent | repair runner
-//	canary_ambiguous | incomplete/no_status | duplicate sentinel/marker | inspect
-//	canary_unbound | incomplete/no_status | marker identity mismatch | inspect
-//	exit_mismatch | incomplete/no_status | exit and events disagree | inspect
-//	input_changed | incomplete/no_status | pinned input mutated | restore inputs
-//	input_missing | incomplete/no_status | pinned input missing | republish input
-//	integrity_unavailable | incomplete/no_status | integrity unproven | inspect
-//	build_failed | infra_failure | suite could not build | repair build inputs
-//	environment_unavailable | infra_failure/refused | pins unavailable | republish
-//	definition_unavailable | refused/unavailable | definition missing | republish
-//	launch_failed | infra_failure | native launch failed | inspect host error
-//	timeout | timeout | wall limit reached | inspect suite or adjust capacity
+//	required_skipped | skipped/unavailable | required node skipped | remove skip or repair
+//	no_execution | no_status/incomplete/unavailable | no required execution observed | inspect runner
+//	terminal_missing | incomplete/no_status/unavailable | terminal event absent | inspect run
+//	cached_output | incomplete/no_status/unavailable | output claims cache reuse | fix inputs
+//	invalid_output | incomplete/no_status/unavailable | malformed/conflicting events | inspect
+//	canary_passed | incomplete/no_status/unavailable | sentinel did not fail | repair runner
+//	canary_missing | incomplete/no_status/unavailable | sentinel absent | repair runner
+//	canary_ambiguous | incomplete/no_status/unavailable | duplicate sentinel/marker | inspect
+//	canary_unbound | incomplete/no_status/unavailable | marker identity mismatch | inspect
+//	exit_mismatch | incomplete/no_status/unavailable | exit and events disagree | inspect
+//	input_changed | incomplete/no_status/unavailable | pinned input mutated | restore inputs
+//	input_missing | incomplete/no_status/unavailable | pinned input missing | republish input
+//	integrity_unavailable | incomplete/no_status/unavailable | integrity unproven | inspect
+//	build_failed | infra_failure/unavailable | suite could not build | repair build inputs
+//	environment_unavailable | infra_failure/refused/unavailable | pins unavailable | place verified dependency seed or repair pinned toolchain
+//	definition_unavailable | refused/unavailable/infra_failure | definition missing | republish
+//	launch_failed | infra_failure/unavailable | native launch failed | inspect host error
+//	timeout | timeout/unavailable | wall limit reached | inspect suite or adjust capacity
 //	cancelled | stopping/cancelled/incomplete | owner cancelled | none
-//	interrupted | interrupted/incomplete | host lost execution | inspect ending
-//	superseded | stopping/incomplete | bound inputs no longer current | request anew
+//	interrupted | stopping/interrupted/incomplete | host lost execution | inspect ending
+//	superseded | stopping/incomplete/cancelled | bound inputs no longer current | request anew
 //	authority_lost | stopping/incomplete | current authority lost | restore scope
 //	shutdown | stopping/incomplete | host is shutting down | inspect on restart
-//	recovery_pending | stopping/incomplete | closure unproven | resolve host fence
+//	recovery_pending | stopping/incomplete/no_status/unavailable | closure unproven | resolve host fence
 //	busy | refused | finite capacity reserved | wait for capacity, request anew
-//	eligibility_held | refused/stopping | origin not eligible | resolve its hold
+//	eligibility_held | refused/stopping/infra_failure/unavailable | origin not eligible | resolve its hold
 //	validation_disabled | unavailable | capacity absent | configure capacity
 //	unsupported_platform | unavailable | native proof unavailable | use supported host
 //	unsupported_adapter | unavailable | adapter version unsupported | install support
 //	incident_executions_unset | unavailable | incident cap absent | configure cap
 //	budget_exhausted | refused | whole plan exceeds incident cap | review cap/plan
 //	revision_mismatch | refused | expected version stale | refresh request state
-//	subject_unavailable | refused/unavailable | immutable source unavailable | select valid source
+//	subject_unavailable | refused/unavailable/infra_failure | immutable source unavailable | select valid source
 //	acceptance_unavailable | refused/unavailable | adjacency lacks witness | select real acceptance
 //	artifact_unavailable | read refused | retained identity lacks bytes | inspect retention
 //	started | running | first live attempt admitted | none
@@ -4443,4 +4443,22 @@
 //	closure_confirmed | running/stopping | retained roots positively closed | none
 //	released | released | disclosure predicate satisfied | none
 //	obsolete | audit_only_obsolete | speculative lineage invalidated | request anew
+//	policy_unavailable | refused/unavailable | retained policy missing, invalid or exact required count exceeds host bound | restore policy or select an admissible one
+//	policy_changed | refused/infra_failure/unavailable | activation changed before launch | request under current policy
+//	no_active_policy | refused/unavailable | no activated policy | activate workspace policies
+//	source_permissions | refused/infra_failure/unavailable | source not readable by current origin | select own source or restore authority
+//	origin_unavailable | refused/infra_failure/unavailable | origin no longer authorized | restore current context authority
+//	hook_not_authorized | refused | hook absent from current activated checks | activate intended hook
+//	invalid_subject | refused | selector not a closed supported form | correct named member
+//	invalid_identity | refused | request identity malformed | supply a UUIDv7
+//	validation_not_found | unavailable | no retained request by this identity | select recorded request
+//	invalid_capacity | refused | host budgets invalid | correct named capacity member
+//	capacity_exceeded | unavailable/infra_failure | one attempt exceeds per-job budget | adjust declared capacity or check
+//	queue_full | refused | queued-plus-running bound reached | wait for capacity
+//	pair_limit | refused | workspace/context job bound reached | wait for that pair
+//	capacity_reserved | refused | aggregate resource budget reserved | wait for positive closure
+//	ledger_tail | refused/infra_failure/unavailable | stable admission frontier unavailable | request again
+//	runner_unavailable | unavailable | runner identity or host setup unavailable | repair host setup
+//	closure_unconfirmed | stopping/recovery_pending/unavailable | terminal, closure proof or root cleanup unavailable | inspect recovery and restart Core
+//	process_recovery_pending | recovery_pending/unavailable/refused | a recorded root may retain old resources | restart Core to retry recovery
 package ledger

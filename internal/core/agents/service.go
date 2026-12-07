@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -122,6 +123,7 @@ type projection struct {
 	through              uint64
 	service              serviceProjection
 	launcherSeen         bool
+	validation           validationProjection
 }
 
 func newProjection() projection {
@@ -142,7 +144,8 @@ func newProjection() projection {
 		noticeCursors:    map[scopeKey][]ledger.ContinuationNoticeCursor{},
 		paidHotLimit:     128,
 		paidCapabilities: map[string]ledger.Digest{}, paidTariffs: map[string]ledger.Digest{}, retiredProfiles: map[ledger.Digest]bool{},
-		service: newServiceProjection(),
+		service:    newServiceProjection(),
+		validation: newValidationProjection(),
 	}
 }
 
@@ -172,6 +175,7 @@ type Service struct {
 	loopClosing   bool
 	serviceTimer  *serviceTimer
 	serviceError  string
+	validation    *validationRuntime
 	// serviceRetained holds live paid service sources whose E append definitely
 	// failed. Per-incarnation, in memory only, guarded by Service.mu.
 	serviceRetained []servicePaidLive
@@ -243,6 +247,7 @@ func openServiceMode(ctx context.Context, store privateStore, colonyDir string, 
 	return s, report, nil
 }
 func (s *Service) Close() error {
+	validationErr := s.StopValidations(context.Background())
 	s.mu.Lock()
 	s.loopClosing = true
 	runtime := s.loop
@@ -278,7 +283,7 @@ func (s *Service) Close() error {
 	s.closePaidLocked()
 	s.history.close()
 	s.mu.Unlock()
-	return shutdownErr
+	return errors.Join(validationErr, shutdownErr)
 }
 func (s *Service) enter(ctx context.Context) error {
 	s.mu.Lock()
@@ -398,6 +403,12 @@ func privateConsumption() ledger.Consumption {
 		ledger.TypeRuntimeServiceAgentChanged: {1}, ledger.TypeRuntimeServiceOutageNotice: {1},
 		ledger.TypeRuntimeServiceReceipt: {1},
 		ledger.TypeLauncherCommandBound:  {1}, ledger.TypeLauncherCommandReceipt: {1},
+		ledger.TypeValidationCheckDefined: {1}, ledger.TypeValidationRequested: {1},
+		ledger.TypeValidationRequestChanged: {1}, ledger.TypeValidationAttemptQueued: {1},
+		ledger.TypeValidationAttemptStarted: {1}, ledger.TypeValidationAttemptFinished: {1},
+		ledger.TypeValidationEvidence: {1}, ledger.TypeValidationRequestEnded: {1},
+		ledger.TypeValidationVisibilityChanged: {1}, ledger.TypeValidationHookRefused: {1},
+		ledger.TypeValidationReceipt: {1},
 	}
 }
 func isPrivateType(t string) bool {

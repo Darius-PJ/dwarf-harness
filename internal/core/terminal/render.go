@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"fmt"
+	"io"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -101,6 +102,40 @@ func renderServiceOutages(rows []session.ServiceOutageRow, through uint64) strin
 			phase = "ended"
 		}
 		out.WriteString(render("[terminal]", "outage", fmt.Sprintf("outage=%s cause=%s phase=%s begin=%s end=%s agent=%s generation=%d active=%t unsupported=%t family=%s code=%s scope=%s through=%d", row.OutageID, row.CauseID, phase, row.BeginNoticeID, row.EndNoticeID, row.AgentID, row.Generation, row.Active, row.Unsupported, row.Cause.Family, row.Cause.Code, row.Cause.ScopeKind, through)))
+	}
+	return out.String()
+}
+
+// WriteValidationStatus prints the same redacted view used by live events.
+func WriteValidationStatus(output io.Writer, view session.ValidationView) error {
+	_, err := io.WriteString(output, renderValidationView(lineIDs{}, view))
+	return err
+}
+
+func renderValidationView(ids lineIDs, v session.ValidationView) string {
+	label := ids.label()
+	if v.Visibility == "sealed" || v.Visibility == "obsolete" {
+		return render(label, "validation", fmt.Sprintf("id=%s visibility=%s", v.ValidationID, v.Visibility))
+	}
+	var out strings.Builder
+	out.WriteString(render(label, "validation", fmt.Sprintf("id=%s state=%s reason=%s required_gate=%s", v.ValidationID, v.State, v.Reason, v.Gate)))
+	if v.State == "recovery_pending" {
+		out.WriteString(render(label, "next", "restart Core to retry recovery"))
+	}
+	for _, check := range v.Checks {
+		out.WriteString(render(label, "check", fmt.Sprintf("name=%s outcome=%s reason=%s", check.CheckID, check.Outcome, check.Reason)))
+		if check.Reason == "environment_unavailable" {
+			out.WriteString(render(label, "next", fmt.Sprintf("place the dependency seed for environment %s and verify its pinned toolchain", check.EnvironmentID)))
+		}
+		for _, node := range check.Nodes {
+			out.WriteString(render(label, "required", fmt.Sprintf("package=%s name=%s outcome=%s", node.Package, node.Name, node.Outcome)))
+		}
+		if check.MoreNodes != 0 {
+			out.WriteString(render(label, "required", fmt.Sprintf("%d more nodes omitted", check.MoreNodes)))
+		}
+	}
+	for _, check := range v.NotLaunched {
+		out.WriteString(render(label, "check", "name="+check+" not_launched reason="+v.Reason))
 	}
 	return out.String()
 }

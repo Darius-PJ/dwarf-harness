@@ -7,6 +7,7 @@ import (
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/workspace"
 )
 
 // MaxSettingsBytes bounds the settings file before it is parsed.
@@ -20,6 +21,7 @@ const GeneralTitle = "General work"
 type Settings struct {
 	Contexts           []ContextSettings
 	CredentialBindings []CredentialBinding
+	ValidationCapacity *workspace.ValidationCapacity
 }
 
 // ContextSettings selects one enabled context's fixed route, output ceiling,
@@ -81,10 +83,14 @@ func DecodeSettings(raw []byte) (Settings, error) {
 		return Settings{}, &RefusalError{Kind: ErrSettings, Path: "$", Allowed: "one UTF-8 JSON object without duplicate members, null, deep nesting or trailing data"}
 	}
 	var s Settings
-	if !r.object(root, "$", []string{"schema", "contexts", "credential_bindings"}, nil) {
+	if !r.object(root, "$", []string{"schema", "contexts", "credential_bindings"}, []string{"validation_capacity"}) {
 		return Settings{}, r.err
 	}
 	r.integer(root.members["schema"], "schema", 1, 1)
+	if value := root.members["validation_capacity"]; value != nil {
+		capacity := r.validationCapacity(value, "validation_capacity")
+		s.ValidationCapacity = &capacity
+	}
 	for i, item := range r.array(root.members["contexts"], "contexts", 1) {
 		s.Contexts = append(s.Contexts, r.context(item, index("contexts", i)))
 	}
@@ -214,4 +220,70 @@ func (c ContextSettings) Configuration() ledger.SetupContextArguments {
 func ConfiguredContext(agent, contextID uuid.UUID, a ledger.SetupContextArguments) ContextSettings {
 	p := a.TurnPolicy
 	return ContextSettings{AgentID: agent, ContextID: contextID, DisplayTitle: a.DisplayTitle, TaskBinding: a.TaskBinding, RouteID: a.RouteID, ExpectedRouteVersion: a.ExpectedRouteVersion, CredentialScopeID: a.CredentialScopeID, MaxOutputTokens: a.MaxOutputTokens, Policy: Policy{MaxModelCalls: p.MaxModelCalls, MaxToolCalls: p.MaxToolCalls, TimeoutMS: p.TimeoutMS, MaxArgumentBytes: p.MaxArgumentBytes, MaxResultBytes: p.MaxResultBytes, MaxDiscoveryEntries: p.MaxDiscoveryEntries, MaxSearchEntries: p.MaxSearchEntries, MaxSearchMatches: p.MaxSearchMatches, MaxLiveBytes: p.MaxLiveBytes}}
+}
+
+// DecodeValidationCapacity is shared by legacy settings and managed setup.
+// It adds no default, preserves the optional incident cap, and reports the
+// exact settings member instead of exposing any supplied value.
+func DecodeValidationCapacity(raw []byte) (workspace.ValidationCapacity, error) {
+	r := &reader{kind: ErrSettings}
+	if len(raw) > MaxSettingsBytes {
+		return workspace.ValidationCapacity{}, &RefusalError{Kind: ErrSettings, Path: "validation_capacity", Allowed: "at most 1 MiB"}
+	}
+	n, err := parseStrict(raw)
+	if err != nil {
+		return workspace.ValidationCapacity{}, &RefusalError{Kind: ErrSettings, Path: "validation_capacity", Allowed: "one JSON object without duplicate members or null"}
+	}
+	c := r.validationCapacity(n, "validation_capacity")
+	if r.err != nil {
+		return workspace.ValidationCapacity{}, r.err
+	}
+	return c, nil
+}
+
+func (r *reader) validationCapacity(n *node, path string) workspace.ValidationCapacity {
+	var c workspace.ValidationCapacity
+	names := []string{"lanes", "queued_jobs", "jobs_per_pair", "materialized_bytes", "output_bytes", "memory_bytes", "processes", "cpu_units", "per_job"}
+	if !r.object(n, path, names, []string{"incident_executions"}) {
+		return c
+	}
+	c.Lanes = r.integer(n.members["lanes"], join(path, "lanes"), 1, 4)
+	c.QueuedJobs = r.integer(n.members["queued_jobs"], join(path, "queued_jobs"), 1, math.MaxInt64)
+	c.JobsPerPair = r.integer(n.members["jobs_per_pair"], join(path, "jobs_per_pair"), 1, c.QueuedJobs)
+	for _, member := range []struct {
+		name  string
+		total *int64
+	}{
+		{"materialized_bytes", &c.MaterializedBytes},
+		{"output_bytes", &c.OutputBytes},
+		{"memory_bytes", &c.MemoryBytes},
+		{"processes", &c.Processes},
+		{"cpu_units", &c.CPUUnits},
+	} {
+		*member.total = r.integer(n.members[member.name], join(path, member.name), 1, math.MaxInt64)
+	}
+	perJobPath := join(path, "per_job")
+	if r.object(n.members["per_job"], perJobPath, []string{"materialized_bytes", "output_bytes", "memory_bytes", "processes", "cpu_units"}, nil) {
+		for _, member := range []struct {
+			name  string
+			field *int64
+			limit int64
+		}{
+			{"materialized_bytes", &c.PerJob.MaterializedBytes, c.MaterializedBytes},
+			{"output_bytes", &c.PerJob.OutputBytes, c.OutputBytes},
+			{"memory_bytes", &c.PerJob.MemoryBytes, c.MemoryBytes},
+			{"processes", &c.PerJob.Processes, c.Processes},
+			{"cpu_units", &c.PerJob.CPUUnits, c.CPUUnits},
+		} {
+			*member.field = r.integer(n.members["per_job"].members[member.name], join(perJobPath, member.name), 1, member.limit)
+		}
+	}
+	if value := n.members["incident_executions"]; value != nil {
+		limit := r.integer(value, join(path, "incident_executions"), 1, math.MaxInt64)
+		c.IncidentExecutions = &limit
+	}
+	if r.err == nil && c.Validate() != nil {
+		r.fail(path, "a positive capacity with at most four lanes and per-job limits within totals")
+	}
+	return c
 }

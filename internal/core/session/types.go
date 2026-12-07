@@ -143,6 +143,49 @@ type PromotionRequest struct {
 	RestartFrom uuid.UUID `json:"restart_from,omitzero"`
 }
 
+// ValidationRequest selects an exact retained source, never caller-provided Git
+// objects, grants or evidence. Core derives the whole required check set.
+type ValidationRequest struct {
+	WorkspaceID uuid.UUID         `json:"workspace_id"`
+	Subject     ValidationSubject `json:"subject"`
+}
+type ValidationSubject struct {
+	Kind          string    `json:"kind"`
+	ObservationID uuid.UUID `json:"observation_id,omitzero"`
+	RequestID     uuid.UUID `json:"request_id,omitzero"`
+	GenerationID  uuid.UUID `json:"generation_id,omitzero"`
+}
+type ValidationStatus struct {
+	ValidationID uuid.UUID `json:"validation_id"`
+}
+type ValidationCancel struct {
+	ValidationID uuid.UUID `json:"validation_id"`
+}
+
+// Sealed views contain identity, lifecycle and visibility only. In particular,
+// they have no check names, verdicts, subjects, artifacts or diagnostic hashes.
+type ValidationView struct {
+	ValidationID uuid.UUID             `json:"validation_id"`
+	State        string                `json:"state"`
+	Visibility   string                `json:"visibility"`
+	Reason       string                `json:"reason,omitempty"`
+	Gate         string                `json:"gate,omitempty"`
+	Checks       []ValidationCheckView `json:"checks,omitempty"`
+	NotLaunched  []string              `json:"not_launched,omitempty"`
+}
+type ValidationCheckView struct {
+	CheckID       string                            `json:"check_id"`
+	EnvironmentID string                            `json:"environment_id,omitempty"`
+	Outcome       string                            `json:"outcome"`
+	Reason        string                            `json:"reason,omitempty"`
+	Nodes         []ledger.ValidationRequiredResult `json:"nodes,omitempty"`
+	MoreNodes     int                               `json:"more_nodes,omitempty"`
+}
+type ValidationHookRefusal struct {
+	HookID string `json:"hook_id"`
+	Reason string `json:"reason"`
+}
+
 type CommandResult struct {
 	CommandID       uuid.UUID `json:"command_id"`
 	Outcome         string    `json:"outcome"`

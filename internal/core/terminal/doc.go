@@ -74,4 +74,22 @@
 // Drain. On interactive input an end-of-input key read while the selected
 // turn is active pauses reading until that turn ends, because a console
 // interrupt can also end a pending read.
+//
+// /send also accepts validation.request with arguments.workspace_id and a
+// subject: {"kind":"observation","observation_id":...},
+// {"kind":"generation","request_id":...,"generation_id":...}, or
+// {"kind":"canonical"}. validation.status and validation.cancel take only
+// arguments.validation_id. The closed selector forms reject extra members.
+// Request endings print without another status command; failed gates name the
+// check, outcome, reason and at most eight failing required nodes. Hook refusals
+// name the hook and reason. Sealed/obsolete views disclose no verdict or hash.
+//
+// Legacy settings may supply validation_capacity. All of lanes (1..4),
+// queued_jobs, jobs_per_pair, materialized_bytes, output_bytes, memory_bytes,
+// processes, cpu_units and per_job are required; per_job contains the five
+// resource dimensions and may not exceed their aggregate budgets.
+// incident_executions is optional. DecodeValidationCapacity adds no defaults,
+// and malformed members report their path and allowed form, never their value.
+// Missing capacity disables validation. Missing dependency seeds name their
+// environment and the owner setup action, never a private filesystem path.
 package terminal

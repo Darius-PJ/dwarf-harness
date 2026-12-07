@@ -1500,4 +1500,58 @@
 // final message, although the answer's paid text objects persist. A tool
 // result can be unavailable while its native effect committed, when
 // revocation refused publication; the model never sees that effect's facts.
+//
+// # Durable validation runner
+//
+// Owner Sessions expose validation.request, validation.status and
+// validation.cancel, not model tools or new grants. Request subjects are the
+// context's own acknowledged observation, a cumulative generation or canonical
+// tree. Current authority precedes global command-ID retry and mutable setup;
+// distinct command IDs always run fresh attempts. Every required check runs in
+// declared order, including checks after an assertion failure. Infrastructure,
+// cancellation or stale-source failures stop the batch and name unlaunched checks.
+//
+// An activated observation.committed hook runs only after the live turn's
+// durable finish, outside turn locks, on its retained acknowledged observation.
+// A source/hook pair produces one request or durable hook refusal. Replay never
+// fires hooks, and a hook never changes the turn's outcome.
+//
+// ValidationCapacity is optional, has no default, and bounds lanes to four.
+// QueuedJobs includes running batches; JobsPerPair is per workspace/context.
+// Aggregate reservations precede materialization and remain until the batch's
+// terminal commit and positive process closure. Each attempt publishes its bodies
+// and durable finish/evidence, then releases its root before the next check.
+// Workspaces rotate fairly; checks within one batch are sequential. Memory and
+// CPU are admission budgets, not enforcement.
+//
+// Run roots are validation/runs/<last 8 hex digits of run_id>, with subject/,
+// state/ and processes/ beneath them. Dependency seeds are owner-populated,
+// read-only validation/dependencies/<first 16 lowercase hex digits of
+// dependency_manifest_sha256>. The engine verifies the complete manifest pin
+// before every launch; it never infers an ambient module cache or downloads a
+// missing seed. A missing or mismatched seed is environment_unavailable.
+//
+// Source resolution holds no lease. Completed evidence remains an audit of its
+// exact recorded tree after that source is released, but a stale terminal guard
+// makes the request unavailable; it does not discard or reuse that evidence.
+// Generation results start sealed, including to their original context. Release
+// needs the exact durable predecessor, current source and current authority.
+// Obsolete withheld results never release; safely released history stays history.
+// Status, Since, artifact reads and model artifact projection share
+// validationVisibleTo. A read may publish visibility bookkeeping, never execute.
+//
+// AttachValidations is inert. ReconcileValidations follows loop recovery and
+// precedes credential binding. It reconciles recorded native Owners, records
+// interruption/closure and removes safely closed leftover roots, never executing
+// checks. Unconfirmed closure or failed root cleanup keeps the batch stopping
+// and fences new validation until restart retries recovery, without blocking
+// unrelated turns. StopValidations records stopping before cancellation, joins
+// live Owners, then permits service closure.
+// Recovery cannot infer a proof from a removed native fence. A crash after
+// fence removal but before Core's closure commit remains quarantined.
+//
+// F1 retains a canonical admissible failure and incident without scheduling,
+// provider calls or field writes. Its exact rational required-count calculation
+// is outside Service.mu and bounded to n <= 100000. Larger policies refuse
+// policy_unavailable before any record requiring n; no floating point is used.
 package agents

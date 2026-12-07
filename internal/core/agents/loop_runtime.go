@@ -69,6 +69,7 @@ type loopTurn struct {
 	toolResults           []providers.Block
 	answer                *ledger.ObjectRef
 	writers               map[uuid.UUID]*workspace.Writer
+	observations          []workspace.Observation
 	finishWait            loopFinishWait
 	mergeScratch          uuid.UUID
 	live                  *loopLive
@@ -493,6 +494,9 @@ func (r *loopRuntime) quantum(t *loopTurn, model bool) {
 	r.mu.Unlock()
 	if finishing {
 		err = r.finish(t)
+		if err == nil {
+			s.fireValidationHooks(t)
+		}
 	} else if err = r.eligibilityBoundary(t); err == nil {
 		if model {
 			err = r.model(t)

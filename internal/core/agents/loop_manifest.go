@@ -10,6 +10,7 @@ import (
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/workspace"
 )
 
 type loopManifest struct {
@@ -320,7 +321,11 @@ func (r *loopRuntime) finish(t *loopTurn) (err error) {
 			err = s.deps.beforeFinishCommit(t.id)
 		}
 		if err == nil {
-			_, err = writer.CommitObserved(context.Background())
+			var observation workspace.Observation
+			observation, err = writer.CommitObserved(context.Background())
+			if err == nil && observation.ID != (uuid.UUID{}) {
+				t.observations = append(t.observations, observation)
+			}
 		}
 		// Classify the writer commit's own error (or the seam's stand-in)
 		// before anything transforms it; the native outcome is unchanged.

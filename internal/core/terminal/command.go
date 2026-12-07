@@ -31,7 +31,7 @@ func DecodeCommand(raw []byte) (session.Command, error) {
 		Schema:    int(r.integer(m["schema"], "schema", 1, 1)),
 		CommandID: r.id(m["command_id"], "command_id"),
 		ContextID: r.id(m["context_id"], "context_id"),
-		Operation: r.choice(m["operation"], "operation", "message.send", "turn.cancel", "turn.status", "context.status", "promotion.request", "service.status", "service.outages"),
+		Operation: r.choice(m["operation"], "operation", "message.send", "turn.cancel", "turn.status", "context.status", "promotion.request", "service.status", "service.outages", "validation.request", "validation.status", "validation.cancel"),
 	}
 	args := m["arguments"]
 	switch c.Operation {
@@ -105,6 +105,35 @@ func DecodeCommand(raw []byte) (session.Command, error) {
 				}
 			}
 			c.Arguments = q
+		}
+	case "validation.request":
+		if r.object(args, "arguments", []string{"workspace_id", "subject"}, nil) {
+			request := session.ValidationRequest{WorkspaceID: r.id(args.members["workspace_id"], "arguments.workspace_id")}
+			subject := args.members["subject"]
+			if r.object(subject, "arguments.subject", []string{"kind"}, []string{"observation_id", "request_id", "generation_id"}) {
+				request.Subject.Kind = r.choice(subject.members["kind"], "arguments.subject.kind", "canonical", "observation", "generation")
+				keys := []string{"kind"}
+				switch request.Subject.Kind {
+				case "observation":
+					keys = append(keys, "observation_id")
+					request.Subject.ObservationID = r.id(subject.members["observation_id"], "arguments.subject.observation_id")
+				case "generation":
+					keys = append(keys, "request_id", "generation_id")
+					request.Subject.RequestID = r.id(subject.members["request_id"], "arguments.subject.request_id")
+					request.Subject.GenerationID = r.id(subject.members["generation_id"], "arguments.subject.generation_id")
+				}
+				r.object(subject, "arguments.subject", keys, nil)
+			}
+			c.Arguments = request
+		}
+	case "validation.status", "validation.cancel":
+		if r.object(args, "arguments", []string{"validation_id"}, nil) {
+			id := r.id(args.members["validation_id"], "arguments.validation_id")
+			if c.Operation == "validation.status" {
+				c.Arguments = session.ValidationStatus{ValidationID: id}
+			} else {
+				c.Arguments = session.ValidationCancel{ValidationID: id}
+			}
 		}
 	case "promotion.request":
 		if r.object(args, "arguments", []string{"workspace_id", "head"}, []string{"restart_from"}) {

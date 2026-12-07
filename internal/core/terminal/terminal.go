@@ -533,6 +533,8 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 		return
 	}
 	switch v := result.Data.(type) {
+	case session.ValidationView:
+		r.writeService(renderValidationView(j.ids, v))
 	case session.ServiceView:
 		r.writeService(renderServiceView(v) + renderServiceRecovery(v.Recovery))
 	case outageListing:
@@ -674,6 +676,10 @@ func (r *runner) pump(a *Agent, cursor uint64) {
 func (r *runner) event(e session.Event) {
 	ids := lineIDs{agent: e.AgentID, context: e.ContextID, turn: e.TurnID}
 	switch v := e.Data.(type) {
+	case session.ValidationView:
+		r.writeService(renderValidationView(ids, v))
+	case session.ValidationHookRefusal:
+		r.say(ids, "validation", fmt.Sprintf("hook=%s refused reason=%s; review the hook's check definition and validation settings", v.HookID, v.Reason))
 	case ledger.RuntimeServiceAgentChanged:
 		if e.Type == "service.changed" {
 			a := r.agents[v.AgentID]

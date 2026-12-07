@@ -89,7 +89,7 @@ func (c *Composition) Compose(ctx context.Context, claim *ledgerstore.Claim) *Fa
 	if failure := c.OpenStore(claim); failure != nil {
 		return failure
 	}
-	for _, stage := range []func(context.Context) *Failure{c.OpenAgents, c.OpenWorkspace, c.RecoverLoops, c.BindCredentials, c.EnableTurnLoop} {
+	for _, stage := range []func(context.Context) *Failure{c.OpenAgents, c.OpenWorkspace, c.RecoverLoops, c.RecoverValidations, c.BindCredentials, c.EnableTurnLoop} {
 		if failure := stage(ctx); failure != nil {
 			return failure
 		}
@@ -139,6 +139,9 @@ func (c *Composition) OpenWorkspace(ctx context.Context) *Failure {
 		return c.failure("workspace", agents.ErrInvalid)
 	}
 	profile := workspace.ProvisionalCapacityProfile()
+	if !c.managed {
+		profile.Validation = c.Settings.ValidationCapacity
+	}
 	cfg := workspace.Config{Capacity: &profile}
 	var err error
 	if workspaceOpenOverride != nil {
@@ -178,8 +181,38 @@ func (c *Composition) RecoverLoops(ctx context.Context) *Failure {
 	c.stage = 4
 	return nil
 }
-func (c *Composition) BindCredentials(ctx context.Context) *Failure {
+func (c *Composition) RecoverValidations(ctx context.Context) *Failure {
 	if c.stage != 4 {
+		return c.failure("validation recovery", agents.ErrInvalid)
+	}
+	profile := workspace.ProvisionalCapacityProfile()
+	if !c.managed {
+		profile.Validation = c.Settings.ValidationCapacity
+	}
+	if err := c.Service.AttachValidations(ctx, agents.ValidationOptions{Workspace: c.Workspace, Capacity: &profile}); err != nil {
+		return c.failure("validation recovery", err)
+	}
+	views, err := c.Service.ReconcileValidations(ctx)
+	recoveryPending := false
+	for _, view := range views {
+		recoveryPending = recoveryPending || view.Reason == "process_recovery_pending"
+		if writeErr := terminal.WriteValidationStatus(c.Output, view); writeErr != nil {
+			return c.failure("validation recovery", writeErr)
+		}
+	}
+	if recoveryPending {
+		if _, writeErr := fmt.Fprintln(c.Output, "validation disabled: process_recovery_pending; restart Core to retry recovery"); writeErr != nil {
+			return c.failure("validation recovery", writeErr)
+		}
+	}
+	if err != nil {
+		return c.failure("validation recovery", err)
+	}
+	c.stage = 5
+	return nil
+}
+func (c *Composition) BindCredentials(ctx context.Context) *Failure {
+	if c.stage != 5 {
 		return c.failure("credential binding", agents.ErrInvalid)
 	}
 	if c.managed {
@@ -223,11 +256,11 @@ func (c *Composition) BindCredentials(ctx context.Context) *Failure {
 		}
 		c.Bound = append(c.Bound, binding)
 	}
-	c.stage = 5
+	c.stage = 6
 	return nil
 }
 func (c *Composition) EnableTurnLoop(ctx context.Context) *Failure {
-	if c.stage != 5 {
+	if c.stage != 6 {
 		return c.failure("turn loop", agents.ErrInvalid)
 	}
 	options := agents.LoopOptions{}
@@ -253,7 +286,7 @@ func (c *Composition) EnableTurnLoop(ctx context.Context) *Failure {
 	if err := c.printService(ctx, recoveryErr); err != nil {
 		return c.failure("turn loop", err)
 	}
-	c.stage = 6
+	c.stage = 7
 	return nil
 }
 func (c *Composition) printService(ctx context.Context, recoveryErr error) error {
@@ -283,6 +316,7 @@ func (c *Composition) Summary() launcher.StartupSummary {
 func (c *Composition) Close() error {
 	var err error
 	if c.Service != nil {
+		err = errors.Join(err, c.Service.StopValidations(context.Background()))
 		err = errors.Join(err, c.Service.Close())
 	}
 	if c.Workspace != nil {

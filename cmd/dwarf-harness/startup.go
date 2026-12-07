@@ -150,6 +150,18 @@ func describeSetupFailure(f *setup.Failure) string {
 }
 
 func describe(err error) string {
+	var validation *agents.ValidationRefusal
+	if errors.As(err, &validation) {
+		return validation.Error()
+	}
+	var busy *agents.BusyError
+	if errors.As(err, &busy) {
+		return "busy: " + busy.Reason
+	}
+	var refusal *terminal.RefusalError
+	if errors.As(err, &refusal) {
+		return refusal.Error()
+	}
 	var failure *setup.Failure
 	if errors.As(err, &failure) {
 		return describeSetupFailure(failure)

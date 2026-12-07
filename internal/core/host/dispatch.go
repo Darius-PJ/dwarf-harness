@@ -288,6 +288,10 @@ func (c *connection) events(r launcher.Request, view session.Session, a launcher
 	}
 	out := launcher.EventPage{Events: []launcher.Event{}, ThroughSeq: int64(page.ThroughSequence), Token: uuid.NewV7()}
 	for _, event := range page.Events {
+		// Validation is not part of the draft launcher event vocabulary.
+		if event.Type == ledger.TypeValidationRequestEnded || event.Type == ledger.TypeValidationHookRefused {
+			continue
+		}
 		data, err := wireEvent(event)
 		if err != nil {
 			c.respond(r, refusalCode(err), nil)

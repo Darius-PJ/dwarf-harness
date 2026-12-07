@@ -474,8 +474,11 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 	if err != nil {
 		return commandMatch{}, nil, err
 	}
-	match := commandMatch{group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service}
-	match.launcher = launcher
+	validation, err := decodeValidationFamily(d, c.First)
+	if err != nil {
+		return commandMatch{}, nil, err
+	}
+	match := commandMatch{group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation}
 	switch {
 	case g != nil:
 		match.command, match.found = g.command, true
@@ -497,6 +500,8 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 		match.command, match.found = service.command, true
 	case launcher != nil:
 		match.command, match.found = launcher.command, true
+	case validation != nil:
+		match.command, match.found = validation.command, true
 	}
 	if expected != nil {
 		if !match.found || match.command.CommandID != expected.id || match.scoped == nil {
@@ -541,6 +546,13 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 	var loopNext loopPlan
 	var continuationNext continuationState
 	var eligibilityNext eligibilityState
+	var validationNext validationProjection
+	if validation != nil {
+		validationNext, err = s.planValidation(ctx, reads, validation)
+		if err != nil {
+			return commandMatch{}, nil, err
+		}
+	}
 	if g != nil {
 		privateNext, err = s.p.planGroup(g, c.First)
 		if err != nil {
@@ -675,6 +687,9 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 		if launcher != nil {
 			s.p.launcherSeen = true
 		}
+		if validation != nil {
+			s.p.validation = validationNext
+		}
 		if service != nil {
 			s.p.service = serviceNext
 			if service.observed != nil {
@@ -762,6 +777,7 @@ type commandMatch struct {
 	eligibility  *eligibilityGroup
 	service      *serviceGroup
 	launcher     *launcherGroup
+	validation   *validationGroup
 }
 
 func (s *Service) findCommand(ctx context.Context, reads *historyReadSet, id uuid.UUID, after, through uint64) (commandMatch, error) {
@@ -858,11 +874,15 @@ func (s *Service) commandFromCommit(ctx context.Context, reads *historyReadSet, 
 		if err != nil {
 			return commandMatch{}, err
 		}
-		match := commandMatch{found: true, command: cmd, group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service}
-		match.launcher, err = decodeLauncherFamily(draftsOf(c), c.First)
+		launcher, err := decodeLauncherFamily(draftsOf(c), c.First)
 		if err != nil {
 			return commandMatch{}, err
 		}
+		validation, err := decodeValidationFamily(draftsOf(c), c.First)
+		if err != nil {
+			return commandMatch{}, err
+		}
+		match := commandMatch{found: true, command: cmd, group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation}
 		if s.deps.beforeHistoryFill != nil {
 			s.deps.beforeHistoryFill(historyKey{kind: historyCommand, id: id})
 		}

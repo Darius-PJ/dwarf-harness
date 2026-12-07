@@ -148,6 +148,9 @@ func (s *Service) ReadArtifact(ctx context.Context, origin Binding, request Arti
 		if err := s.verifyArtifactSource(ctx, reads, request.Artifact, s.p.through); err != nil {
 			return err
 		}
+		if err := s.validationArtifactAuthority(ctx, reads, sub.Origin, request.Artifact, s.p.through); err != nil {
+			return err
+		}
 		if s.preparing >= s.limits.MaxConcurrentWrites {
 			return &BusyError{Reason: "preparing"}
 		}
@@ -170,7 +173,12 @@ func (s *Service) ReadArtifact(ctx context.Context, origin Binding, request Arti
 		s.deps.afterRead(origin, "artifact")
 	}
 	s.mu.Lock()
-	err = s.refreshScopedLocked(ctx, reads, sub)
+	err = s.prepareHistoryLocked(ctx, reads, &ids, true, func(reads *historyReadSet) error {
+		if err := s.scopedAuthority(ctx, reads, sub); err != nil {
+			return err
+		}
+		return s.validationArtifactAuthority(ctx, reads, sub.Origin, request.Artifact, s.p.through)
+	})
 	s.mu.Unlock()
 	if err != nil {
 		return nil, err

@@ -36,6 +36,14 @@ type terminalHarness struct {
 }
 
 func terminalDescribe(err error) string {
+	var validation *ValidationRefusal
+	if errors.As(err, &validation) {
+		return validation.Error()
+	}
+	var refusal *terminal.RefusalError
+	if errors.As(err, &refusal) {
+		return refusal.Error()
+	}
 	var busy *BusyError
 	if errors.As(err, &busy) {
 		return "busy: " + busy.Reason

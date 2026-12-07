@@ -177,6 +177,24 @@ func (v *loopSession) Do(ctx context.Context, command session.Command) (session.
 		}
 		view.Eligibility = &eligibility
 		return session.CommandResult{CommandID: command.CommandID, Outcome: "ok", Data: view}, nil
+	case session.ValidationRequest:
+		if command.Operation != "validation.request" {
+			return result, ErrInvalid
+		}
+		view, err := s.requestValidation(ctx, ids, command.CommandID, args, ledger.ValidationTrigger{Kind: "explicit"}, uuid.UUID{})
+		return session.CommandResult{CommandID: command.CommandID, Outcome: "accepted", Data: view}, err
+	case session.ValidationStatus:
+		if command.Operation != "validation.status" {
+			return result, ErrInvalid
+		}
+		view, err := s.validationStatus(ctx, ids, args.ValidationID)
+		return session.CommandResult{CommandID: command.CommandID, Outcome: "ok", Data: view}, err
+	case session.ValidationCancel:
+		if command.Operation != "validation.cancel" {
+			return result, ErrInvalid
+		}
+		view, err := s.cancelValidation(ctx, ids, command.CommandID, args.ValidationID)
+		return session.CommandResult{CommandID: command.CommandID, Outcome: "accepted", Data: view}, err
 	case session.PromotionRequest:
 		if command.Operation != "promotion.request" || !validID(args.WorkspaceID) {
 			return result, ErrInvalid
@@ -384,6 +402,14 @@ func (v *loopSession) Since(ctx context.Context, cursor uint64, limit int) (sess
 			if record.AgentID != v.ids.agent || record.ExecutionSessionID != v.ids.session {
 				continue
 			}
+			if isValidationType(record.Type) {
+				events, err := s.validationSessionEvents(ids, record)
+				if err != nil {
+					return err
+				}
+				next = append(next, events...)
+				continue
+			}
 			if record.Type == ledger.TypeRuntimeEligibilityChanged {
 				g, err := decodeEligibilityGroup(draftsOf(c), c.First)
 				if err != nil {
@@ -438,6 +464,14 @@ func (v *loopSession) Since(ctx context.Context, cursor uint64, limit int) (sess
 		_, err = queryHistory(ctx, s, &ids, func(reads *historyReadSet) (struct{}, error) {
 			for i := range page.Events {
 				event := &page.Events[i]
+				if view, ok := event.Data.(session.ValidationView); ok {
+					if err := s.validationAuthorizeLocked(ids, uuid.UUID{}); err != nil {
+						return struct{}{}, err
+					}
+					if request := s.p.validation.requests[view.ValidationID]; request != nil {
+						event.Data = s.validationViewLocked(ids, request)
+					}
+				}
 				if view, ok := event.Data.(session.EligibilityView); ok {
 					filtered, err := s.filterEligibility(ctx, reads, originOf(ids), view)
 					if err != nil {
