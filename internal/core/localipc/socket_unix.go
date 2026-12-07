@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"syscall"
 	"uuid"
 
@@ -98,6 +99,8 @@ type socketListener struct {
 	owner    *Owner
 	path     string
 	identity os.FileInfo
+	stopOnce sync.Once
+	stopErr  error
 }
 
 func (o *Owner) Listen(colony, host uuid.UUID) (Listener, error) {
@@ -138,7 +141,7 @@ func (o *Owner) Listen(colony, host uuid.UUID) (Listener, error) {
 	if !ok || stat.Uid != o.uid || info.Mode()&os.ModeSocket == 0 || info.Mode().Perm() != 0600 {
 		return fail(ErrPrivate)
 	}
-	return &socketListener{listener, o, path, info}, nil
+	return &socketListener{listener: listener, owner: o, path: path, identity: info}, nil
 }
 func (l *socketListener) Endpoint() string { return l.path }
 func (l *socketListener) Accept() (*Conn, error) {
@@ -150,15 +153,17 @@ func (l *socketListener) Accept() (*Conn, error) {
 	return &Conn{stream: c, principal: principal, before: err, beforeChecked: true}, nil
 }
 func (l *socketListener) StopAccept() error {
-	err := l.listener.Close()
-	if errors.Is(err, net.ErrClosed) {
-		err = nil
-	}
-	info, statErr := os.Lstat(l.path)
-	if statErr == nil && os.SameFile(l.identity, info) {
-		err = errors.Join(err, os.Remove(l.path))
-	}
-	return err
+	l.stopOnce.Do(func() {
+		l.stopErr = l.listener.Close()
+		if errors.Is(l.stopErr, net.ErrClosed) {
+			l.stopErr = nil
+		}
+		info, statErr := os.Lstat(l.path)
+		if statErr == nil && os.SameFile(l.identity, info) {
+			l.stopErr = errors.Join(l.stopErr, os.Remove(l.path))
+		}
+	})
+	return l.stopErr
 }
 func (l *socketListener) Close() error { return l.StopAccept() }
 func (o *Owner) Dial(d Discovery) (*Conn, error) {

@@ -76,8 +76,12 @@ func Connect(dir string) (*Control, error) {
 		return fail(string(refused.Code))
 	}
 	welcome, ok := message.(launcher.Welcome)
-	if !ok || welcome.HostID != discovery.HostID || welcome.ColonyID != colony {
+	if !ok || welcome.ColonyID != colony {
 		return fail("wrong_colony")
+	}
+	// A Unix endpoint is shared by every incarnation of a colony.
+	if welcome.HostID != discovery.HostID {
+		return fail("no_host")
 	}
 	status := launcher.HostStatusResult{HostID: welcome.HostID, ColonyID: colony, State: welcome.State, LifecycleRevision: welcome.LifecycleRevision}
 	return &Control{conn: conn, decoder: decoder, Welcome: welcome, latest: status, seq: 1, rpc: 1}, nil
