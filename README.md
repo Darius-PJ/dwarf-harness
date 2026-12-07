@@ -22,10 +22,11 @@ The first release needs only Windows. The code stays portable, and the check als
 
 Build the program with `GOTOOLCHAIN=local CGO_ENABLED=0 go build ./cmd/dwarf-harness`.
 Always supply `--colony-dir` before the command. Setup is offline owner administration:
-finish the current terminal with `/quit` before changing its configuration. A held
-colony refuses `colony_in_use`; setup never takes over its owner.
+finish the current terminal with `/quit` or stop its host with `--shutdown` before
+changing configuration. A held colony refuses `colony_in_use`; setup never takes
+over its owner.
 
-Every operation has two separate invocations:
+Every mutation has two separate invocations (`doctor` and `checks manifest` do not):
 
 ```text
 dwarf-harness --colony-dir C colony create --input create.json --review-out create.review.json
@@ -49,12 +50,27 @@ receipts, without private artifact text or source locators. Refusals report a co
 target identity, member path and a fix entrance, not raw native errors or input
 path values.
 
+For example, create a new private review directory in PowerShell before writing
+inputs or reviews into it:
+
+```powershell
+$ReviewDir = Join-Path $env:LOCALAPPDATA ('DwarfHarness\reviews-' + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $ReviewDir | Out-Null
+$Owner = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+icacls $ReviewDir /inheritance:r /grant:r "$($Owner):(OI)(CI)F"
+if ($LASTEXITCODE -ne 0) { throw 'Cannot restrict review directory' }
+```
+
+Use the resulting directory for the input and `--review-out` paths. A file mode
+alone does not make a Windows review private.
+
 ### Input forms
 
 Inputs are strict JSON objects: no unknown or duplicate members, `null`, trailing
 values or literal credentials. Input JSON is limited to 1 MiB. Named artifact
 paths are strings, resolved relative to the input file's directory; the command
-captures their exact bytes before review. Apply never rereads those paths.
+captures their exact bytes before review. Apply never rereads those paths, except
+for large check manifests retained externally by digest as described below.
 Instructions are limited to 1 MiB and provider profiles to 32 KiB.
 
 | Command | Input members |
@@ -66,17 +82,23 @@ Instructions are limited to 1 MiB and provider profiles to 32 KiB.
 | `context create` | `agent_id` or `--agent`, `title`, context settings below |
 | `context configure` | `context_id` or `--context`, `title`, complete replacement context settings |
 | `task create` | `description_base64`, `acceptance_sha256`, `dependencies`, `audience`; optional native `task_id`, `origin`, `assignment`, or `--context` |
-| `grant issue` | `origin`, `spec`: exact native grant ID, grantee, operations, typed resources, data class, recipients, limits, delegation depth, lifetime and optional parent/task binding |
-| `capacity set` | `origin`, `scope`, `limits`: `turn_slots`, `local_slots`, `buffer_bytes`, `local_units`, `max_operation_bytes` |
+| `grant issue` | `origin` or an origin selector; `spec`: native grantee, operations, typed resources, data class, recipients, limits, delegation depth, lifetime and optional grant ID, parent/task binding |
+| `capacity set` | `origin` or an origin selector; `scope`, `limits`: `turn_slots`, `local_slots`, `buffer_bytes`, `local_units`, `max_operation_bytes` |
 | `route set` | `enabled`, `profile_file`; `--context` or explicit `origin`, `route_id`, `credential_scope_id` |
 | `credential bind` | `provider`, `source_kind`, `source_locator`; `--context` or explicit `origin`, `scope_id`; optional `revoke_previous_version` |
-| `credential revoke` | `origin`, `scope_id`, `credential_version` |
-| `spend set` | `origin`, `scope`, `enabled`, `mode`, `usd`, `period_kind`; optional `warning_ppm` |
+| `credential revoke` | `origin` or an origin selector; `scope_id`, `credential_version` |
+| `spend set` | `origin` or an origin selector; `scope`, `enabled`, `mode`, `usd`, `period_kind`; optional `warning_ppm` |
+| `checks set` | `field_law_file`, `validation_policy_file`, `workspaces`, `schedule`; optional `expected_active_hash`, `remove_workspaces`, `replace` |
 
-Native identities in these objects are UUIDs, `origin` is
-`{"agent_id":"UUID","context_id":"UUID"}`, and scopes use their native `kind` and
-optional `id`. Grant resources retain the native kind-specific object shape, not
-wildcard strings. `capacity set` reviews the native `capacity configure` operation.
+An explicit `origin` is `{"agent_id":"UUID","context_id":"UUID"}`. For `grant issue`,
+`capacity set`, `spend set` and `credential revoke`, `--agent NAME` selects that
+agent's General work context, or `--context AGENT/TITLE` selects a work context.
+Both selectors may be supplied if they agree. An omitted `spec.grant_id` is minted
+in the review. Agent names also work in task audiences, agent scope IDs, grant
+recipients and resource bindings. A binding may be an agent name (General work),
+`AGENT/TITLE`, or an object with named/UUID `agent_id` and `context_id`.
+Grant resources retain the native kind-specific shape, not wildcard strings.
+`capacity set` reviews the native `capacity configure` operation.
 Money is explicit: `mode` is `finite` with decimal `usd`, or `unlimited` with an
 empty `usd`; `period_kind` is `lifetime`, `utc_day` or `utc_month`. Configure the
 colony's terms first; subsequent scopes must use its period. No grant, capacity
@@ -112,11 +134,12 @@ dwarf-harness --colony-dir C task create --context Scout/Research --input task.j
 ```
 
 `--agent` accepts an exact registered name or UUID; a supplied `agent_id` must
-agree. `--context` selects an exact registered agent name/UUID followed by `/`
-and the configured context title/UUID. Unknown or ambiguous names are refused,
-never guessed. It is accepted by route setting, credential binding, task creation
-and context configuration. Task creation resolves the reviewed work context's
-intended assignment. Apply uses only the approved review, without either selector.
+agree. `--context` accepts a context UUID alone, or an exact registered agent
+name/UUID followed by `/` and the configured context title/UUID. Unknown or
+ambiguous names are refused, never guessed. It is accepted by route setting,
+credential binding, task creation, context configuration and the origin-selector
+commands above. Task creation resolves the reviewed work context's intended
+assignment. Apply uses only the approved review, without selectors.
 
 For `workspace inputs`, the repository's inspected common directory must match
 one applied registration exactly. Alternatively, select an existing workspace
@@ -133,6 +156,99 @@ preserving other explicitly active versions. A missing or invalid selected sourc
 refuses startup with the scope identity; there is no fallback to an older source.
 Setup commands do not perform this startup rebinding.
 
+### Checks and activation
+
+Prepare a toolchain or dependency file manifest without opening or changing a
+colony:
+
+```text
+dwarf-harness --colony-dir C checks manifest --root TOOLCHAIN --out toolchain.json
+```
+
+`--out` must be a new file. The command hashes regular files, sorts the relative
+rows, validates the result with the frozen streaming manifest decoder and prints
+its row count, byte count and SHA-256. Symlinks, special files and forbidden
+manifest paths (including `.git`) are refused. Select the toolchain/dependency
+tree itself, not a repository containing `.git`; put the output outside that
+tree. Empty dependency trees are supported.
+
+A `checks set` input uses this shape (replace the named paths and workspace UUID
+with the applied registration receipt):
+
+```json
+{
+  "field_law_file": "law.json",
+  "validation_policy_file": "validation-policy.json",
+  "workspaces": [{
+    "workspace_id": "WORKSPACE_UUID",
+    "checks_file": "workspace-checks.json",
+    "environment_file": "environment-policy.json",
+    "defining_root": "repository",
+    "manifest_files": ["toolchain.json", "dependencies.json"]
+  }],
+  "schedule": {"mode": "immediate"}
+}
+```
+
+Check and environment documents use the exact F4-17 formats in
+[`contract/ledger/doc.go`](contract/ledger/doc.go). Every defining/lock file must
+match its declared size, mode and digest under the check's working directory.
+The canary digest must name `validation.CanaryTemplate()`, not a supplied file.
+The review shows required checks, adapter/version, package and working directory,
+inventory, defining files, canary, environment variables and exact executable,
+toolchain, dependency and manifest identities. No check runs during setup.
+
+Small artifacts are captured in the review. Manifests larger than 64 KiB remain
+external: their complete bytes and size are approved by digest, and apply
+revalidates them before publishing anything. Keep those files unchanged until
+publication succeeds; subsequent retries use the retained bodies. All named
+bodies are published and permanently pinned before the native activation request.
+
+Review and apply as for other mutations:
+
+```text
+dwarf-harness --colony-dir C checks set --input checks-input.json --review-out checks.review.json
+dwarf-harness --colony-dir C checks set --apply checks.review.json --approve SHA256
+```
+
+Each change supplies the complete target, including all previously active
+workspaces. Explicit removals go in `remove_workspaces`; an accidental omission
+is refused. A later change supplies `expected_active_hash`, the active activation
+record hash (`record_sha256` on doctor's `activation_active` finding). For a pending request, `replace` contains its `request_id` and current
+native `revision`; doctor reports that revision. `schedule` is `immediate`, or
+`{"mode":"not_before","not_before":"RFC3339 timestamp"}`. Setup advances the
+owner-authorized activation once, using Core's existing guard. A future schedule
+or unresolved finalization keeps it pending; setup never forces the switch.
+
+### Read-only doctor
+
+```text
+dwarf-harness --colony-dir C doctor
+dwarf-harness --colony-dir C doctor --json
+```
+
+Doctor acquires only the existing lock and reads the verified ledger prefix.
+It reports colony/setup witnesses; registered repositories and process fences;
+active/pending check bodies and holds; every agent/context and task binding;
+every route and active source, including unused ones; grants, capacities, spend
+terms/exposure; and remaining startup prerequisites. Each distinct source
+selection is bound and immediately released without any provider request.
+
+It never repairs, rebinds a credential version, creates a file or starts a turn.
+Independent sections still run after a finding; blocked sections say `not_run`.
+A running host reports `host_running` and `--shutdown`. Refusals and findings
+contain fixed codes, IDs, member names and fixes, not paths, source locators or
+secrets. JSON schema 1 is documented in
+[`internal/core/setup/doc.go`](internal/core/setup/doc.go); plain output includes
+the same configured limits, revisions and integer-microdollar exposure.
+
+Exit 0 and `sound` mean only that setup prerequisites were checked for at least
+one configured context, with all sections run and no error finding. They do not
+prove a model request, a check run, available future capacity, a settled unknown
+charge or release readiness. Otherwise the exit is nonzero. Doctor refuses
+`--settings` and does not import legacy configuration.
+
+
 ### Managed and legacy startup
 
 ```text
@@ -145,7 +261,7 @@ then come only from the ledger. Supplying `--settings`, even an empty file, refu
 without a configured context refuses `setup_required`. Missing routes, tasks,
 grants, capacities and spend terms remain turn prerequisites, not implicit grants
 or reasons to invent configuration at startup. Validation is disabled in this
-build; check setup, `doctor` and `startup set` are not exposed yet.
+build; check publication and doctor are available, but `startup set` is not.
 
 Populated colonies without that initial setup record remain explicit legacy mode:
 

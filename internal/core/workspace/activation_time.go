@@ -12,7 +12,7 @@ import (
 // an hour of 24 or a minute of 60. Admission accepts none of those spellings.
 var activationTimestampSyntax = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
 
-func parseActivationTimestamp(text string) (int64, error) {
+func ParseActivationTimestamp(text string) (int64, error) {
 	if !activationTimestampSyntax.MatchString(text) || strings.HasSuffix(text, "-00:00") {
 		return 0, fmt.Errorf("%w: not_before must be RFC3339 with a known explicit offset and nanosecond precision", ErrInvalid)
 	}

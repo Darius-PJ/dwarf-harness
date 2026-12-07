@@ -14,6 +14,7 @@ import (
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/agents"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/ledgerstore"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/providers"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/terminal"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/workspace"
@@ -254,6 +255,8 @@ func Review(ctx context.Context, services Services, directory, operation string,
 			}
 			add("workspace.inputs", Target{Kind: "workspace", ID: input.WorkspaceID}, w.Revision, nil, workspaceArguments{proposal, digest})
 		}
+	case "checks set":
+		err = reviewChecks(ctx, services, state, raw, &doc)
 	case "agent create":
 		var input AgentInput
 		if err = decode(raw, &input); err != nil {
@@ -467,6 +470,10 @@ func stepValue(step Step) (any, error) {
 		value = &revokeArguments{}
 	case "spend.set":
 		value = &spendArguments{}
+	case "checks.publish":
+		value = &ledger.SetupChecksArguments{}
+	case "checks.activate":
+		value = &checksActivationArguments{}
 	default:
 		return nil, fail("review_invalid", step.Operation, step.Target, nil)
 	}
@@ -511,7 +518,7 @@ func validateDocument(doc ReviewDocument) error {
 	if doc.Format != reviewFormat || doc.Schema != 1 || !filepath.IsAbs(doc.Directory) || len(doc.Steps) == 0 || len(doc.Steps) > 2 {
 		return fail("review_invalid", doc.Operation, Target{}, nil)
 	}
-	want := map[string][]string{"colony create": {"colony.create"}, "workspace register": {"workspace.register"}, "workspace inputs": {"workspace.inputs"}, "agent create": {"agent.register", "context.set"}, "context create": {"context.create", "context.set"}, "context configure": {"context.set"}, "task create": {"task.create"}, "grant issue": {"grant.issue"}, "capacity configure": {"capacity.configure"}, "route set": {"route.set"}, "credential bind": {"credential.bind"}, "credential revoke": {"credential.revoke"}, "spend set": {"spend.set"}}[doc.Operation]
+	want := map[string][]string{"colony create": {"colony.create"}, "workspace register": {"workspace.register"}, "workspace inputs": {"workspace.inputs"}, "agent create": {"agent.register", "context.set"}, "context create": {"context.create", "context.set"}, "context configure": {"context.set"}, "task create": {"task.create"}, "grant issue": {"grant.issue"}, "capacity configure": {"capacity.configure"}, "route set": {"route.set"}, "credential bind": {"credential.bind"}, "credential revoke": {"credential.revoke"}, "spend set": {"spend.set"}, "checks set": {"checks.publish", "checks.activate"}}[doc.Operation]
 	if len(want) != len(doc.Steps) {
 		return fail("review_invalid", doc.Operation, Target{}, nil)
 	}
@@ -561,6 +568,11 @@ func validateDocument(doc ReviewDocument) error {
 			valid = valid && step.Origin != nil && step.Target.Kind == "credential" && step.Target.ID != (uuid.UUID{})
 		case *spendArguments:
 			valid = valid && step.Origin != nil && step.Target.Kind == args.Scope.Kind && step.Target.ID == args.Scope.ID
+		case *ledger.SetupChecksArguments:
+			_, e := setupSubmission(step, *args).Encode()
+			valid = valid && step.Origin == nil && e == nil && step.Target.Kind == "colony" && step.Target.ID == doc.ColonyID
+		case *checksActivationArguments:
+			valid = valid && step.Origin == nil && step.Target.Kind == "colony" && step.Target.ID == doc.ColonyID && step.ExpectedRevision == 0 && validateChecksActivation(step.CommandID, doc.Steps[0].CommandID, *args) == nil
 		}
 		if !valid {
 			return fail("review_invalid", doc.Operation, step.Target, nil)
@@ -646,8 +658,14 @@ func WriteReview(path string, doc ReviewDocument) (err error) {
 	if err != nil {
 		return err
 	}
+	if doc.Operation == "checks set" && len(raw)+1 > MaxReviewBytes {
+		return fail("review_invalid", doc.Operation, Target{}, nil)
+	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return &Failure{Code: "review_invalid", Path: "review-out", FixCommand: commandForOperation(doc.Operation) + " --input --review-out <new-file>", cause: err}
+		}
 		return classify(err, "review", Target{})
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
@@ -659,11 +677,28 @@ func WriteReview(path string, doc ReviewDocument) (err error) {
 
 func reviewedArtifacts(doc ReviewDocument) (map[ledger.Digest][]byte, error) {
 	out := map[ledger.Digest][]byte{}
+	limit := int64(MaxReviewBytes)
+	if doc.Operation == "checks set" {
+		limit = ledgerstore.MaxBodyBytes
+	}
 	for _, a := range doc.Artifacts {
-		if a.Bytes < 0 || a.Bytes > MaxReviewBytes || a.SHA256 == (ledger.Digest{}) {
+		if a.Bytes < 0 || a.Bytes > limit || a.SHA256 == (ledger.Digest{}) {
 			return nil, fail("review_invalid", doc.Operation, Target{}, nil)
 		}
 		data := slices.Clone(a.Data)
+		if a.File != "" {
+			if a.Data != nil || doc.Operation != "checks set" || !filepath.IsAbs(a.File) {
+				return nil, fail("review_invalid", doc.Operation, Target{}, nil)
+			}
+			var err error
+			data, err = readCheckFile(a.File, ledgerstore.MaxBodyBytes)
+			if err != nil {
+				return nil, fail("review_changed", doc.Operation, Target{}, err)
+			}
+			if _, err := ledger.LoadFileManifest(bytes.NewReader(data), MaxManifestRows, func(ledger.ValidationFile) error { return nil }); err != nil {
+				return nil, fail("review_changed", doc.Operation, Target{}, err)
+			}
+		}
 		if int64(len(data)) != a.Bytes || ledger.Digest(sha256.Sum256(data)) != a.SHA256 {
 			return nil, fail("review_changed", doc.Operation, Target{}, nil)
 		}

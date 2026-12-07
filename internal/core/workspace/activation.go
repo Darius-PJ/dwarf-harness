@@ -216,7 +216,7 @@ func (s *Service) requestActivation(ctx context.Context, r ActivationRequest, re
 		}
 	case ledger.ScheduleNotBefore:
 		var err error
-		notBefore, err = parseActivationTimestamp(r.Schedule.NotBefore)
+		notBefore, err = ParseActivationTimestamp(r.Schedule.NotBefore)
 		if err != nil {
 			return ActivationState{}, err
 		}

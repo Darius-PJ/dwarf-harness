@@ -6,8 +6,13 @@
 // native facts, allocates immutable command/object identities and expands the
 // finite context policy. A context selector on route set, credential bind or
 // task create resolves the configured forward references into the review.
-// Every apply request is then built from that review alone. Artifact bytes are
-// embedded, with their exact size and SHA-256, so retrying needs no source file.
+// Every apply request is built from that review. Small artifact bytes are
+// embedded with their exact size and SHA-256. Large check manifests remain
+// external until first publication; their digest and size are revalidated before
+// any effect. Once published, retries need neither those files nor the source
+// defining tree. Checks permanently pin the complete named body set before
+// requesting or replacing native activation, then advance it once without
+// bypassing scheduled eligibility or unresolved finalization.
 // No input contains a secret. Credential binding delegates source resolution
 // to agents; its review explicitly discloses the later-start reread.
 //
@@ -39,4 +44,34 @@
 // profile/source contents, credential locators or secret-derived material.
 // The agent_exists cause means an agent with that name already exists; review
 // agent create with a distinct name. Names do not grant authority.
+//
+// Doctor uses only ledgerstore.InspectColony, agents.Inspect and
+// workspace.InspectState. It binds/releases each distinct configured credential
+// source once, without creating a credential version, admitting work, reserving
+// capacity, sampling a persisted clock, repairing a file or calling a provider.
+// Independent sections continue after failures; unavailable dependencies become
+// not_run. Sound means all seven sections ran, at least one configured context
+// exists and there is no error/not_run finding: setup readiness, not a promise
+// of future capacity, successful checks/model calls or release readiness.
+//
+// Doctor JSON schema 1 is {schema,colony_id?,through_sequence?,status,findings}.
+// A finding contains section, target_kind, target_id?, code, severity, member,
+// fix_command, prerequisite?, revision?, record_sha256?, capacity? and spend?. Absent optional
+// members are omitted, never null. Status is sound or problems; severity is info,
+// error or not_run. Sections order identity/setup, repositories/process fences,
+// checks/activation, agents/contexts/tasks, routes/sources, authority/budgets,
+// remaining startup prerequisites. Findings sort by section, UUID bytes, code,
+// target kind and member. Text output carries the same values.
+//
+// Capacity contains limits (ledger.Capacity), held/used/available? (native
+// agents.Exposure: TurnSlots, LocalSlots, BufferBytes, LocalUnits) and band.
+// Spend contains terms (enabled, mode, ceiling_micros?, period_kind,
+// warning_ppm?), period, held_micros, settled_micros, available, warning, fenced
+// and observed_utc_ns. Exposure microdollars are decimal integer strings, avoiding
+// overflow; configured ceiling_micros is an integer. Revision is the native
+// account/route/workspace revision or pending activation sequence. RecordSHA256
+// is only the native active activation record hash, for the next checks review's
+// expected_active_hash. Only fixed codes/enums, IDs, that ledger record digest and
+// configured/native numeric values are emitted, never paths, source locators,
+// arbitrary errors, profile bodies or secrets.
 package setup

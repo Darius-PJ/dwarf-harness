@@ -743,6 +743,7 @@
 // authority, authenticated by C3. C2 still answers no_validator after activation:
 // retained check and environment bodies have identity, not executable meaning.
 // No activation path admits promotion, takes a train lock or performs Git work.
+// AdvanceActivation evaluates that native guard once; inspection mode refuses.
 //
 // One pending approval names exact law, validation policy and workspace-local
 // artifacts. Admission copies and validates bytes, loads the globals through

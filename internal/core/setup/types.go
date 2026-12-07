@@ -41,6 +41,7 @@ type Artifact struct {
 	SHA256 ledger.Digest `json:"sha256"`
 	Bytes  int64         `json:"bytes"`
 	Data   []byte        `json:"data_base64,omitempty"`
+	File   string        `json:"file,omitempty"`
 }
 
 // ReviewDocument is owner-private: instructions and nonsecret source locators
@@ -78,22 +79,13 @@ func (e *Failure) Error() string { return "setup: " + e.Code }
 func (e *Failure) Unwrap() error { return e.cause }
 
 func fail(code, operation string, target Target, cause error) error {
-	fix := operation
-	switch fix {
-	case "capacity configure":
-		fix = "capacity set"
-	case "grant.issue":
-		fix = "grant issue"
-	}
+	fix := commandForOperation(operation)
 	if fix != "" {
 		fix += " --input --review-out"
 	}
 	switch code {
 	case "approval_required":
-		fix = operation + " --apply --approve"
-		if operation == "capacity configure" {
-			fix = "capacity set --apply --approve"
-		}
+		fix = commandForOperation(operation) + " --apply --approve"
 	case "review_changed", "review_invalid":
 		if operation == "" || operation == "review" {
 			fix = "--input --review-out"
@@ -106,8 +98,10 @@ func fail(code, operation string, target Target, cause error) error {
 		fix = "--colony-dir"
 	case "setup_required", "agent_exists":
 		fix = "agent create --input --review-out"
-	case "context_busy", "colony_in_use":
+	case "context_busy":
 		fix = "/quit"
+	case "colony_in_use":
+		fix = "--shutdown"
 	case "provider_move_requires_context_move":
 		fix = "context configure --input --review-out"
 	case "route_missing", "route_revision", "profile_invalid", "profile_expired":
@@ -123,6 +117,41 @@ func fail(code, operation string, target Target, cause error) error {
 		fix = "--input --review-out"
 	}
 	return &Failure{Code: code, Operation: operation, Target: target, FixCommand: fix, cause: cause}
+}
+
+func commandForOperation(operation string) string {
+	switch operation {
+	case "colony.create":
+		return "colony create"
+	case "workspace.register":
+		return "workspace register"
+	case "workspace.inputs":
+		return "workspace inputs"
+	case "agent.register":
+		return "agent create"
+	case "context.create":
+		return "context create"
+	case "context.set":
+		return "context configure"
+	case "task.create":
+		return "task create"
+	case "grant.issue":
+		return "grant issue"
+	case "capacity.configure", "capacity configure":
+		return "capacity set"
+	case "route.set":
+		return "route set"
+	case "credential.bind":
+		return "credential bind"
+	case "credential.revoke":
+		return "credential revoke"
+	case "spend.set":
+		return "spend set"
+	case "checks.publish", "checks.activate":
+		return "checks set"
+	default:
+		return operation
+	}
 }
 
 func classify(err error, operation string, target Target) error {

@@ -41,6 +41,9 @@ func Apply(ctx context.Context, services Services, directory string, doc ReviewD
 	if directory != doc.Directory {
 		return nil, fail("review_changed", doc.Operation, Target{}, nil)
 	}
+	if doc.Operation == "checks set" {
+		return applyChecks(ctx, services, directory, doc)
+	}
 	artifacts, err := reviewedArtifacts(doc)
 	if err != nil {
 		return nil, err

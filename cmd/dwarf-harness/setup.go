@@ -24,14 +24,19 @@ import (
 // enables the turn loop; all authority and idempotency remain in Core setup.
 func runSetup(directory string, externalSettings bool, args []string, out io.Writer) int {
 	operation := ""
+	words := 2
 	if len(args) >= 2 {
 		operation = args[0] + " " + args[1]
+	}
+	if len(args) != 0 && args[0] == "doctor" {
+		operation, words = "doctor", 1
 	}
 	operations := map[string]string{
 		"colony create": "colony create", "workspace register": "workspace register", "workspace inputs": "workspace inputs",
 		"agent create": "agent create", "context create": "context create", "context configure": "context configure",
 		"task create": "task create", "grant issue": "grant issue", "capacity set": "capacity configure",
 		"route set": "route set", "credential bind": "credential bind", "credential revoke": "credential revoke", "spend set": "spend set",
+		"checks set": "checks set", "checks manifest": "checks manifest", "doctor": "doctor",
 	}
 	coreOperation, known := operations[operation]
 	if !known {
@@ -47,7 +52,26 @@ func runSetup(directory string, externalSettings bool, args []string, out io.Wri
 	agentSelector := flags.String("agent", "", "registered agent name or identity")
 	workspaceSelector := flags.String("workspace", "", "registered workspace UUID")
 	asJSON := flags.Bool("json", false, "safe structured result")
-	if err := flags.Parse(args[2:]); err != nil || flags.NArg() != 0 || externalSettings {
+	root := flags.String("root", "", "manifest tree root")
+	manifestOut := flags.String("out", "", "new manifest output")
+	parseErr := flags.Parse(args[words:])
+	if errors.Is(parseErr, flag.ErrHelp) {
+		writeSetupUsage(out)
+		return 0
+	}
+	if parseErr != nil || flags.NArg() != 0 || externalSettings {
+		return writeSetupFailure(out, *asJSON, commandFailure("review_invalid", "command", operation+" --input --review-out", setup.Target{}), 2)
+	}
+	if operation == "doctor" || operation == "checks manifest" {
+		if *input != "" || *reviewOut != "" || *apply != "" || *approve != "" || *selector != "" || *agentSelector != "" || *workspaceSelector != "" || operation == "doctor" && (*root != "" || *manifestOut != "") {
+			return writeSetupFailure(out, *asJSON, commandFailure("review_invalid", "command", operation, setup.Target{}), 2)
+		}
+		if operation == "doctor" {
+			return runDoctor(directory, *asJSON, out)
+		}
+		return runChecksManifest(*root, *manifestOut, *asJSON, out)
+	}
+	if *root != "" || *manifestOut != "" {
 		return writeSetupFailure(out, *asJSON, commandFailure("review_invalid", "command", operation+" --input --review-out", setup.Target{}), 2)
 	}
 	failure := func(err error) int {
@@ -172,6 +196,12 @@ func openSetupServices(ctx context.Context, directory string) (setup.Services, f
 	var err error
 	s.Store, _, err = ledgerstore.Open(directory, ledger.Defined())
 	if err != nil {
+		if errors.Is(err, ledgerstore.ErrLocked) {
+			return s, closeAll, commandFailure("colony_in_use", "colony_dir", "--shutdown", setup.Target{Kind: "colony"})
+		}
+		if errors.Is(err, ledgerstore.ErrNotColony) || errors.Is(err, os.ErrNotExist) {
+			return s, closeAll, commandFailure("colony_missing", "colony_dir", "colony create --input --review-out", setup.Target{Kind: "colony"})
+		}
 		return s, closeAll, startupFailure(err, setup.Target{Kind: "colony"}, "colony")
 	}
 	state, err := setup.Load(ctx, s.Store)
@@ -227,6 +257,19 @@ func prepareSetupInput(ctx context.Context, services setup.Services, operation s
 		return commandFailure("review_invalid", member, operation+" --input --review-out", setup.Target{})
 	}
 	set := func(key string, value any) { members[key], _ = json.Marshal(value) }
+	originSelector, err := prepareNamedSetupInput(ctx, services, operation, members, selector, agentSelector)
+	if err != nil {
+		return nil, err
+	}
+	if originSelector {
+		selector, agentSelector = "", ""
+	}
+	if operation == "checks set" {
+		if selector != "" || agentSelector != "" || workspaceSelector != "" {
+			return nil, invalid("selector")
+		}
+		return prepareChecksPaths(members, base)
+	}
 	if workspaceSelector != "" {
 		if operation != "workspace inputs" {
 			return nil, invalid("workspace_id")
@@ -420,8 +463,9 @@ func resolveSetupWorkspace(ctx context.Context, service *workspace.Service, repo
 
 func resolveSetupContext(ctx context.Context, services setup.Services, selector string) (agents.Binding, error) {
 	failure := commandFailure("review_invalid", "context", "context configure --input --review-out", setup.Target{Kind: "context"})
-	agentName, contextName, ok := strings.Cut(selector, "/")
-	if !ok || agentName == "" || contextName == "" {
+	agentName, contextName, qualified := strings.Cut(selector, "/")
+	contextID, idErr := uuid.Parse(selector)
+	if !qualified && idErr != nil || qualified && (agentName == "" || contextName == "") {
 		return agents.Binding{}, failure
 	}
 	state, err := setup.Load(ctx, services.Store)
@@ -435,7 +479,7 @@ func resolveSetupContext(ctx context.Context, services setup.Services, selector 
 	var result agents.Binding
 	for _, c := range state.Contexts {
 		for _, identity := range snapshot.Contexts {
-			if identity.ContextID == c.ContextID && (identity.Directory == agentName || identity.AgentID.String() == agentName) && (c.Settings.DisplayTitle == contextName || c.ContextID.String() == contextName) {
+			if identity.ContextID == c.ContextID && (!qualified && c.ContextID == contextID || qualified && (identity.Directory == agentName || identity.AgentID.String() == agentName) && (c.Settings.DisplayTitle == contextName || c.ContextID.String() == contextName)) {
 				if result != (agents.Binding{}) {
 					return agents.Binding{}, failure
 				}
@@ -456,6 +500,9 @@ func writeExactReview(out io.Writer, doc setup.ReviewDocument) error {
 	}
 	if _, err := fmt.Fprintf(out, "Exact owner review (no operation applied):\n%s\n", raw); err != nil {
 		return err
+	}
+	if doc.Operation == "checks set" {
+		return writeChecksReview(out, doc)
 	}
 	for _, artifact := range doc.Artifacts {
 		if _, err := fmt.Fprintf(out, "artifact %s bytes=%d exact text=%q\n", artifact.SHA256, artifact.Bytes, artifact.Data); err != nil {
@@ -496,6 +543,13 @@ func writeSetupFailure(out io.Writer, asJSON bool, err error, exit int) int {
 		_ = json.NewEncoder(out).Encode(f)
 	} else {
 		_, _ = fmt.Fprintln(out, describe(f))
+		if f.Path == "command" && f.FixCommand == "--colony-dir" {
+			writeSetupUsage(out)
+		}
 	}
 	return exit
+}
+
+func writeSetupUsage(out io.Writer) {
+	_, _ = fmt.Fprintln(out, "usage: dwarf-harness --colony-dir DIR [doctor [--json] | <command> --input FILE --review-out NEW | <command> --apply FILE --approve SHA256]")
 }

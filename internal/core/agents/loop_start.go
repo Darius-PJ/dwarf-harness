@@ -175,7 +175,7 @@ func (r *loopRuntime) start(ctx context.Context, reads *historyReadSet, ids subm
 	t.reservation.scopes = scopes
 	// Main live buffer, eight snapshots, queued copies, request/render and
 	// manifest/encoding scratch are separate physical retained memory.
-	t.reservation.budget = budgetPreparation{hold: [4]int64{0, 0, 10*policy.MaxLiveBytes + loopTextSubscribers*loopTextQueue*loopTextChunk + 24*providers.RequestLimit + 4*maxObjectBytes, 0}}
+	t.reservation.budget = loopPreparationBudget(policy)
 	err = s.p.book.reservePreparation(origin, scopes, t.reservation.budget)
 	if err != nil {
 		t.reservation.scopes = nil

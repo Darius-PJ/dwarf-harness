@@ -44,6 +44,31 @@ type State struct {
 	workspaces             map[uuid.UUID]ledger.CaptureInputsPinned
 	workspaceRegistrations map[uuid.UUID]ledger.WorkspaceRegistered
 	routes                 map[uuid.UUID]ledger.RuntimePaidRouteConfigured
+	checksPublished        []bodyWitness
+	activationRequests     []bodyWitness
+}
+
+type bodyWitness struct {
+	Sequence uint64
+	Bodies   []ledger.Digest
+}
+
+// Receipts returns detached setup attestations in committed order.
+func (s State) Receipts() []Receipt {
+	out := make([]Receipt, 0, len(s.receipts))
+	for _, receipt := range s.receipts {
+		out = append(out, receipt)
+	}
+	slices.SortFunc(out, func(a, b Receipt) int {
+		if a.Sequence < b.Sequence {
+			return -1
+		}
+		if a.Sequence > b.Sequence {
+			return 1
+		}
+		return 0
+	})
+	return out
 }
 
 var setupConsumption = ledger.Consumption{
@@ -123,6 +148,8 @@ func load(ctx context.Context, logDir string, colony uuid.UUID, through uint64) 
 
 func (s *State) native(r ledger.Record) error {
 	switch r.Type {
+	case ledger.TypePolicyActivationRequested:
+		s.activationRequests = append(s.activationRequests, bodyWitness{Sequence: r.Seq, Bodies: append([]ledger.Digest(nil), r.BodyRefs...)})
 	case ledger.TypeRuntimeAgentRegistered:
 		_, err := ledger.DecodeRuntimeAgentRegistered(r.Payload)
 		return err
@@ -270,6 +297,7 @@ func (s *State) applyGroup(c ledger.Commit) error {
 			return ErrInconsistent
 		}
 		s.ChecksRevision = receipt.Revision
+		s.checksPublished = append(s.checksPublished, bodyWitness{Sequence: c.Last, Bodies: append([]ledger.Digest(nil), r[1].BodyRefs...)})
 	}
 	s.receipts[command.CommandID] = Receipt{CommandID: command.CommandID, Operation: sub.Operation, Target: Target{sub.Target.Kind, sub.Target.ID, sub.Target.AgentID}, SubmissionSHA256: digest, Revision: receipt.Revision, Sequence: c.Last}
 	return nil

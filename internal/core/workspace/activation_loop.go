@@ -111,6 +111,15 @@ func (s *Service) resumeActivationControls(ctx context.Context) error {
 	return nil
 }
 
+// AdvanceActivation evaluates an owner's admitted target once. The native
+// request/revision guard also serializes it with the background loop.
+func (s *Service) AdvanceActivation(ctx context.Context) error {
+	if s.activationContext == nil {
+		return ErrInvalid
+	}
+	return s.advanceActivation(ctx)
+}
+
 // advanceActivation checks retained bytes without mu, then repeats identity,
 // revision and eligibility under the same lock used by finalization intents.
 func (s *Service) advanceActivation(ctx context.Context) error {

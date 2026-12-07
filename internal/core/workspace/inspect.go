@@ -89,3 +89,13 @@ func (i *Inspection) RecoveryPending() []uuid.UUID {
 	}
 	return out
 }
+
+// ActivationTarget exposes the exact pending target, not just its admission
+// status, so inspection can verify its transitive check bodies without repair.
+func (i *Inspection) ActivationTarget(id uuid.UUID) (ActivationTarget, error) {
+	a, ok := i.service.activations[id]
+	if !ok {
+		return ActivationTarget{}, ErrUnknownActivation
+	}
+	return cloneActivationTarget(activationRequestTarget(a.request)), nil
+}

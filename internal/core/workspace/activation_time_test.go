@@ -29,7 +29,7 @@ func TestActivationTimestampBoundaries(t *testing.T) {
 		{"largest_negative_offset", "1969-12-31T00:01:00-23:59", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := parseActivationTimestamp(tc.text)
+			got, err := ParseActivationTimestamp(tc.text)
 			if err != nil || got != tc.want {
 				t.Fatalf("parse %q = %d, %v; want %d", tc.text, got, err, tc.want)
 			}
@@ -62,7 +62,7 @@ func TestActivationTimestampBoundaries(t *testing.T) {
 		{"empty", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, err := parseActivationTimestamp(tc.text); !errors.Is(err, ErrInvalid) {
+			if got, err := ParseActivationTimestamp(tc.text); !errors.Is(err, ErrInvalid) {
 				t.Fatalf("accepted %q as %d: %v", tc.text, got, err)
 			}
 		})
