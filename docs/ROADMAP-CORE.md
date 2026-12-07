@@ -814,7 +814,7 @@ Reconcile startup/live terminal-created topology even with manual planning off, 
 
 Attach the actual terminal to the selected existing Core context and observe one shared session; detach without stopping Core. Qualify the reusable embedded native candidate, including scrollback and bounded adaptation effort, or exercise the user-selected external fallback—historical research alone passes neither path. These later producer gates do not make base C7 wait for C6/C8/C9 or GUI; rendering/art/accessibility remain native GUI gates.
 
-**Status.** Waiting.
+**Status.** In progress (2026-12-07: ticket 30 is resolved: each colony runs in one authenticated detached host, and terminal views start or attach to it over local IPC through the provisional `launcher-protocol` draft, `DraftVersion` 1; its landing check 172 (run 47778378379) on 70cf7a0 passed on Windows, Linux and macOS (D153). Ticket 31, which completes C7's launcher capability, remains; ticket 54 requests the protocol's freeze, D182).
 
 ### C8. Corps, Grand chains, clones, birth, Griot publication
 

@@ -172,7 +172,7 @@ Notes on the edges:
 | C4 | Validation runner and promotion gate | C3; U1.L and frozen `law-format` (D47); approved D52 boundary | Waiting |
 | C5 | Check registry and governance | C4 (ticket 25 after ticket 20, D182) | Waiting |
 | C6 | Broker, role graph and Corps boards | C3; C5 for the Corps-authority gate | Waiting |
-| C7 | Colony host, local IPC and launcher protocol | C3 | Waiting |
+| C7 | Colony host, local IPC and launcher protocol | C3 | In progress (2026-12-07: ticket 30 resolved, one authenticated detached host per colony with terminal views over local IPC and the provisional launcher-protocol draft; latest check 172 (run 47778378379) on 70cf7a0 green on Windows, Linux and macOS; ticket 31 remains for Release 1) |
 | C8 | Corps, Grand chains, clones, shared Purpose/alignment, succession, Griot publication | C6; C3 runtime guards/continuation and service-loss state; actual pinned C9 backend skill/workflow capability for first-action alignment, not whole C9/GUI | Waiting |
 | C9 | Recipes, workflows and skills; whole-step includes GUI gate | C4, C5, C6 (tickets 34–36 and 97 earlier, D182); C7 + Fyne + C9 backend capability for GUI parity | Waiting |
 | GUI | Native GUI launcher and C9 parity | C7; selected Fyne v2.8.1; C9 backend capability | Waiting |
@@ -209,7 +209,7 @@ The owner adopted release tiers (D182) and settled their open questions (D184, D
 - **Park** holds research with no near-term use: the design stays and nothing is built.
 - A blocker that stands in for "step done" is rewired to what the ticket actually uses. The safety floor and D138's portable code stay, and nothing already built is undone.
 
-**Release 1, the usable core on Windows and the terminal:** 91 (done), 17, 18, 20, 30, 31, 150 (done), 151 and 152. Its exit test runs on one of the owner's repositories: set up a colony, add two agents, give each a task, close the terminal and reattach, land one passing change, see a failing change refused with its output, read the spend, recover from a killed host and from a provider outage, and explain one refusal from the terminal alone. Real work on his repositories starts when it passes (D182, amending D52): the owner runs the exit test, and his recorded pass ends the testing-only rule. Release 1 and 2 gates use his declared workload: about five agents, at most three paid model exchanges at once, one or two repositories. D78's 12- and 20-agent scenarios are Release 3's target (D185).
+**Release 1, the usable core on Windows and the terminal:** 91 (done), 17, 18, 20, 30 (done), 31, 150 (done), 151 and 152. Its exit test runs on one of the owner's repositories: set up a colony, add two agents, give each a task, close the terminal and reattach, land one passing change, see a failing change refused with its output, read the spend, recover from a killed host and from a provider outage, and explain one refusal from the terminal alone. Real work on his repositories starts when it passes (D182, amending D52): the owner runs the exit test, and his recorded pass ends the testing-only rule. Release 1 and 2 gates use his declared workload: about five agents, at most three paid model exchanges at once, one or two repositories. D78's 12- and 20-agent scenarios are Release 3's target (D185).
 
 **Release 2, collaboration and comfort,** scheduled from what Release 1 use shows: 19, 25, 26, 27, 34, 36, 39, 54, 55 and 93. The owner reviews the harness himself after Release 2, in place of the usefulness trial (D184).
 
