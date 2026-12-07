@@ -121,7 +121,8 @@ func (p LauncherMeaning) Encode() (json.RawMessage, error) {
 	case LauncherTurnCancel:
 		valid = valid && p.Operation == "turn.cancel" && isV7(a.TurnID) && p.TaskBinding == nil && p.Expected.Kind == "continuation" && p.Expected.ID == a.TurnID
 	case LauncherPromotionRequest:
-		valid = valid && p.Operation == "promotion.request" && isV7(a.WorkspaceID) && isV7(a.Head) && (a.RestartFrom == (uuid.UUID{}) || isV7(a.RestartFrom)) && p.TaskBinding == nil && p.Expected.Kind == "context" && p.Expected.ID == p.Origin.ContextID
+		// Zero head: proposed amendment to the D188 freeze, for the owner's approval (D41).
+		valid = valid && p.Operation == "promotion.request" && isV7(a.WorkspaceID) && (a.Head == (uuid.UUID{}) || isV7(a.Head)) && (a.RestartFrom == (uuid.UUID{}) || isV7(a.RestartFrom)) && p.TaskBinding == nil && p.Expected.Kind == "context" && p.Expected.ID == p.Origin.ContextID
 	default:
 		valid = false
 	}
@@ -158,7 +159,7 @@ func DecodeLauncherMeaning(js json.RawMessage) (LauncherMeaning, error) {
 				return LauncherTurnCancel{a.id("turn_id")}
 			case "promotion.request":
 				forbidScoped(a, "turn_id", "text", "artifacts")
-				v := LauncherPromotionRequest{WorkspaceID: a.id("workspace_id"), Head: a.id("head")}
+				v := LauncherPromotionRequest{WorkspaceID: a.id("workspace_id"), Head: readPromotionHead(a)}
 				v.RestartFrom, _ = a.optionalID("restart_from")
 				return v
 			default:
@@ -173,4 +174,15 @@ func DecodeLauncherMeaning(js json.RawMessage) (LauncherMeaning, error) {
 		return LauncherMeaning{}, err
 	}
 	return p, nil
+}
+
+// readPromotionHead is shared with schema 13, proposed for freeze (D125).
+// Only the canonical zero spelling extends the existing UUIDv7 reader.
+func readPromotionHead(m *members) uuid.UUID {
+	if raw, ok := m.get("head", true); ok {
+		if text, ok := parseString(raw); ok && text == "00000000-0000-0000-0000-000000000000" {
+			return uuid.UUID{}
+		}
+	}
+	return m.id("head")
 }

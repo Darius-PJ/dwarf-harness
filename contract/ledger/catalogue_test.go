@@ -123,6 +123,8 @@ func TestNewCatalogue(t *testing.T) {
 
 		{"runtime.setup_applied", 1}: true,
 		{"runtime.setup_receipt", 1}: true,
+
+		{"workspace.promotion_receipt", 1}: true,
 	}
 	for tv := range want {
 		if !def.Contains(tv) || def.Contains(TypeVersion{tv.Type, 2}) {
