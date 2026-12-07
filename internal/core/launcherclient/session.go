@@ -2,7 +2,6 @@ package launcherclient
 
 import (
 	"context"
-	"encoding/json"
 	"math"
 	"sync"
 	"uuid"
@@ -103,7 +102,11 @@ func (v *view) Do(ctx context.Context, command session.Command) (session.Command
 	// A resolved-looking payload never overrides a non-ok response code.
 	if err != nil {
 		if held, ok := response.Result.(launcher.HeldResult); ok {
-			out.Data, _ = nativeEligibility(held.Eligibility)
+			eligibility, conversionErr := nativeEligibility(held.Eligibility)
+			if conversionErr != nil {
+				return out, conversionErr
+			}
+			out.Data = eligibility
 		}
 		return out, err
 	}
@@ -163,22 +166,54 @@ func (v *view) Since(ctx context.Context, after uint64, limit int) (session.Even
 	return out, nil
 }
 
-// copyProjection is used only where the explicit wire and native projection
-// have identical JSON member names. RecordPayload never goes through it.
-func copyProjection(from, to any) error {
-	raw, err := json.Marshal(from)
+func nativeDigest(p launcher.Digest) (ledger.Digest, error) {
+	if p == "" {
+		return ledger.Digest{}, nil
+	}
+	digest, err := ledger.ParseDigest(string(p))
 	if err != nil {
-		return launcher.ErrProtocol
+		return ledger.Digest{}, launcher.ErrProtocol
 	}
-	if json.Unmarshal(raw, to) != nil {
-		return launcher.ErrProtocol
+	return digest, nil
+}
+func nativeEligibilityTurn(p launcher.EligibilityTurn) (ledger.EligibilityTurn, error) {
+	out := ledger.EligibilityTurn{ContextID: p.ContextID, TurnID: p.TurnID, StartCommandID: p.StartCommandID, AdmissionCommandID: p.AdmissionCommandID}
+	if p.TaskBinding != nil {
+		task := ledger.TaskBinding(*p.TaskBinding)
+		out.TaskBinding = &task
 	}
-	return nil
+	var err error
+	out.InputSHA256, err = nativeDigest(p.InputSHA256)
+	return out, err
 }
 func nativeEligibility(p launcher.EligibilityView) (session.EligibilityView, error) {
-	var out session.EligibilityView
-	err := copyProjection(p, &out)
-	return out, err
+	out := session.EligibilityView{State: p.State, Reason: p.Reason, Version: p.Version, OperationID: p.OperationID, ThroughSequence: uint64(p.ThroughSequence)}
+	if f := p.FirstAction; f != nil {
+		d := f.Declaration
+		first := &session.EligibilityFirstAction{Declaration: ledger.EligibilityFirstAction{ActionID: d.ActionID}, Disposition: f.Disposition, FirstAdmittedSequence: uint64(f.FirstAdmittedSequence), NativeSequence: uint64(f.NativeSequence), BoundSequence: uint64(f.BoundSequence), NativeEndingSequence: uint64(f.NativeEndingSequence)}
+		var err error
+		first.Declaration.InitialTurn, err = nativeEligibilityTurn(d.InitialTurn)
+		if err != nil {
+			return out, err
+		}
+		first.Declaration.PermittedTurn, err = nativeEligibilityTurn(d.PermittedTurn)
+		if err != nil {
+			return out, err
+		}
+		if d.Refusal != nil {
+			refusal := ledger.EligibilityRefusal(*d.Refusal)
+			first.Declaration.Refusal = &refusal
+		}
+		if f.FirstAdmittedTurn != nil {
+			turn, err := nativeEligibilityTurn(*f.FirstAdmittedTurn)
+			if err != nil {
+				return out, err
+			}
+			first.FirstAdmittedTurn = &turn
+		}
+		out.FirstAction = first
+	}
+	return out, nil
 }
 func nativeValidation(p launcher.ValidationView) session.ValidationView {
 	out := session.ValidationView{ValidationID: p.ValidationID, State: p.State, Visibility: p.Visibility, Reason: p.Reason, Gate: p.Gate, NotLaunched: p.NotLaunched}
@@ -217,14 +252,50 @@ func nativeTurn(p launcher.TurnView) (session.TurnView, error) {
 	return out, nil
 }
 func nativeCause(p launcher.ServiceCause) (ledger.ServiceCauseSpec, error) {
-	var out ledger.ServiceCauseSpec
-	err := copyProjection(p, &out)
+	out := ledger.ServiceCauseSpec{Family: p.Family, Code: p.Code, ScopeKind: p.ScopeKind, Provider: p.Provider, CredentialScopeID: p.CredentialScopeID, CredentialVersion: p.CredentialVersion, Model: p.Model, Region: p.Region, AgentID: p.AgentID, ContextID: p.ContextID, PrivateScope: p.PrivateScope, Revision: p.Revision}
+	var err error
+	out.AuthoritySHA256, err = nativeDigest(p.AuthoritySHA256)
 	return out, err
 }
 func nativeSource(p launcher.ServiceSource) (ledger.ServiceSource, error) {
-	var out ledger.ServiceSource
-	err := copyProjection(p, &out)
-	return out, err
+	out := ledger.ServiceSource{Kind: p.Kind, ObservationID: p.ObservationID, ObservedThrough: p.ObservedThrough, SourceSequence: p.SourceSequence, CommandID: p.CommandID, TurnID: p.TurnID, AttemptID: p.AttemptID, ObservedUTCNS: p.ObservedUTCNS, ClockHeld: p.ClockHeld, Reason: p.Reason, Provenance: p.Provenance, ResetUTCNS: p.ResetUTCNS, FailedWorkCount: p.FailedWorkCount, ExecutionRunID: p.ExecutionRunID, ExecutionProof: p.ExecutionProof}
+	var err error
+	out.SubmissionSHA256, err = nativeDigest(p.SubmissionSHA256)
+	if err != nil {
+		return out, err
+	}
+	out.WorksetSHA256, err = nativeDigest(p.WorksetSHA256)
+	if err != nil {
+		return out, err
+	}
+	if p.Origin != nil {
+		origin := ledger.Origin(*p.Origin)
+		out.Origin = &origin
+	}
+	if p.Object != nil {
+		digest, err := nativeDigest(p.Object.SHA256)
+		if err != nil {
+			return out, err
+		}
+		out.Object = &ledger.ObjectRef{SHA256: digest, Bytes: p.Object.Bytes}
+	}
+	if m := p.Money; m != nil {
+		money := &ledger.ServiceMoney{Scope: ledger.PaidScope(m.Scope), Period: m.Period, SpendSequence: m.SpendSequence, Mode: m.Mode, OccupiedMicros: m.OccupiedMicros, CeilingMicros: m.CeilingMicros, Coverage: m.Coverage, EligibleWorkCount: m.EligibleWorkCount, FailedWorkCount: m.FailedWorkCount}
+		money.WorksetSHA256, err = nativeDigest(m.WorksetSHA256)
+		if err != nil {
+			return out, err
+		}
+		out.Money = money
+	}
+	if p.Completion != nil {
+		c := p.Completion
+		out.Completion = &ledger.ServiceCompletion{Provider: c.Provider, Terminal: c.Terminal, NativeResultSequence: c.NativeResultSequence, FinancialKind: c.FinancialKind}
+		if c.Permit != nil {
+			permit := ledger.ServiceCompletionPermit(*c.Permit)
+			out.Completion.Permit = &permit
+		}
+	}
+	return out, nil
 }
 func nativeService(p launcher.ServiceView) (session.ServiceView, error) {
 	out := session.ServiceView{AgentID: p.AgentID, State: p.State, ThroughSequence: uint64(p.ThroughSequence), SourceThrough: p.SourceThrough, Recovery: session.ServiceRecovery{UncoveredObservations: int(p.Recovery.UncoveredObservations), RetainedSources: int(p.Recovery.RetainedSources), LastErrorClass: p.Recovery.LastErrorClass}}
@@ -311,8 +382,13 @@ func nativeEvent(event launcher.Event) (any, error) {
 		digest, err := ledger.ParseDigest(string(p.SHA256))
 		return ledger.ObjectRef{SHA256: digest, Bytes: p.Bytes}, err
 	case launcher.ServiceChanged:
-		var out ledger.RuntimeServiceAgentChanged
-		err := copyProjection(p, &out)
+		out := ledger.RuntimeServiceAgentChanged{AgentID: p.AgentID, CauseID: p.CauseID, ExpectedVersion: p.ExpectedVersion, Version: p.Version, Generation: p.Generation, Phase: p.Phase, DueUTCNS: p.DueUTCNS, OutageID: p.OutageID}
+		var err error
+		out.FirstSource, err = nativeSource(p.FirstSource)
+		if err != nil {
+			return out, err
+		}
+		out.Source, err = nativeSource(p.Source)
 		return out, err
 	case launcher.OutageNotice:
 		return ledger.RuntimeServiceOutageNotice(p), nil
