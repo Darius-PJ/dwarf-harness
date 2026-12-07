@@ -43,9 +43,10 @@ type Config struct {
 	// Describe maps a Core error to fixed text without paths, values or
 	// locators; nil prints only "refused".
 	Describe func(error) string
-	// Drain runs in order after every view is detached, so the executable
-	// stops Core before it exits and leaves no paid work running.
-	Drain []func() error
+	// Shutdown is the explicit host control. Leaving a view never calls it.
+	Shutdown        func(context.Context, func(string)) error
+	ConnectionDone  <-chan struct{}
+	ConnectionError func() error
 }
 
 // ErrConfig refuses a Config without agents, I/O or with duplicate identities.
@@ -71,6 +72,7 @@ type runner struct {
 	forced   bool
 	written  error
 	notices  map[uuid.UUID]bool
+	shutting bool
 	joins    map[outageJoin]bool
 }
 
@@ -110,8 +112,8 @@ const liveLineBytes = 160
 
 // Run serves line input and labelled output for the given Sessions until
 // /quit, an interrupt at an idle prompt, end of input or ctx ends. It then
-// detaches every view and runs Drain. Output is written by one goroutine in
-// arrival order; Core calls never block it.
+// detaches every view. Output is written by one goroutine in arrival order.
+// Interactive mutations read their expectation before entering the worker queue.
 func Run(ctx context.Context, cfg Config) error {
 	r := &runner{cfg: cfg, notes: make(chan func()), jobs: make(chan job), resume: make(chan struct{}, 1), agents: map[uuid.UUID]*Agent{}, owners: map[uuid.UUID]uuid.UUID{}, titles: map[uuid.UUID]string{}, turns: map[uuid.UUID]*turnState{}}
 	valid := len(cfg.Agents) != 0 && cfg.Input != nil && cfg.Output != nil
@@ -130,13 +132,12 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 	}
 	if !valid {
-		// The host's drain still runs: a refused view must not leave Core running.
 		for _, a := range cfg.Agents {
 			if a.Session != nil {
 				a.Session.Close()
 			}
 		}
-		return errors.Join(ErrConfig, r.drain())
+		return ErrConfig
 	}
 	inner, cancel := context.WithCancel(ctx)
 	r.ctx = inner
@@ -149,11 +150,12 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	first := cfg.Agents[0]
 	r.selected = lineIDs{agent: first.AgentID, context: first.Contexts[0].ContextID}
-	r.say(lineIDs{}, "ready", "selected "+r.selected.label()+" "+r.titles[r.selected.context]+"; commands: /context <agent> <context>, /status <turn>, /cancel <turn>, /send <command JSON>, /quit")
+	r.say(lineIDs{}, "ready", "selected "+r.selected.label()+" "+r.titles[r.selected.context]+"; commands: /context <agent> <context>, /status <turn>, /cancel <turn>, /send <command JSON>, /shutdown, /quit")
 	// Leaving first finishes the commands already read and the durable
 	// answers already being fetched, so a script's last lines and an answer
 	// that ended just before /quit are not dropped. Another interrupt leaves
 	// at once.
+	connectionDone := cfg.ConnectionDone
 	for !r.exit || !r.forced && (r.finals > 0 || r.inflight > 0 || len(r.pending) > 0) {
 		var send chan job
 		var next job
@@ -165,6 +167,20 @@ func Run(ctx context.Context, cfg Config) error {
 			input = nil
 		}
 		select {
+		case <-connectionDone:
+			connectionDone = nil
+			var err error
+			if cfg.ConnectionError != nil {
+				err = cfg.ConnectionError()
+			}
+			if err != nil {
+				cause := HostCauseFor("host_connection_lost")
+				r.say(lineIDs{}, "host_connection_lost:", cause.Cause+"; next: "+cause.Next)
+				r.written, r.exit, r.forced = err, true, true
+			} else if !r.shutting {
+				r.say(lineIDs{}, "host", "stopped")
+				r.exit, r.forced = true, true
+			}
 		case <-inner.Done():
 			r.exit, r.forced = true, true
 		case f := <-r.notes:
@@ -188,20 +204,7 @@ func Run(ctx context.Context, cfg Config) error {
 		a.Session.Close()
 	}
 	r.wg.Wait()
-	return errors.Join(r.written, r.drain())
-}
-
-func (r *runner) drain() error {
-	r.say(lineIDs{}, "draining", "views detached; stopping Core")
-	var drained error
-	for _, step := range r.cfg.Drain {
-		if err := step(); err != nil {
-			r.say(lineIDs{}, "drain", "refused: "+r.describe(err))
-			drained = errors.Join(drained, err)
-		}
-	}
-	r.say(lineIDs{}, "drained", "")
-	return drained
+	return r.written
 }
 
 // start lists each enabled context, attaches every active turn and starts the
@@ -275,8 +278,12 @@ func (r *runner) describe(err error) string {
 	case errors.As(err, &refusal):
 		return refusal.Error()
 	case errors.Is(err, session.ErrEligibilityHeld):
-		return "eligibility held"
-	case errors.Is(err, session.ErrReattachRequired), errors.Is(err, session.ErrFinished), errors.Is(err, session.ErrClosed):
+		cause := HostCauseFor("held")
+		return "eligibility held: " + cause.Cause + "; next: " + cause.Next
+	case errors.Is(err, session.ErrClosed):
+		cause := HostCauseFor("closed")
+		return "closed: " + cause.Cause + "; next: " + cause.Next
+	case errors.Is(err, session.ErrReattachRequired), errors.Is(err, session.ErrFinished):
 		return err.Error()
 	case errors.Is(err, context.Canceled):
 		return "cancelled"
@@ -378,7 +385,7 @@ func (r *runner) line(line string) {
 		}
 		ids := r.selected
 		ids.turn = uuid.NewV7()
-		r.queue(ids, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "message.send", Arguments: session.MessageSend{TurnID: ids.turn, Text: line, Artifacts: []ledger.ArtifactRef{}}})
+		r.prepare(ids, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "message.send", Arguments: session.MessageSend{TurnID: ids.turn, Text: line, Artifacts: []ledger.ArtifactRef{}}})
 		return
 	}
 	name, rest, _ := strings.Cut(line, " ")
@@ -386,6 +393,14 @@ func (r *runner) line(line string) {
 	switch name {
 	case "/quit":
 		r.exit = true
+	case "/shutdown":
+		if len(fields) != 0 || r.cfg.Shutdown == nil {
+			cause := HostCauseFor("unavailable")
+			r.say(lineIDs{}, "refused:", "host.shutdown unavailable: "+cause.Cause+"; next: "+cause.Next)
+			return
+		}
+		r.shutting = true
+		r.pending = append(r.pending, job{command: session.Command{Operation: "host.shutdown"}})
 	case "/context":
 		agent, okAgent := parseFieldID(fields, 0, 2)
 		contextID, okContext := parseFieldID(fields, 1, 2)
@@ -409,7 +424,7 @@ func (r *runner) line(line string) {
 		if name == "/status" {
 			r.queue(ids, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "turn.status", Arguments: session.TurnStatus{TurnID: turn}})
 		} else {
-			r.queue(ids, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "turn.cancel", Arguments: session.TurnCancel{TurnID: turn}})
+			r.prepare(ids, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "turn.cancel", Arguments: session.TurnCancel{TurnID: turn}})
 		}
 	case "/service":
 		q := session.ServiceStatus{}
@@ -450,7 +465,7 @@ func (r *runner) line(line string) {
 		}
 		r.queue(ids, command)
 	default:
-		r.say(lineIDs{}, "refused:", "unknown command; use /context, /status, /cancel, /service, /outages, /send or /quit")
+		r.say(lineIDs{}, "refused:", "unknown command; use /context, /status, /cancel, /service, /outages, /send, /shutdown or /quit")
 	}
 }
 
@@ -459,6 +474,30 @@ func parseFieldID(fields []string, i, count int) (uuid.UUID, bool) {
 		return uuid.UUID{}, false
 	}
 	return parseID(fields[i])
+}
+
+// Shorthand reads the producer revision once, before queueing the immutable
+// command. Explicit /send commands are never repaired or silently refreshed.
+func (r *runner) prepare(ids lineIDs, command session.Command) {
+	read := session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "context.status", Arguments: session.ContextStatus{}}
+	if command.Operation == "turn.cancel" {
+		read.Operation, read.Arguments = "turn.status", session.TurnStatus{TurnID: ids.turn}
+	}
+	result, err := r.agents[ids.agent].Session.Do(r.ctx, read)
+	if err != nil {
+		r.say(ids, "refused:", command.Operation+" "+r.describe(err))
+		return
+	}
+	switch view := result.Data.(type) {
+	case session.ContextView:
+		command.Expected = &session.ExpectedEntity{Kind: "context", ID: ids.context, Revision: int64(view.Revision)}
+	case session.TurnView:
+		command.Expected = &session.ExpectedEntity{Kind: "continuation", ID: ids.turn, Revision: view.OwnerVersion}
+	default:
+		r.say(ids, "refused:", command.Operation+" "+r.describe(ErrConfig))
+		return
+	}
+	r.queue(ids, command)
 }
 
 func (r *runner) queue(ids lineIDs, command session.Command) {
@@ -475,7 +514,9 @@ func (r *runner) worker() {
 		case j := <-r.jobs:
 			var result session.CommandResult
 			var err error
-			if _, ok := j.command.Arguments.(session.ServiceOutages); ok {
+			if j.command.Operation == "host.shutdown" {
+				err = r.cfg.Shutdown(r.ctx, func(state string) { r.post(func() { r.say(lineIDs{}, "host", state) }) })
+			} else if _, ok := j.command.Arguments.(session.ServiceOutages); ok {
 				result, err = collectServiceOutages(r.ctx, j.session, j.command)
 			} else {
 				result, err = j.session.Do(r.ctx, j.command)
@@ -525,6 +566,13 @@ func collectServiceOutages(ctx context.Context, s session.Session, command sessi
 func (r *runner) result(j job, result session.CommandResult, err error) {
 	r.inflight--
 	operation := j.command.Operation
+	if operation == "host.shutdown" {
+		r.shutting = false
+		if err == nil {
+			r.exit = true
+			return
+		}
+	}
 	if err != nil {
 		r.say(j.ids, "refused:", operation+" "+r.describe(err))
 		if view, ok := result.Data.(session.EligibilityView); ok {
@@ -637,7 +685,7 @@ func (r *runner) activeSelected() *turnState {
 func (r *runner) interrupt() {
 	if t := r.activeSelected(); t != nil {
 		r.say(t.ids, "interrupt", "cancellation requested")
-		r.queue(t.ids, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: t.ids.context, Operation: "turn.cancel", Arguments: session.TurnCancel{TurnID: t.ids.turn}})
+		r.prepare(t.ids, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: t.ids.context, Operation: "turn.cancel", Arguments: session.TurnCancel{TurnID: t.ids.turn}})
 		return
 	}
 	r.say(lineIDs{}, "interrupt", "idle prompt; detaching")

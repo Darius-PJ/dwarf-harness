@@ -50,8 +50,11 @@
 // States/revisions are booting/1, recovering/2, ready/3, quiescing/4, stopped/5.
 // host_id identifies one process incarnation. Its revision is not a durable
 // colony revision. Host status includes startup from ready onwards, containing
-// only integrity_issues, pending_paid, unresumable_turns, conditions and
-// credentials [{scope_id,provider,version,other_versions}]. The condition tokens
+// integrity_issues, pending_paid, unresumable_turns, conditions and
+// credentials [{scope_id,provider,version,other_versions}]. Optional validation
+// contains disabled? (validation_disabled or unsupported_platform), requests
+// [{validation_id,state,reason}] (at most 32) and more?, a count of other rows.
+// It is absent when enabled with no reconciled requests. The condition tokens
 // are process_unconfirmed, private_integrity, service_recovery_pending and
 // previous_host_unclean, at most eight. No setting, path, PID or secret is sent.
 //
@@ -63,7 +66,10 @@
 // connection-local integers, distinct from durable UUID command IDs. Binding is
 // {colony_id,agent_id,session_id,context_id}; expected is {kind,id,revision}.
 // Presence and expected kinds are per-operation, not one global mutation gate.
-// Response continues with rpc_id,code,part,last,result?; part starts at zero.
+// Response continues with rpc_id,code,part,last,result?,refusal?; part starts at
+// zero. Refusal is {class,reason,name?}, only with a non-ok code. Class and reason
+// are 1..64 bytes of [a-z0-9_]; name is at most 256 UTF-8 bytes. Only typed
+// validation refusals and busy reasons supply this detail, never Error() text.
 // host_state continues with host_id,state,lifecycle_revision,code?. text_delta
 // continues with subscription_id,turn_id,index,text. text_end continues with
 // subscription_id,code. Unknown frame kinds are protocol errors; unknown
@@ -95,6 +101,9 @@
 //	text.final         session  no      absent         none
 //	service.status     session  no      absent         none
 //	service.outages    session  no      absent         none
+//	validation.request session  yes     absent         native receipt
+//	validation.status  session  no      absent         none
+//	validation.cancel  session  yes     absent         native receipt
 //
 // Host-scoped calls require the authenticated principal from hello/welcome, not
 // a session binding. Every session row requires its binding. session.list is
@@ -126,6 +135,9 @@
 //	text.final         TextFinal          TextPart
 //	service.status     ServiceStatus      ServiceView
 //	service.outages    ServiceOutages     ServiceOutagePage
+//	validation.request ValidationRequest  ValidationView
+//	validation.status  ValidationStatus   ValidationView
+//	validation.cancel  ValidationCancel   ValidationView
 //
 // host.watch waits only when after_revision is current. host.shutdown requires
 // the current host_id and ready revision, rejecting a prior incarnation. Its
@@ -138,9 +150,12 @@
 // a changed through-sequence refuses stale_page rather than mixing snapshots.
 // SessionEvents has after_seq and limit 1..128 and preserves whole commit page
 // boundaries. Its token names one connection-local, one-use Wake; session.wait
-// consumes it, and detach retires it. ServiceOutages retains the landed passive
-// cursor/through_sequence binding, optional filter and 128-row cap. Authorization,
-// page assembly, current-enabled-set lookup and token ownership are host duties.
+// consumes it, and detach retires it. A new page for a binding replaces its
+// previous unconsumed token. Wait only when through_seq equals the after_seq
+// sent; a page that advanced means ask again at once. ServiceOutages retains
+// the landed passive cursor/through_sequence binding, optional filter and
+// 128-row cap. Authorization, page assembly, current-enabled-set lookup and
+// token ownership are host duties.
 //
 // MessageSend preserves turn_id, exact UTF-8 text and artifact order; the frozen
 // meaning encoder normalizes only omitted artifacts to []. Artifact source
@@ -179,6 +194,8 @@
 //	service.changed               ServiceChanged                agent only
 //	outage.joined                 ServiceChanged                agent only
 //	outage.began/ended             OutageNotice                  none
+//	validation.request_ended      ValidationView                full
+//	validation.hook_refused       ValidationHookRefusal         full
 //
 // Full requires agent, session and context. Agent-only requires agent and
 // forbids session/context; none forbids all three. Service/outage kinds also
@@ -193,6 +210,13 @@
 // cause). A conversion maps that absent Core value to omission, not an empty
 // source. Every real source retains the landed fields; present zero identities
 // or an empty source are refused. No Core projection is changed by this draft.
+//
+// ValidationView mirrors the authorized native view field by field. Visibility
+// is sealed, obsolete or released. Unless released, reason, gate, checks and
+// not_launched are forbidden: only validation_id, state and visibility remain.
+// ValidationHookRefusal carries only hook_id and reason. Both event kinds carry
+// operation_id when present. Validation mutations use their native command
+// receipts, never an F7-30 binding or a producer revision expectation.
 //
 // # Text, bounds and ownership
 //

@@ -9,6 +9,7 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/internal/core/agents"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/credentials"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/host"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/launcherclient"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/ledgerstore"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/providers"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/setup"
@@ -123,7 +124,7 @@ func startupFailure(err error, target setup.Target, path string) *setup.Failure 
 	case errors.As(err, &refusal):
 		code, path, fix = "review_invalid", refusal.Path, "--settings"
 	case errors.Is(err, ledgerstore.ErrLocked):
-		code, fix = "colony_in_use", "/quit"
+		code, fix = "colony_in_use", "close the direct colony owner (setup, doctor or another Core owner)"
 	case errors.Is(err, credentials.ErrMissing):
 		code, fix = "credential_missing", "credential bind --input --review-out"
 	case errors.Is(err, credentials.ErrUnavailable):
@@ -154,6 +155,28 @@ func describeSetupFailure(f *setup.Failure) string {
 }
 
 func describe(err error) string {
+	var remote *launcherclient.Refusal
+	if errors.As(err, &remote) {
+		code := string(remote.Code)
+		if code == "unauthorized" {
+			code = "request_unauthorized"
+		}
+		cause := terminal.HostCauseFor(code)
+		detail := string(remote.Code)
+		if remote.Class != "" {
+			detail += " " + remote.Class
+		}
+		if remote.Reason != "" {
+			detail += ":" + remote.Reason
+		}
+		if remote.Name != "" {
+			detail += " name=" + remote.Name
+		}
+		if remote.State != "" {
+			detail += " state=" + remote.State
+		}
+		return detail + ": " + cause.Cause + "; next: " + cause.Next
+	}
 	var validation *agents.ValidationRefusal
 	if errors.As(err, &validation) {
 		return validation.Error()

@@ -64,6 +64,7 @@ type Composition struct {
 	stage           int
 	configuration   Configuration
 	managed         bool
+	validation      *launcher.ValidationStartup
 }
 
 func NewComposition(dir string, configuration Configuration, output io.Writer) *Composition {
@@ -185,29 +186,25 @@ func (c *Composition) RecoverValidations(ctx context.Context) *Failure {
 	if err := c.Service.AttachValidations(ctx, agents.ValidationOptions{Workspace: c.Workspace, Capacity: &profile}); err != nil {
 		return c.failure("validation recovery", err)
 	}
-	var disabled string
-	switch c.Service.ValidationStartupReason() {
-	case "validation_disabled":
-		disabled = "validation_disabled (validation_capacity); use startup set for a managed colony or configure validation_capacity in the legacy settings file"
-	case "unsupported_platform":
-		disabled = "unsupported_platform; restart Core on a supported platform"
-	}
+	disabled := c.Service.ValidationStartupReason()
 	if disabled != "" {
-		if _, err := fmt.Fprintln(c.Output, "[terminal] validation disabled: "+disabled); err != nil {
+		c.validation = &launcher.ValidationStartup{Disabled: disabled, Requests: []launcher.ValidationRecovery{}}
+		if err := terminal.WriteHostCause(c.Output, disabled); err != nil {
 			return c.failure("validation recovery", err)
 		}
 	}
 	views, err := c.Service.ReconcileValidations(ctx)
-	recoveryPending := false
 	for _, view := range views {
-		recoveryPending = recoveryPending || view.Reason == "process_recovery_pending"
-		if writeErr := terminal.WriteValidationStatus(c.Output, view); writeErr != nil {
-			return c.failure("validation recovery", writeErr)
+		if c.validation == nil {
+			c.validation = &launcher.ValidationStartup{Requests: []launcher.ValidationRecovery{}}
 		}
-	}
-	if recoveryPending {
-		if _, writeErr := fmt.Fprintln(c.Output, "validation disabled: process_recovery_pending; restart Core to retry recovery"); writeErr != nil {
-			return c.failure("validation recovery", writeErr)
+		if len(c.validation.Requests) < 32 {
+			c.validation.Requests = append(c.validation.Requests, launcher.ValidationRecovery{ValidationID: view.ValidationID, State: view.State, Reason: view.Reason})
+			if writeErr := terminal.WriteValidationRecovery(c.Output, view.ValidationID.String(), view.State, view.Reason); writeErr != nil {
+				return c.failure("validation recovery", writeErr)
+			}
+		} else {
+			c.validation.More++
 		}
 	}
 	if err != nil {
@@ -315,6 +312,11 @@ func (c *Composition) Summary() launcher.StartupSummary {
 	summary := launcher.StartupSummary{IntegrityIssues: int64(len(c.Report.Issues)), PendingPaid: int64(len(c.Report.PendingPaid)), UnresumableTurns: int64(len(c.Report.PendingLoops)), Conditions: append([]string{}, c.Conditions...), Credentials: []launcher.CredentialVersion{}}
 	for _, b := range c.Bound {
 		summary.Credentials = append(summary.Credentials, launcher.CredentialVersion{ScopeID: b.ScopeID, Provider: b.Provider, Version: b.Version, OtherVersions: int64(len(b.Others))})
+	}
+	if c.validation != nil {
+		value := *c.validation
+		value.Requests = append([]launcher.ValidationRecovery{}, value.Requests...)
+		summary.Validation = &value
 	}
 	return summary
 }

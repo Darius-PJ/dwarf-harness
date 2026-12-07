@@ -1,0 +1,343 @@
+package launcherclient
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+	"sync"
+	"uuid"
+
+	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
+	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
+)
+
+type view struct {
+	client   *Client
+	bindings map[uuid.UUID]launcher.Binding
+	first    launcher.Binding
+	ctx      context.Context
+	cancel   context.CancelFunc
+	once     sync.Once
+}
+
+// Open binds an agent view to the current session.list rows, never to names.
+func (c *Client) Open(rows []launcher.SessionRow) session.Session {
+	ctx, cancel := context.WithCancel(context.Background())
+	v := &view{client: c, bindings: map[uuid.UUID]launcher.Binding{}, ctx: ctx, cancel: cancel}
+	for i, row := range rows {
+		b := launcher.Binding{ColonyID: c.Welcome.ColonyID, AgentID: row.AgentID, SessionID: row.SessionID, ContextID: row.ContextID}
+		v.bindings[row.ContextID] = b
+		if i == 0 {
+			v.first = b
+		}
+	}
+	return v
+}
+func (v *view) Close() { v.once.Do(func() { v.cancel(); v.client.Close() }) }
+func (v *view) request(ctx context.Context, request launcher.Request) (*pending, error) {
+	if v.ctx.Err() != nil {
+		return nil, session.ErrClosed
+	}
+	return v.client.call(ctx, request)
+}
+
+func (v *view) Do(ctx context.Context, command session.Command) (session.CommandResult, error) {
+	out := session.CommandResult{CommandID: command.CommandID, Outcome: "refused"}
+	spec, ok := launcher.LookupOperation(command.Operation)
+	if !ok || spec.Scope != launcher.SessionScope || command.Schema != 1 || command.CommandID[6]>>4 != 7 || command.CommandID[8]&0xc0 != 0x80 || (command.Expected != nil) != spec.NeedsExpected {
+		return out, &Refusal{Code: launcher.InvalidCommand}
+	}
+	binding, ok := v.bindings[command.ContextID]
+	if !ok {
+		return out, &Refusal{Code: launcher.InvalidBinding}
+	}
+	request := launcher.Request{Operation: command.Operation, Binding: &binding}
+	if spec.NeedsCommandID {
+		request.CommandID = command.CommandID
+	}
+	if command.Expected != nil {
+		request.Expected = &launcher.Expected{Kind: command.Expected.Kind, ID: command.Expected.ID, Revision: command.Expected.Revision}
+	}
+	switch a := command.Arguments.(type) {
+	case session.MessageSend:
+		args := launcher.MessageSend{TurnID: a.TurnID, Text: a.Text}
+		for _, ref := range a.Artifacts {
+			args.Artifacts = append(args.Artifacts, launcher.ArtifactRef{SourceSequence: ref.SourceSequence, SHA256: launcher.Digest(ref.SHA256.String()), Bytes: ref.Bytes})
+		}
+		request.Arguments = args
+	case session.TurnCancel:
+		request.Arguments = launcher.TurnCancel(a)
+	case session.TurnStatus:
+		request.Arguments = launcher.TurnStatus(a)
+	case session.ContextStatus:
+		request.Arguments = launcher.ContextStatus{}
+	case session.PromotionRequest:
+		request.Arguments = launcher.PromotionRequest(a)
+	case session.ServiceStatus:
+		request.Arguments = launcher.ServiceStatus(a)
+	case session.ServiceOutages:
+		if a.ThroughSequence > math.MaxInt64 {
+			return out, &Refusal{Code: launcher.InvalidCommand}
+		}
+		args := launcher.ServiceOutages{OutageID: a.OutageID, Limit: int64(a.Limit), ThroughSequence: int64(a.ThroughSequence)}
+		if a.After != nil {
+			n := a.After
+			args.After = &launcher.ServiceOutageCursor{OutageID: n.OutageID, AgentID: n.AgentID, ThroughSequence: int64(n.ThroughSequence), CallerID: n.CallerID, FilterAgentID: n.FilterAgentID, FilterCauseID: n.FilterCauseID, FilterOutageID: n.FilterOutageID}
+		}
+		request.Arguments = args
+	case session.ValidationRequest:
+		request.Arguments = launcher.ValidationRequest{WorkspaceID: a.WorkspaceID, Subject: launcher.ValidationSubject(a.Subject)}
+	case session.ValidationStatus:
+		request.Arguments = launcher.ValidationStatus(a)
+	case session.ValidationCancel:
+		request.Arguments = launcher.ValidationCancel(a)
+	default:
+		return out, &Refusal{Code: launcher.InvalidCommand}
+	}
+	call, err := v.request(ctx, request)
+	if call == nil {
+		return out, err
+	}
+	response := call.parts[0]
+	// A resolved-looking payload never overrides a non-ok response code.
+	if err != nil {
+		if held, ok := response.Result.(launcher.HeldResult); ok {
+			out.Data, _ = nativeEligibility(held.Eligibility)
+		}
+		return out, err
+	}
+	if mutation, ok := response.Result.(launcher.MutationResult); ok {
+		out.TurnID = mutation.TurnID
+		if mutation.State != "resolved" {
+			return out, &Refusal{Code: launcher.InProgress}
+		}
+		out.Outcome = mutation.Outcome
+		if mutation.NativeReceiptSequence != nil {
+			out.ReceiptSequence = uint64(*mutation.NativeReceiptSequence)
+		}
+		if mutation.NativeEffectSequence != nil {
+			out.EffectSequence = uint64(*mutation.NativeEffectSequence)
+		}
+		return out, nil
+	}
+	out.Outcome = "ok"
+	if command.Operation == "validation.request" || command.Operation == "validation.cancel" {
+		out.Outcome = "accepted"
+	}
+	out.Data, err = nativeResult(response.Result)
+	return out, err
+}
+
+func (v *view) Since(ctx context.Context, after uint64, limit int) (session.EventPage, error) {
+	if after > math.MaxInt64 {
+		return session.EventPage{}, &Refusal{Code: launcher.InvalidCommand}
+	}
+	if limit == 0 {
+		limit = launcher.MaxPageRows
+	}
+	call, err := v.request(ctx, launcher.Request{Operation: "session.events", Binding: &v.first, Arguments: launcher.SessionEvents{AfterSeq: int64(after), Limit: int64(limit)}})
+	if err != nil {
+		return session.EventPage{}, err
+	}
+	page := call.parts[0].Result.(launcher.EventPage)
+	out := session.EventPage{ThroughSequence: uint64(page.ThroughSeq), Events: []session.Event{}}
+	for _, event := range page.Events {
+		data, err := nativeEvent(event)
+		if err != nil {
+			return session.EventPage{}, err
+		}
+		out.Events = append(out.Events, session.Event{Sequence: uint64(event.Sequence), Type: event.Type, AgentID: event.AgentID, ExecutionSessionID: event.SessionID, ContextID: event.ContextID, TurnID: event.TurnID, OperationID: event.OperationID, Data: data})
+	}
+	wake := make(chan struct{})
+	out.Wake = wake
+	if out.ThroughSequence != after {
+		// The next page replaces this unused token on the same binding.
+		close(wake)
+	} else {
+		go func() {
+			defer close(wake)
+			_, _ = v.request(ctx, launcher.Request{Operation: "session.wait", Binding: &v.first, Arguments: launcher.SessionWait{Token: page.Token}})
+		}()
+	}
+	return out, nil
+}
+
+// copyProjection is used only where the explicit wire and native projection
+// have identical JSON member names. RecordPayload never goes through it.
+func copyProjection(from, to any) error {
+	raw, err := json.Marshal(from)
+	if err != nil {
+		return launcher.ErrProtocol
+	}
+	if json.Unmarshal(raw, to) != nil {
+		return launcher.ErrProtocol
+	}
+	return nil
+}
+func nativeEligibility(p launcher.EligibilityView) (session.EligibilityView, error) {
+	var out session.EligibilityView
+	err := copyProjection(p, &out)
+	return out, err
+}
+func nativeValidation(p launcher.ValidationView) session.ValidationView {
+	out := session.ValidationView{ValidationID: p.ValidationID, State: p.State, Visibility: p.Visibility, Reason: p.Reason, Gate: p.Gate, NotLaunched: p.NotLaunched}
+	for _, c := range p.Checks {
+		check := session.ValidationCheckView{CheckID: c.CheckID, EnvironmentID: c.EnvironmentID, Outcome: c.Outcome, Reason: c.Reason, MoreNodes: int(c.MoreNodes)}
+		for _, node := range c.Nodes {
+			check.Nodes = append(check.Nodes, ledger.ValidationRequiredResult{Package: node.Package, Name: node.Name, Outcome: node.Outcome})
+		}
+		out.Checks = append(out.Checks, check)
+	}
+	return out
+}
+func nativeTurn(p launcher.TurnView) (session.TurnView, error) {
+	out := session.TurnView{TurnID: p.TurnID, State: p.State, Reason: p.Reason, ModelCalls: p.ModelCalls, ToolDispatches: p.ToolDispatches, BoundSequence: uint64(p.BoundSequence), OwnerVersion: p.OwnerVersion, OperationID: p.OperationID, Generation: p.Generation, SavedPhase: p.SavedPhase, ResumeState: p.ResumeState, WaitReason: p.WaitReason, DeadlineUTCNS: p.DeadlineUTCNS}
+	for _, row := range p.Pending {
+		pending := ledger.ContinuationPending{Kind: row.Kind, ID: row.ID, CommandID: row.CommandID, ExpectedVersion: row.ExpectedVersion}
+		if row.SourceSequence != nil {
+			pending.SourceSequence = *row.SourceSequence
+		}
+		out.Pending = append(out.Pending, pending)
+	}
+	if p.Result != nil {
+		result, err := ledger.DecodeRuntimeTurnResult(p.Result.Payload)
+		if err != nil || result.TurnID != p.TurnID {
+			return out, launcher.ErrProtocol
+		}
+		out.Result = &result
+	}
+	if p.Eligibility != nil {
+		eligibility, err := nativeEligibility(*p.Eligibility)
+		if err != nil {
+			return out, err
+		}
+		out.Eligibility = &eligibility
+	}
+	return out, nil
+}
+func nativeCause(p launcher.ServiceCause) (ledger.ServiceCauseSpec, error) {
+	var out ledger.ServiceCauseSpec
+	err := copyProjection(p, &out)
+	return out, err
+}
+func nativeSource(p launcher.ServiceSource) (ledger.ServiceSource, error) {
+	var out ledger.ServiceSource
+	err := copyProjection(p, &out)
+	return out, err
+}
+func nativeService(p launcher.ServiceView) (session.ServiceView, error) {
+	out := session.ServiceView{AgentID: p.AgentID, State: p.State, ThroughSequence: uint64(p.ThroughSequence), SourceThrough: p.SourceThrough, Recovery: session.ServiceRecovery{UncoveredObservations: int(p.Recovery.UncoveredObservations), RetainedSources: int(p.Recovery.RetainedSources), LastErrorClass: p.Recovery.LastErrorClass}}
+	for _, group := range []struct {
+		wire   []launcher.ServiceCauseView
+		native *[]session.ServiceCauseView
+	}{{p.Active, &out.Active}, {p.Pending, &out.Pending}, {p.Unsupported, &out.Unsupported}} {
+		for _, row := range group.wire {
+			cause, err := nativeCause(row.Cause)
+			if err != nil {
+				return out, err
+			}
+			value := session.ServiceCauseView{CauseID: row.CauseID, OutageID: row.OutageID, Cause: cause, CauseVersion: row.CauseVersion, MemberVersion: row.MemberVersion, Generation: row.Generation, Phase: row.Phase, Condition: row.Condition, DueUTCNS: row.DueUTCNS}
+			if row.FirstSource != nil {
+				value.FirstSource, err = nativeSource(*row.FirstSource)
+				if err != nil {
+					return out, err
+				}
+			}
+			*group.native = append(*group.native, value)
+		}
+	}
+	return out, nil
+}
+func nativeResult(value any) (any, error) {
+	switch p := value.(type) {
+	case launcher.ValidationView:
+		return nativeValidation(p), nil
+	case launcher.TurnView:
+		return nativeTurn(p)
+	case launcher.ContextView:
+		out := session.ContextView{ContextID: p.ContextID, Revision: uint64(p.Revision), ThroughSequence: uint64(p.ThroughSeq)}
+		for _, row := range p.Turns {
+			turn, err := nativeTurn(row)
+			if err != nil {
+				return nil, err
+			}
+			out.Turns = append(out.Turns, turn)
+		}
+		if p.Eligibility != nil {
+			eligibility, err := nativeEligibility(*p.Eligibility)
+			if err != nil {
+				return nil, err
+			}
+			out.Eligibility = &eligibility
+		}
+		if p.Service != nil {
+			service, err := nativeService(*p.Service)
+			if err != nil {
+				return nil, err
+			}
+			out.Service = &service
+		}
+		return out, nil
+	case launcher.ServiceView:
+		return nativeService(p)
+	case launcher.ServiceOutagePage:
+		out := session.ServiceOutagePage{ThroughSequence: uint64(p.ThroughSequence)}
+		for _, row := range p.Rows {
+			cause, err := nativeCause(row.Cause)
+			if err != nil {
+				return nil, err
+			}
+			out.Rows = append(out.Rows, session.ServiceOutageRow{OutageID: row.OutageID, CauseID: row.CauseID, AgentID: row.AgentID, Cause: cause, Generation: row.Generation, Active: row.Active, Unsupported: row.Unsupported, BeginNoticeID: row.BeginNoticeID, EndNoticeID: row.EndNoticeID, BeginSequence: uint64(row.BeginSequence), EndSequence: uint64(row.EndSequence), Members: row.Members, ActiveMembers: row.ActiveMembers})
+		}
+		if p.Next != nil {
+			n := p.Next
+			out.Next = &session.ServiceOutageCursor{OutageID: n.OutageID, AgentID: n.AgentID, ThroughSequence: uint64(n.ThroughSequence), CallerID: n.CallerID, FilterAgentID: n.FilterAgentID, FilterCauseID: n.FilterCauseID, FilterOutageID: n.FilterOutageID}
+		}
+		return out, nil
+	default:
+		return nil, launcher.ErrIncompatible
+	}
+}
+func nativeEvent(event launcher.Event) (any, error) {
+	switch p := event.Data.(type) {
+	case launcher.ValidationView:
+		return nativeValidation(p), nil
+	case launcher.ValidationHookRefusal:
+		return session.ValidationHookRefusal(p), nil
+	case launcher.EligibilityView:
+		return nativeEligibility(p)
+	case launcher.ObjectRef:
+		digest, err := ledger.ParseDigest(string(p.SHA256))
+		return ledger.ObjectRef{SHA256: digest, Bytes: p.Bytes}, err
+	case launcher.ServiceChanged:
+		var out ledger.RuntimeServiceAgentChanged
+		err := copyProjection(p, &out)
+		return out, err
+	case launcher.OutageNotice:
+		return ledger.RuntimeServiceOutageNotice(p), nil
+	case launcher.RecordPayload:
+		var value any
+		var err error
+		switch p.RecordType {
+		case ledger.TypeRuntimeTurnBound:
+			value, err = ledger.DecodeRuntimeTurnBound(p.Payload)
+		case ledger.TypeRuntimeToolStarted:
+			value, err = ledger.DecodeRuntimeToolStarted(p.Payload)
+		case ledger.TypeRuntimeToolResult:
+			value, err = ledger.DecodeRuntimeToolResult(p.Payload)
+		case ledger.TypeRuntimePaidResult:
+			value, err = ledger.DecodeRuntimePaidResult(p.Payload)
+		case ledger.TypeRuntimeTurnResult:
+			value, err = ledger.DecodeRuntimeTurnResult(p.Payload)
+		default:
+			return nil, launcher.ErrIncompatible
+		}
+		if err != nil {
+			return nil, launcher.ErrProtocol
+		}
+		return value, nil
+	default:
+		return nil, launcher.ErrIncompatible
+	}
+}

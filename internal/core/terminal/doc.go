@@ -22,9 +22,14 @@
 // Run serves the given Sessions. Plain text sends message.send to the
 // selected context with fresh command and turn IDs; /context <agent>
 // <context>, /status <turn>, /cancel <turn>, /service [agent], /outages,
-// /send <command JSON> and /quit are the commands, and any other /command refuses
-// locally. /send decodes one strict schema-1 command (DecodeCommand) whose JSON
-// escapes carry multiline text and artifact references; nothing is shell-evaluated.
+// /send <command JSON>, /shutdown and /quit are the commands, and any other
+// /command refuses locally. /send decodes one strict schema-1 command
+// (DecodeCommand) whose JSON escapes carry multiline text and artifact
+// references; nothing is shell-evaluated. It accepts expected only on
+// message.send, turn.cancel and promotion.request, and passes it unchanged.
+// The IPC client requires that expectation. Plain text and cancellation
+// shorthand first read the current context revision or turn owner version
+// once; no refused command is automatically refreshed or retried.
 // Commands run one at a time in arrival order. Every displayed line carries the
 // short [agent/context/turn] identity of the event, turn or command it reports,
 // never the current selection, and escapes controls, ANSI and OSC sequences,
@@ -70,8 +75,9 @@
 // cancellation; at an idle prompt it detaches. /quit, end of input or an idle
 // interrupt first finishes the commands already read and the durable answers
 // already being fetched (another interrupt skips that), then detaches every
-// view and runs the host's Drain steps in order; a refused Config still runs
-// Drain. On interactive input an end-of-input key read while the selected
+// view. No exit path drains Core. Only /shutdown requests host shutdown and
+// reports its quiescing and stopped states. On interactive input an end-of-input
+// key read while the selected
 // turn is active pauses reading until that turn ends, because a console
 // interrupt can also end a pending read.
 //

@@ -144,7 +144,11 @@ func (h *setupCLI) start(t *testing.T, flags ...string) (int, string) {
 	}
 	defer input.Close()
 	var out bytes.Buffer
-	code := run(append([]string{"--colony-dir", h.colony}, flags...), input, &out, nil)
+	inv, err := chooseRole(append([]string{"--colony-dir", h.colony}, flags...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := compositionRun(inv, input, &out)
 	h.output.Write(out.Bytes())
 	return code, out.String()
 }
@@ -297,7 +301,7 @@ func TestSetupConfigurationMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, output = h.start(t)
-	requireSetupFailure(t, code, output, "colony_in_use", "/quit")
+	requireSetupFailure(t, code, output, "colony_in_use", "close the direct colony owner (setup, doctor or another Core owner)")
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}

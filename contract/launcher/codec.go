@@ -51,22 +51,25 @@ func operationOf[A, R any](scope Scope, idempotency Idempotency, expected ...str
 }
 
 var operations = map[string]operation{
-	"host.status":       operationOf[HostStatus, HostStatusResult](HostScope, NoIdempotency),
-	"host.watch":        operationOf[HostWatch, HostStatusResult](HostScope, NoIdempotency),
-	"host.shutdown":     operationOf[HostShutdown, HostStatusResult](HostScope, HostIncarnation, "host"),
-	"session.list":      operationOf[SessionList, SessionListResult](HostScope, NoIdempotency),
-	"message.send":      operationOf[MessageSend, MutationResult](SessionScope, LauncherBind, "context"),
-	"turn.cancel":       operationOf[TurnCancel, MutationResult](SessionScope, LauncherBind, "continuation"),
-	"promotion.request": operationOf[PromotionRequest, MutationResult](SessionScope, LauncherBind, "context"),
-	"turn.status":       operationOf[TurnStatus, TurnView](SessionScope, NoIdempotency),
-	"context.status":    operationOf[ContextStatus, ContextView](SessionScope, NoIdempotency),
-	"session.events":    operationOf[SessionEvents, EventPage](SessionScope, NoIdempotency),
-	"session.wait":      operationOf[SessionWait, EmptyResult](SessionScope, NoIdempotency),
-	"text.attach":       operationOf[TextAttach, TextSnapshotPart](SessionScope, NoIdempotency),
-	"text.close":        operationOf[TextClose, EmptyResult](SessionScope, NoIdempotency),
-	"text.final":        operationOf[TextFinal, TextPart](SessionScope, NoIdempotency),
-	"service.status":    operationOf[ServiceStatus, ServiceView](SessionScope, NoIdempotency),
-	"service.outages":   operationOf[ServiceOutages, ServiceOutagePage](SessionScope, NoIdempotency),
+	"host.status":        operationOf[HostStatus, HostStatusResult](HostScope, NoIdempotency),
+	"host.watch":         operationOf[HostWatch, HostStatusResult](HostScope, NoIdempotency),
+	"host.shutdown":      operationOf[HostShutdown, HostStatusResult](HostScope, HostIncarnation, "host"),
+	"session.list":       operationOf[SessionList, SessionListResult](HostScope, NoIdempotency),
+	"message.send":       operationOf[MessageSend, MutationResult](SessionScope, LauncherBind, "context"),
+	"turn.cancel":        operationOf[TurnCancel, MutationResult](SessionScope, LauncherBind, "continuation"),
+	"promotion.request":  operationOf[PromotionRequest, MutationResult](SessionScope, LauncherBind, "context"),
+	"turn.status":        operationOf[TurnStatus, TurnView](SessionScope, NoIdempotency),
+	"context.status":     operationOf[ContextStatus, ContextView](SessionScope, NoIdempotency),
+	"session.events":     operationOf[SessionEvents, EventPage](SessionScope, NoIdempotency),
+	"session.wait":       operationOf[SessionWait, EmptyResult](SessionScope, NoIdempotency),
+	"text.attach":        operationOf[TextAttach, TextSnapshotPart](SessionScope, NoIdempotency),
+	"text.close":         operationOf[TextClose, EmptyResult](SessionScope, NoIdempotency),
+	"text.final":         operationOf[TextFinal, TextPart](SessionScope, NoIdempotency),
+	"service.status":     operationOf[ServiceStatus, ServiceView](SessionScope, NoIdempotency),
+	"service.outages":    operationOf[ServiceOutages, ServiceOutagePage](SessionScope, NoIdempotency),
+	"validation.request": operationOf[ValidationRequest, ValidationView](SessionScope, NativeReceipt),
+	"validation.status":  operationOf[ValidationStatus, ValidationView](SessionScope, NoIdempotency),
+	"validation.cancel":  operationOf[ValidationCancel, ValidationView](SessionScope, NativeReceipt),
 }
 
 func LookupOperation(name string) (OperationSpec, bool) {
@@ -210,6 +213,9 @@ func Decode(raw []byte, responseOperation string) (any, error) {
 		if !validCode(p.Code) {
 			return nil, ErrIncompatible
 		}
+		if err := validateValue(p); err != nil {
+			return nil, err
+		}
 		if len(wire.Result) == 0 {
 			if p.Code == OK || p.Code == Held && operations[responseOperation].Idempotency == LauncherBind || !p.Last || p.Part != 0 {
 				return nil, ErrProtocol
@@ -316,6 +322,32 @@ func validateValue(value any) error {
 			if !slices.Contains([]string{"process_unconfirmed", "private_integrity", "service_recovery_pending", "previous_host_unclean"}, condition) {
 				return ErrIncompatible
 			}
+		}
+	case ValidationStartup:
+		if len(p.Requests) > 32 || p.More < 0 || p.Disabled != "" && p.Disabled != "validation_disabled" && p.Disabled != "unsupported_platform" {
+			return ErrProtocol
+		}
+	case RefusalDetail:
+		if !refusalToken(p.Class) || !refusalToken(p.Reason) || len(p.Name) > 256 {
+			return ErrProtocol
+		}
+	case Response:
+		if p.Code == OK && p.Refusal != nil {
+			return ErrProtocol
+		}
+	case ValidationSubject:
+		observation := p.ObservationID != (uuid.UUID{})
+		request, generation := p.RequestID != (uuid.UUID{}), p.GenerationID != (uuid.UUID{})
+		if p.Kind == "canonical" && !observation && !request && !generation ||
+			p.Kind == "observation" && observation && !request && !generation ||
+			p.Kind == "generation" && !observation && request && generation {
+			break
+		}
+		return ErrProtocol
+	case ValidationView:
+		if !slices.Contains([]string{"sealed", "obsolete", "released"}, p.Visibility) ||
+			p.Visibility != "released" && (p.Reason != "" || p.Gate != "" || p.Checks != nil || p.NotLaunched != nil) {
+			return ErrProtocol
 		}
 	case SessionList:
 		if p.Limit < 1 || p.Limit > MaxPageRows || (p.AfterAgentID == (uuid.UUID{})) != (p.AfterContextID == (uuid.UUID{})) || (p.AfterAgentID != (uuid.UUID{})) != (p.ThroughSeq != nil) {
@@ -456,6 +488,10 @@ func eventDataType(kind string) (reflect.Type, string) {
 		return reflect.TypeFor[ObjectRef](), ""
 	case "eligibility.changed":
 		return reflect.TypeFor[EligibilityView](), ""
+	case "validation.request_ended":
+		return reflect.TypeFor[ValidationView](), ""
+	case "validation.hook_refused":
+		return reflect.TypeFor[ValidationHookRefusal](), ""
 	case "service.changed", "outage.joined":
 		return reflect.TypeFor[ServiceChanged](), ""
 	case "outage.began", "outage.ended":
@@ -501,6 +537,42 @@ func (e *Event) UnmarshalJSON(raw []byte) error {
 		return err
 	}
 	*e = Event(p)
+	return nil
+}
+
+func refusalToken(s string) bool {
+	if len(s) == 0 || len(s) > 64 {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func (v *ValidationView) UnmarshalJSON(raw []byte) error {
+	type plain ValidationView
+	var p plain
+	if err := decodeTyped(raw, &p); err != nil {
+		return err
+	}
+	if p.Visibility != "released" {
+		n, err := parseStrict(raw)
+		if err != nil {
+			return err
+		}
+		for _, key := range []string{"reason", "gate", "checks", "not_launched"} {
+			if n.members[key] != nil {
+				return ErrProtocol
+			}
+		}
+	}
+	if err := validateValue(ValidationView(p)); err != nil {
+		return err
+	}
+	*v = ValidationView(p)
 	return nil
 }
 

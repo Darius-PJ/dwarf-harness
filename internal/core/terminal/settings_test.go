@@ -218,6 +218,7 @@ func TestTerminalCommandJSON(t *testing.T) {
 	}
 	base := `{"schema":1,"command_id":"` + command.String() + `","context_id":"` + testGeneral + `",`
 	refused := map[string]struct{ raw, path string }{
+		"validation_expected":    {base + `"operation":"validation.request","expected":{"kind":"context","id":"` + testGeneral + `","revision":1},"arguments":{"workspace_id":"` + turn.String() + `","subject":{"kind":"canonical"}}}`, "expected"},
 		"unknown_operation":      {base + `"operation":"tools.invoke","arguments":{}}`, "operation"},
 		"argument_mismatch":      {base + `"operation":"context.status","arguments":{"turn_id":"` + turn.String() + `"}}`, "arguments"},
 		"unknown_argument":       {base + `"operation":"turn.cancel","arguments":{"turn_id":"` + turn.String() + `","reason":"` + refusedMarker + `"}}`, "arguments"},

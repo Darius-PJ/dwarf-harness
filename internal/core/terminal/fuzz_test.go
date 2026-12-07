@@ -116,6 +116,9 @@ func FuzzTerminalCommandJSON(f *testing.F) {
 	f.Add([]byte(head + `"operation":"context.status","arguments":{}}`))
 	f.Add([]byte(head + `"operation":"promotion.request","arguments":{"workspace_id":"` + turn + `","head":"` + command + `","restart_from":"` + turn + `"}}`))
 	f.Add([]byte(head + `"operation":"context.status","arguments":{"turn_id":"` + turn + `"}}`))
+	f.Add([]byte(head + `"operation":"message.send","expected":{"kind":"context","id":"` + testGeneral + `","revision":7},"arguments":{"turn_id":"` + turn + `","text":"a"}}`))
+	f.Add([]byte(head + `"operation":"turn.cancel","expected":{"kind":"continuation","id":"` + turn + `","revision":3},"arguments":{"turn_id":"` + turn + `"}}`))
+	f.Add([]byte(head + `"operation":"validation.request","expected":{"kind":"context","id":"` + testGeneral + `","revision":1},"arguments":{"workspace_id":"` + turn + `","subject":{"kind":"canonical"}}}`))
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		c, err := DecodeCommand(raw)
 		if err != nil {
@@ -125,7 +128,7 @@ func FuzzTerminalCommandJSON(f *testing.F) {
 			}
 			return
 		}
-		pairs := map[string]any{"message.send": session.MessageSend{}, "turn.cancel": session.TurnCancel{}, "turn.status": session.TurnStatus{}, "context.status": session.ContextStatus{}, "promotion.request": session.PromotionRequest{}}
+		pairs := map[string]any{"message.send": session.MessageSend{}, "turn.cancel": session.TurnCancel{}, "turn.status": session.TurnStatus{}, "context.status": session.ContextStatus{}, "promotion.request": session.PromotionRequest{}, "service.status": session.ServiceStatus{}, "service.outages": session.ServiceOutages{}, "validation.request": session.ValidationRequest{}, "validation.status": session.ValidationStatus{}, "validation.cancel": session.ValidationCancel{}}
 		if c.Schema != 1 || reflect.TypeOf(c.Arguments) != reflect.TypeOf(pairs[c.Operation]) {
 			t.Fatal("accepted command pairs an operation with another value")
 		}

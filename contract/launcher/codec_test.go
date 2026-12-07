@@ -73,6 +73,8 @@ func TestRoundTrip(t *testing.T) {
 		}
 	}
 	status := HostStatusResult{HostID: testID(3), ColonyID: testID(2), State: "ready", LifecycleRevision: 3, Startup: &StartupSummary{Conditions: []string{"previous_host_unclean"}, Credentials: []CredentialVersion{{testID(4), "synthetic", testID(5), 0}}}}
+	status.Startup.Validation = &ValidationStartup{Disabled: "validation_disabled", Requests: []ValidationRecovery{{ValidationID: testID(24), State: "interrupted", Reason: "host_restart"}}, More: 2}
+	validation := ValidationView{ValidationID: testID(24), State: "failed", Visibility: "released", Reason: "check_failed", Gate: "failed", Checks: []ValidationCheckView{{CheckID: "unit", Outcome: "failed", Nodes: []ValidationNode{{Package: "example", Name: "TestBehavior", Outcome: "fail"}}}}}
 	turn := TurnView{TurnID: testID(8), State: "running", Reason: "", BoundSequence: 10, OwnerVersion: 1, Generation: 1, Pending: []Pending{}, DeadlineUTCNS: 100}
 	eligibility := EligibilityView{State: "eligible", Reason: "ready", Version: 1, ThroughSequence: 10}
 	service := ServiceView{AgentID: testID(4), State: "available", Active: []ServiceCauseView{}, Pending: []ServiceCauseView{}, Unsupported: []ServiceCauseView{}, ThroughSequence: 10}
@@ -89,6 +91,8 @@ func TestRoundTrip(t *testing.T) {
 		{Sequence: 14, Type: "service.changed", AgentID: testID(4), Data: changed},
 		{Sequence: 14, Type: "outage.joined", AgentID: testID(4), Data: changed},
 		{Sequence: 15, Type: "outage.began", Data: notice},
+		{Sequence: 16, Type: "validation.request_ended", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), OperationID: testID(25), Data: validation},
+		{Sequence: 17, Type: "validation.hook_refused", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), Data: ValidationHookRefusal{HookID: "after_turn", Reason: "validation_disabled"}},
 	}
 	mutation := MutationResult{RequestID: testID(9), BindingSequence: 12, State: "resolved", Outcome: "applied", TurnID: testID(8)}
 	rows := []struct {
@@ -105,13 +109,16 @@ func TestRoundTrip(t *testing.T) {
 		{"promotion.request", PromotionRequest{WorkspaceID: testID(10), Head: testID(11)}, mutation, "context"},
 		{"turn.status", TurnStatus{testID(8)}, turn, ""},
 		{"context.status", ContextStatus{}, ContextView{ContextID: testID(6), Revision: 1, Turns: []TurnView{turn}, ThroughSeq: 10, Eligibility: &eligibility, Service: &service}, ""},
-		{"session.events", SessionEvents{0, 128}, EventPage{events, 15, testID(12)}, ""},
+		{"session.events", SessionEvents{0, 128}, EventPage{events, 17, testID(12)}, ""},
 		{"session.wait", SessionWait{testID(12)}, EmptyResult{}, ""},
 		{"text.attach", TextAttach{testID(8)}, TextSnapshotPart{Text: "snapshot", DeltaHighWater: 2, State: "provisional", SubscriptionID: testID(7)}, ""},
 		{"text.close", TextClose{testID(7)}, EmptyResult{}, ""},
 		{"text.final", TextFinal{testID(8)}, TextPart{"final"}, ""},
 		{"service.status", ServiceStatus{}, service, ""},
 		{"service.outages", ServiceOutages{Limit: 128}, ServiceOutagePage{Rows: []ServiceOutageRow{{OutageID: testID(22), CauseID: testID(21), AgentID: testID(4), Cause: ServiceCause{Family: "paid", Code: "rate_limited", ScopeKind: "provider", Provider: "synthetic"}, Generation: 1, Active: true, BeginNoticeID: testID(23), BeginSequence: 15, Members: []uuid.UUID{testID(4)}, ActiveMembers: []uuid.UUID{testID(4)}}}, ThroughSequence: 15}, ""},
+		{"validation.request", ValidationRequest{WorkspaceID: testID(10), Subject: ValidationSubject{Kind: "canonical"}}, validation, ""},
+		{"validation.status", ValidationStatus{ValidationID: testID(24)}, validation, ""},
+		{"validation.cancel", ValidationCancel{ValidationID: testID(24)}, validation, ""},
 	}
 	for _, row := range rows {
 		t.Run(row.op, func(t *testing.T) {
@@ -129,6 +136,9 @@ func TestRoundTrip(t *testing.T) {
 					id = testID(8)
 				}
 				request.Expected, request.CommandID = &Expected{row.expected, id, 1}, testID(9)
+			}
+			if spec, _ := LookupOperation(row.op); spec.NeedsCommandID {
+				request.CommandID = testID(9)
 			}
 			server := readyServer(t)
 			got, err := server.Decode(mustEncode(t, request, ""))
@@ -152,6 +162,12 @@ func TestRoundTrip(t *testing.T) {
 			}
 			if err := server.SentResponse(response); err != nil {
 				t.Fatal(err)
+			}
+			refusal := response
+			refusal.Code, refusal.Result = Unavailable, nil
+			refusal.Refusal = &RefusalDetail{Class: "validation_disabled", Reason: "validation_capacity", Name: "unit"}
+			if decoded, err := Decode(mustEncode(t, refusal, row.op), row.op); err != nil || !reflect.DeepEqual(refusal, decoded) {
+				t.Fatalf("refusal detail: %#v, %v", decoded, err)
 			}
 			if row.expected != "" && row.expected != "host" {
 				held := response

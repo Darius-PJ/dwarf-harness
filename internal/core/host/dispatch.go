@@ -56,6 +56,28 @@ func refusalCode(err error) launcher.Code {
 	}
 }
 
+// Refusal detail is typed, bounded metadata, never an originating error string.
+func (c *connection) respondError(r launcher.Request, code launcher.Code, data any, err error) {
+	var detail *launcher.RefusalDetail
+	var validation *agents.ValidationRefusal
+	var busy *agents.BusyError
+	if errors.As(err, &validation) {
+		detail = &launcher.RefusalDetail{Class: validation.Class, Reason: validation.Reason, Name: validation.Name}
+	} else if errors.As(err, &busy) {
+		detail = &launcher.RefusalDetail{Class: "busy", Reason: busy.Reason}
+	}
+	if detail == nil || code == launcher.OK {
+		c.respond(r, code, data)
+		return
+	}
+	response := &launcher.Response{Envelope: launcher.Envelope{Version: launcher.DraftVersion, ConnectionID: c.id, Seq: 1, Kind: "response"}, RPCID: r.RPCID, Code: code, Last: true, Result: data, Refusal: detail}
+	if _, encodeErr := launcher.Encode(*response, r.Operation); encodeErr != nil {
+		c.respond(r, code, data)
+		return
+	}
+	c.enqueue(outbound{response: response, operation: r.Operation})
+}
+
 func nativePrincipal(p launcher.Principal) ledger.LauncherPrincipal {
 	out := ledger.LauncherPrincipal{Kind: p.Kind, UserSID: p.UserSID, AuthenticationID: p.AuthenticationID}
 	if p.UID != nil {
@@ -95,7 +117,7 @@ func (c *connection) dispatchSession(r launcher.Request) {
 		}
 		view, err := c.sessionView(r)
 		if err != nil {
-			c.respond(r, refusalCode(err), nil)
+			c.respondError(r, refusalCode(err), nil, err)
 			return
 		}
 		if r.Operation == "text.attach" {
@@ -118,6 +140,12 @@ func (c *connection) dispatchSession(r launcher.Request) {
 			command.Arguments = session.ServiceStatus{AgentID: a.AgentID}
 		case launcher.ServiceOutages:
 			command.Arguments = session.ServiceOutages{OutageID: a.OutageID, After: nativeOutageCursor(a.After), Limit: int(a.Limit), ThroughSequence: uint64(a.ThroughSequence)}
+		case launcher.ValidationRequest:
+			command.Arguments = session.ValidationRequest{WorkspaceID: a.WorkspaceID, Subject: session.ValidationSubject(a.Subject)}
+		case launcher.ValidationStatus:
+			command.Arguments = session.ValidationStatus{ValidationID: a.ValidationID}
+		case launcher.ValidationCancel:
+			command.Arguments = session.ValidationCancel{ValidationID: a.ValidationID}
 		case launcher.SessionEvents:
 			c.events(r, view, a)
 			return
@@ -130,7 +158,7 @@ func (c *connection) dispatchSession(r launcher.Request) {
 		case launcher.TextFinal:
 			text, err := view.FinalText(c.ctx, a.TurnID)
 			if err != nil {
-				c.respond(r, refusalCode(err), nil)
+				c.respondError(r, refusalCode(err), nil, err)
 				return
 			}
 			c.textParts(r, launcher.TextPart{Text: text})
@@ -139,13 +167,28 @@ func (c *connection) dispatchSession(r launcher.Request) {
 			c.respond(r, launcher.InvalidCommand, nil)
 			return
 		}
-		result, err := view.Do(c.ctx, command)
+		callContext := c.ctx
+		if spec.Idempotency == launcher.NativeReceipt {
+			h := c.host
+			h.mu.Lock()
+			if h.status.State != "ready" {
+				h.mu.Unlock()
+				c.respond(r, launcher.NotReady, nil)
+				return
+			}
+			h.submissions.Add(1)
+			h.mu.Unlock()
+			defer h.submissions.Done()
+			command.CommandID = r.CommandID
+			callContext = context.Background()
+		}
+		result, err := view.Do(callContext, command)
 		if err != nil {
-			c.respond(r, refusalCode(err), nil)
+			c.respondError(r, refusalCode(err), nil, err)
 			return
 		}
 		data, err := wireResult(result.Data)
-		c.respond(r, refusalCode(err), data)
+		c.respondError(r, refusalCode(err), data, err)
 	}()
 }
 
@@ -153,7 +196,7 @@ func (c *connection) listSessions(r launcher.Request) {
 	a := r.Arguments.(launcher.SessionList)
 	page, err := c.sessionRows()
 	if err != nil {
-		c.respond(r, refusalCode(err), nil)
+		c.respondError(r, refusalCode(err), nil, err)
 		return
 	}
 	if a.ThroughSeq != nil && *a.ThroughSeq != int64(page.Through) {
@@ -206,7 +249,7 @@ func launcherMeaning(r launcher.Request) (ledger.LauncherMeaning, error) {
 func (c *connection) submit(r launcher.Request) {
 	meaning, err := launcherMeaning(r)
 	if err != nil {
-		c.respond(r, refusalCode(err), nil)
+		c.respondError(r, refusalCode(err), nil, err)
 		return
 	}
 	digest, err := meaning.Digest()
@@ -261,7 +304,7 @@ func (c *connection) submit(r launcher.Request) {
 	if errors.As(err, &held) {
 		data = launcher.HeldResult{Eligibility: wireEligibility(held.EligibilityView), BindingSequence: int64(result.BindingSequence)}
 	}
-	c.respond(r, code, data)
+	c.respondError(r, code, data, err)
 }
 
 func wireMutation(r agents.LauncherResult, code launcher.Code) launcher.MutationResult {
@@ -283,23 +326,25 @@ func wireMutation(r agents.LauncherResult, code launcher.Code) launcher.Mutation
 func (c *connection) events(r launcher.Request, view session.Session, a launcher.SessionEvents) {
 	page, err := view.Since(c.ctx, uint64(a.AfterSeq), int(a.Limit))
 	if err != nil {
-		c.respond(r, refusalCode(err), nil)
+		c.respondError(r, refusalCode(err), nil, err)
 		return
 	}
 	out := launcher.EventPage{Events: []launcher.Event{}, ThroughSeq: int64(page.ThroughSequence), Token: uuid.NewV7()}
 	for _, event := range page.Events {
-		// Validation is not part of the draft launcher event vocabulary.
-		if event.Type == ledger.TypeValidationRequestEnded || event.Type == ledger.TypeValidationHookRefused {
-			continue
-		}
 		data, err := wireEvent(event)
 		if err != nil {
-			c.respond(r, refusalCode(err), nil)
+			c.respondError(r, refusalCode(err), nil, err)
 			return
 		}
 		out.Events = append(out.Events, launcher.Event{Sequence: int64(event.Sequence), Type: event.Type, AgentID: event.AgentID, SessionID: event.ExecutionSessionID, ContextID: event.ContextID, TurnID: event.TurnID, OperationID: event.OperationID, Data: data})
 	}
 	c.resources.Lock()
+	for id, token := range c.waits {
+		if token.binding == *r.Binding {
+			delete(c.waits, id)
+			c.resourceFreed()
+		}
+	}
 	if c.resourceCount() >= launcher.MaxResources-1 {
 		c.resources.Unlock()
 		c.respond(r, launcher.Busy, nil)
@@ -313,7 +358,7 @@ func (c *connection) events(r launcher.Request, view session.Session, a launcher
 		delete(c.waits, out.Token)
 		c.resourceFreed()
 		c.resources.Unlock()
-		c.respond(r, refusalCode(err), nil)
+		c.respondError(r, refusalCode(err), nil, err)
 		return
 	}
 	c.streamOutput(outbound{response: response, operation: r.Operation})
@@ -343,7 +388,7 @@ func (c *connection) textParts(r launcher.Request, data any) bool {
 	response := launcher.Response{Envelope: launcher.Envelope{Version: launcher.DraftVersion, ConnectionID: c.id, Seq: 1, Kind: "response"}, RPCID: r.RPCID, Code: launcher.OK, Last: true, Result: data}
 	parts, err := launcher.ChunkText(response, r.Operation)
 	if err != nil {
-		c.respond(r, refusalCode(err), nil)
+		c.respondError(r, refusalCode(err), nil, err)
 		return false
 	}
 	for i := range parts {
@@ -358,7 +403,7 @@ func (c *connection) attachText(r launcher.Request, view session.Session) {
 	a := r.Arguments.(launcher.TextAttach)
 	snapshot, sub, err := view.LiveText(c.ctx, a.TurnID)
 	if err != nil {
-		c.respond(r, refusalCode(err), nil)
+		c.respondError(r, refusalCode(err), nil, err)
 		return
 	}
 	out := launcher.TextSnapshotPart{Text: snapshot.Text, DeltaHighWater: int64(snapshot.DeltaHighWater), State: snapshot.State, FinalMessageObject: wireObject(snapshot.FinalMessageObject)}
@@ -529,8 +574,22 @@ func nativeOutageCursor(v *launcher.ServiceOutageCursor) *session.ServiceOutageC
 	}
 	return &session.ServiceOutageCursor{OutageID: v.OutageID, AgentID: v.AgentID, ThroughSequence: uint64(v.ThroughSequence), CallerID: v.CallerID, FilterAgentID: v.FilterAgentID, FilterCauseID: v.FilterCauseID, FilterOutageID: v.FilterOutageID}
 }
+func wireValidation(v session.ValidationView) launcher.ValidationView {
+	out := launcher.ValidationView{ValidationID: v.ValidationID, State: v.State, Visibility: v.Visibility, Reason: v.Reason, Gate: v.Gate, NotLaunched: v.NotLaunched}
+	for _, check := range v.Checks {
+		row := launcher.ValidationCheckView{CheckID: check.CheckID, EnvironmentID: check.EnvironmentID, Outcome: check.Outcome, Reason: check.Reason, MoreNodes: int64(check.MoreNodes)}
+		for _, node := range check.Nodes {
+			row.Nodes = append(row.Nodes, launcher.ValidationNode{Package: node.Package, Name: node.Name, Outcome: node.Outcome})
+		}
+		out.Checks = append(out.Checks, row)
+	}
+	return out
+}
+
 func wireResult(v any) (any, error) {
 	switch p := v.(type) {
+	case session.ValidationView:
+		return wireValidation(p), nil
 	case session.TurnView:
 		return wireTurn(p)
 	case session.ContextView:
@@ -574,6 +633,16 @@ func wireEvent(e session.Event) (any, error) {
 		return launcher.RecordPayload{RecordType: typ, RecordVersion: 1, Payload: raw}, nil
 	}
 	switch v := e.Data.(type) {
+	case session.ValidationView:
+		if e.Type != ledger.TypeValidationRequestEnded {
+			return nil, agents.ErrInvalid
+		}
+		return wireValidation(v), nil
+	case session.ValidationHookRefusal:
+		if e.Type != ledger.TypeValidationHookRefused {
+			return nil, agents.ErrInvalid
+		}
+		return launcher.ValidationHookRefusal{HookID: v.HookID, Reason: v.Reason}, nil
 	case session.EligibilityView:
 		return wireEligibility(v), nil
 	case ledger.RuntimeServiceAgentChanged:

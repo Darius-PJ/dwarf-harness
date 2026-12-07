@@ -96,11 +96,17 @@ type Request struct {
 }
 type Response struct {
 	Envelope
-	RPCID  int64 `json:"rpc_id"`
-	Code   Code  `json:"code"`
-	Part   int64 `json:"part"`
-	Last   bool  `json:"last"`
-	Result any   `json:"result,omitempty"`
+	RPCID   int64          `json:"rpc_id"`
+	Code    Code           `json:"code"`
+	Part    int64          `json:"part"`
+	Last    bool           `json:"last"`
+	Result  any            `json:"result,omitempty"`
+	Refusal *RefusalDetail `json:"refusal,omitempty"`
+}
+type RefusalDetail struct {
+	Class  string `json:"class"`
+	Reason string `json:"reason"`
+	Name   string `json:"name,omitempty"`
 }
 type HostState struct {
 	Envelope
@@ -176,6 +182,49 @@ type ServiceOutages struct {
 	ThroughSequence int64                `json:"through_sequence,omitempty"`
 }
 
+type ValidationRequest struct {
+	WorkspaceID uuid.UUID         `json:"workspace_id"`
+	Subject     ValidationSubject `json:"subject"`
+}
+type ValidationSubject struct {
+	Kind          string    `json:"kind"`
+	ObservationID uuid.UUID `json:"observation_id,omitzero"`
+	RequestID     uuid.UUID `json:"request_id,omitzero"`
+	GenerationID  uuid.UUID `json:"generation_id,omitzero"`
+}
+type ValidationStatus struct {
+	ValidationID uuid.UUID `json:"validation_id"`
+}
+type ValidationCancel struct {
+	ValidationID uuid.UUID `json:"validation_id"`
+}
+type ValidationView struct {
+	ValidationID uuid.UUID             `json:"validation_id"`
+	State        string                `json:"state"`
+	Visibility   string                `json:"visibility"`
+	Reason       string                `json:"reason,omitempty"`
+	Gate         string                `json:"gate,omitempty"`
+	Checks       []ValidationCheckView `json:"checks,omitempty"`
+	NotLaunched  []string              `json:"not_launched,omitempty"`
+}
+type ValidationCheckView struct {
+	CheckID       string           `json:"check_id"`
+	EnvironmentID string           `json:"environment_id,omitempty"`
+	Outcome       string           `json:"outcome"`
+	Reason        string           `json:"reason,omitempty"`
+	Nodes         []ValidationNode `json:"nodes,omitempty"`
+	MoreNodes     int64            `json:"more_nodes,omitempty"`
+}
+type ValidationNode struct {
+	Package string `json:"package"`
+	Name    string `json:"name"`
+	Outcome string `json:"outcome"`
+}
+type ValidationHookRefusal struct {
+	HookID string `json:"hook_id"`
+	Reason string `json:"reason"`
+}
+
 type EmptyResult struct{}
 type HostStatusResult struct {
 	HostID            uuid.UUID       `json:"host_id"`
@@ -191,6 +240,17 @@ type StartupSummary struct {
 	UnresumableTurns int64               `json:"unresumable_turns"`
 	Conditions       []string            `json:"conditions"`
 	Credentials      []CredentialVersion `json:"credentials"`
+	Validation       *ValidationStartup  `json:"validation,omitempty"`
+}
+type ValidationStartup struct {
+	Disabled string               `json:"disabled,omitempty"`
+	Requests []ValidationRecovery `json:"requests"`
+	More     int64                `json:"more,omitempty"`
+}
+type ValidationRecovery struct {
+	ValidationID uuid.UUID `json:"validation_id"`
+	State        string    `json:"state"`
+	Reason       string    `json:"reason"`
 }
 type CredentialVersion struct {
 	ScopeID       uuid.UUID `json:"scope_id"`

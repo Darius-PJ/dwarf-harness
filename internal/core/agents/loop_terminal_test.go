@@ -56,7 +56,7 @@ func terminalDescribe(err error) string {
 	return ""
 }
 
-func runTerminal(t *testing.T, views []terminal.Agent, interactive bool, drain ...func() error) *terminalHarness {
+func runTerminal(t *testing.T, views []terminal.Agent, interactive bool) *terminalHarness {
 	t.Helper()
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
@@ -76,7 +76,7 @@ func runTerminal(t *testing.T, views []terminal.Agent, interactive bool, drain .
 		}
 	}()
 	go func() {
-		err := terminal.Run(context.Background(), terminal.Config{Agents: views, Input: inR, Output: outW, Interactive: interactive, Interrupts: h.interrupts, Describe: terminalDescribe, Drain: drain})
+		err := terminal.Run(context.Background(), terminal.Config{Agents: views, Input: inR, Output: outW, Interactive: interactive, Interrupts: h.interrupts, Describe: terminalDescribe})
 		_ = outW.Close()
 		h.done <- err
 	}()
@@ -327,69 +327,9 @@ func TestTerminalCancel(t *testing.T) {
 	})
 }
 
-// End of input detaches the views, then the host's drain stops Core: the
-// in-flight turn gets a recorded interrupted ending, a failing step does not
-// skip later ones, and no paid work outlives the run.
-func TestTerminalDrain(t *testing.T) {
-	t.Parallel()
-	var posts atomic.Int64
-	gates := map[string]chan struct{}{"held": make(chan struct{})}
-	entered := make(chan string, 1)
-	script := finalScript(t, []string{"held"}, gates, entered)
-	f := newTurnFixture(t, "anthropic", func(w http.ResponseWriter, r *http.Request) { posts.Add(1); script(w, r) }, nil)
-	f.enable(t)
-	var order []string
-	h := runTerminal(t, []terminal.Agent{{AgentID: f.origin.AgentID, Session: f.terminalView(t, bindingOf(f.origin)), Contexts: []terminal.Context{{ContextID: f.origin.ContextID, Title: "General work"}}}}, false,
-		func() error { order = append(order, "core"); return f.service.Close() },
-		func() error { order = append(order, "refusing"); return ErrUnavailable },
-		func() error { order = append(order, "workspace"); return f.workspace.Close() })
-	i := h.wait(t, 0, "ready")
-	h.send(t, "held request")
-	i = h.wait(t, i, "event turn.started")
-	held := turnFrom(t, h.line(i))
-	i = h.wait(t, i, "event tool.finished")
-	<-entered
-	_ = h.in.Close()
-	if err := <-h.done; !errors.Is(err, ErrUnavailable) {
-		t.Fatal("a refused drain step was not reported", err)
-	}
-	if !slices.Equal(order, []string{"core", "refusing", "workspace"}) {
-		t.Fatalf("drain steps ran as %v", order)
-	}
-	steps := []int{h.wait(t, i, "input ended; detaching"), h.wait(t, i, "draining"), h.wait(t, i, "drain refused: agents: unavailable"), h.wait(t, i, "drained")}
-	if !slices.IsSorted(steps) {
-		t.Fatal("detach and drain were reported out of order")
-	}
-	service, report, err := Open(context.Background(), f.store, f.root, DefaultLimits())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer service.Close()
-	if len(report.PendingLoops) != 0 {
-		t.Fatal("exit left an unended turn")
-	}
-	var outcome, reason string
-	err = service.scan(context.Background(), 0, f.store.Durable(), func(c ledger.Commit) error {
-		for _, record := range c.Records {
-			if record.Type == ledger.TypeRuntimeTurnResult && record.TurnID == held {
-				result, err := ledger.DecodeRuntimeTurnResult(record.Payload)
-				outcome, reason = result.Outcome, result.Reason
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil || outcome != "interrupted" || reason != "shutdown" {
-		t.Fatalf("drained turn ended %q/%q, want interrupted/shutdown", outcome, reason)
-	}
-	if posts.Load() != 2 {
-		t.Fatalf("drained turn sent %d POSTs, want 2", posts.Load())
-	}
-}
-
 // The executable's terminal entry against the in-process loopback host: a real
 // edit/read turn, a selection change during its output, a multiline /send, an
-// interrupt cancellation, an idle exit and the drain.
+// interrupt cancellation, an idle exit and test-owner cleanup.
 func TestTurnLoopTerminalSmoke(t *testing.T) {
 	t.Parallel()
 	var calls []struct{ ID, Name, Arguments string }
@@ -438,7 +378,7 @@ func TestTurnLoopTerminalSmoke(t *testing.T) {
 	work := f.workSetting(t, 76000, "Smoke work")
 	f.enable(t, work)
 	a, general, w := f.origin.AgentID, f.origin.ContextID, work.Binding.ContextID
-	h := runTerminal(t, []terminal.Agent{{AgentID: a, Session: f.terminalView(t, bindingOf(f.origin)), Contexts: []terminal.Context{{ContextID: general, Title: "General work"}, {ContextID: w, Title: "Smoke work"}}}}, false, f.service.Close, f.workspace.Close)
+	h := runTerminal(t, []terminal.Agent{{AgentID: a, Session: f.terminalView(t, bindingOf(f.origin)), Contexts: []terminal.Context{{ContextID: general, Title: "General work"}, {ContextID: w, Title: "Smoke work"}}}}, false)
 	i := h.wait(t, 0, "ready")
 	h.send(t, "smoke request")
 	i = h.wait(t, i, "event turn.started")
@@ -481,8 +421,16 @@ func TestTurnLoopTerminalSmoke(t *testing.T) {
 	if err := <-h.done; err != nil {
 		t.Fatal(err)
 	}
-	h.wait(t, i, "drained")
 	if posts.Load() != 4 {
 		t.Fatalf("smoke sent %d POSTs, want 4", posts.Load())
+	}
+	if err := f.service.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.workspace.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

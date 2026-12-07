@@ -114,7 +114,7 @@ func testStartupUnconfirmedFence(t *testing.T) {
 	}
 }
 
-func TestServiceStartupReports(t *testing.T) {
+func TestServiceCompositionReports(t *testing.T) {
 	root, settings, _, before := serviceStartupFixture(t, 162)
 	for range 2 {
 		code, output := integratedStartupRun(t, root, settings)
@@ -170,7 +170,7 @@ func integratedStartupChild(t *testing.T, root, settings string) (int, string) {
 	}
 	defer output.Close()
 	env := append(os.Environ(), "DWARF_T16_STARTUP_FENCE_CHILD=1", "DWARF_T16_STARTUP_ROOT="+root, "DWARF_T16_STARTUP_SETTINGS="+settings)
-	process, err := os.StartProcess(executable, []string{executable, "-test.run=^TestRuntimeRestartStartupFenceChild$"}, &os.ProcAttr{Env: env, Files: []*os.File{input, output, output}})
+	process, err := os.StartProcess(executable, []string{executable, "-test.run=^TestRuntimeRestartCompositionFenceChild$"}, &os.ProcAttr{Env: env, Files: []*os.File{input, output, output}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func integratedStartupChild(t *testing.T, root, settings string) (int, string) {
 	return state.ExitCode(), string(raw)
 }
 
-func TestRuntimeRestartStartupFenceChild(t *testing.T) {
+func TestRuntimeRestartCompositionFenceChild(t *testing.T) {
 	if os.Getenv("DWARF_T16_STARTUP_FENCE_CHILD") != "1" {
 		t.Skip("subprocess helper")
 	}
@@ -194,5 +194,5 @@ func TestRuntimeRestartStartupFenceChild(t *testing.T) {
 	if root == "" || settings == "" {
 		t.Fatal("missing startup child fixture")
 	}
-	os.Exit(run([]string{"-colony-dir", root, "-settings", settings}, os.Stdin, os.Stdout, nil))
+	os.Exit(compositionRun(invocation{colony: root, settings: settings, settingsSupplied: true}, os.Stdin, os.Stdout))
 }

@@ -254,7 +254,11 @@ func TestSetupTerminalOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out bytes.Buffer
-		code := run([]string{"--colony-dir", h.colony}, input, &out, nil)
+		inv, err := chooseRole([]string{"--colony-dir", h.colony})
+		if err != nil {
+			t.Fatal(err)
+		}
+		code := compositionRun(inv, input, &out)
 		if err := input.Close(); err != nil {
 			t.Fatal(err)
 		}

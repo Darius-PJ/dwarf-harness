@@ -20,9 +20,9 @@ import (
 )
 
 // The full TLS execution smoke uses the existing agents-package private seam.
-// This complementary row exercises the actual run() startup and error callback
+// This complementary row exercises the Core composition and error callback
 // without a provider: a held request must stop before resolving its route.
-func TestEligibilityStartupTerminal(t *testing.T) {
+func TestEligibilityCompositionTerminal(t *testing.T) {
 	// integratedStartupSettings uses t.Setenv, so this fixture is sequential.
 	ctx := context.Background()
 	root, oldTurn, origin := restartPrefix(t, 99)
@@ -122,18 +122,18 @@ func TestEligibilityStartupTerminal(t *testing.T) {
 	}
 	defer stdin.Close()
 	var output bytes.Buffer
-	code := run([]string{"-colony-dir", root, "-settings", settings}, stdin, &output, nil)
+	code := compositionRun(invocation{colony: root, settings: settings, settingsSupplied: true}, stdin, &output)
 	transcript := output.String()
-	t.Logf("EXECUTABLE TRANSCRIPT\n%s", transcript)
+	t.Logf("COMPOSITION TRANSCRIPT\n%s", transcript)
 	if code != 0 {
 		t.Fatalf("startup terminal exit=%d", code)
 	}
 	for _, part := range []string{"refused: message.send eligibility held", "state=first_action_required", "reason=owner_review", "context revision=", "status state=cancelled", request.ActionID.String(), first.TurnID.String(), first.StartCommandID.String(), first.AdmissionCommandID.String()} {
 		if !strings.Contains(transcript, part) {
-			t.Fatalf("actual executable omitted %q", part)
+			t.Fatalf("composition terminal omitted %q", part)
 		}
 	}
 	if strings.Contains(transcript, "unclassified failure") || strings.Contains(transcript, "command message.send applied") {
-		t.Fatal("actual executable lost the held class or admitted ordinary work")
+		t.Fatal("composition terminal lost the held class or admitted ordinary work")
 	}
 }

@@ -2,14 +2,20 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/agents"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/host"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/ledgerstore"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/setup"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/terminal"
 )
 
 var startupUnconfirmedFence func(*testing.T)
@@ -60,6 +66,47 @@ func integratedStartupRun(t *testing.T, root, settings string) (int, string) {
 	}
 	defer input.Close()
 	var output bytes.Buffer
-	code := run([]string{"-colony-dir", root, "-settings", settings}, input, &output, nil)
+	code := compositionRun(invocation{colony: root, settings: settings, settingsSupplied: true}, input, &output)
 	return code, output.String()
+}
+
+// Recovery and provider-free native terminal assertions belong to the Core
+// composition seam, not the detached executable's process-lifetime tests.
+func compositionRun(inv invocation, input io.Reader, output io.Writer) int {
+	ctx := context.Background()
+	core := host.NewComposition(inv.colony, startupConfiguration(inv), output)
+	defer core.Close()
+	if failure := core.Compose(ctx, nil); failure != nil {
+		printStartupFailure(output, failure)
+		return 1
+	}
+	var views []terminal.Agent
+	index := map[uuid.UUID]int{}
+	for _, setting := range core.Settings.Contexts {
+		i, ok := index[setting.AgentID]
+		if !ok {
+			i = len(views)
+			index[setting.AgentID] = i
+			views = append(views, terminal.Agent{AgentID: setting.AgentID})
+		}
+		views[i].Contexts = append(views[i].Contexts, terminal.Context{ContextID: setting.ContextID, Title: setting.DisplayTitle})
+	}
+	for i := range views {
+		view, err := core.Service.OpenSession(ctx, agents.Binding{AgentID: views[i].AgentID, ContextID: views[i].Contexts[0].ContextID})
+		if err != nil {
+			for _, opened := range views[:i] {
+				opened.Session.Close()
+			}
+			printStartupFailure(output, &host.Failure{Stage: "session", Class: host.Describe(err), Code: "startup_failed", Refusal: startupFailure(err, setup.Target{Kind: "context", ID: views[i].Contexts[0].ContextID}, "session")})
+			return 1
+		}
+		views[i].Session = view
+	}
+	if terminal.Run(ctx, terminal.Config{Agents: views, Input: input, Output: output, Describe: describe}) != nil {
+		return 1
+	}
+	if core.Close() != nil {
+		return 1
+	}
+	return 0
 }

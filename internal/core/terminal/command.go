@@ -23,7 +23,7 @@ func DecodeCommand(raw []byte) (session.Command, error) {
 	if err != nil {
 		return session.Command{}, &RefusalError{Kind: ErrCommand, Path: "$", Allowed: "one UTF-8 JSON object without duplicate members, null, deep nesting or trailing data"}
 	}
-	if !r.object(root, "$", []string{"schema", "command_id", "context_id", "operation", "arguments"}, nil) {
+	if !r.object(root, "$", []string{"schema", "command_id", "context_id", "operation", "arguments"}, []string{"expected"}) {
 		return session.Command{}, r.err
 	}
 	m := root.members
@@ -32,6 +32,23 @@ func DecodeCommand(raw []byte) (session.Command, error) {
 		CommandID: r.id(m["command_id"], "command_id"),
 		ContextID: r.id(m["context_id"], "context_id"),
 		Operation: r.choice(m["operation"], "operation", "message.send", "turn.cancel", "turn.status", "context.status", "promotion.request", "service.status", "service.outages", "validation.request", "validation.status", "validation.cancel"),
+	}
+	if expected := m["expected"]; expected != nil {
+		kind := "context"
+		switch c.Operation {
+		case "message.send", "promotion.request":
+		case "turn.cancel":
+			kind = "continuation"
+		default:
+			r.fail("expected", "absent on this operation")
+		}
+		if r.object(expected, "expected", []string{"kind", "id", "revision"}, nil) {
+			c.Expected = &session.ExpectedEntity{
+				Kind:     r.choice(expected.members["kind"], "expected.kind", kind),
+				ID:       r.id(expected.members["id"], "expected.id"),
+				Revision: r.integer(expected.members["revision"], "expected.revision", 0, math.MaxInt64),
+			}
+		}
 	}
 	args := m["arguments"]
 	switch c.Operation {

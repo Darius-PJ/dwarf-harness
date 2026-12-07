@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
+	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/host"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/ledgerstore"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/localipc"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/setup"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/terminal"
@@ -33,6 +35,7 @@ func chooseRole(args []string) (invocation, error) {
 	start := flags.Bool("host", false, "start or attach without a view")
 	noTerminal := flags.Bool("no-terminal", false, "return at ready")
 	shutdown := flags.Bool("shutdown", false, "explicitly shut down the host")
+	attach := flags.Bool("attach", false, "attach a terminal without starting a host")
 	child := flags.Bool("host-child", false, "internal detached host")
 	startupHandle := flags.String("startup-handle", "", "internal startup channel")
 	if flags.Parse(args) != nil || *colony == "" {
@@ -41,7 +44,7 @@ func chooseRole(args []string) (invocation, error) {
 	settingsSupplied := false
 	flags.Visit(func(f *flag.Flag) { settingsSupplied = settingsSupplied || f.Name == "settings" })
 	count := 0
-	for _, enabled := range []bool{*start, *shutdown, *child} {
+	for _, enabled := range []bool{*start, *shutdown, *child, *attach} {
 		if enabled {
 			count++
 		}
@@ -49,7 +52,7 @@ func chooseRole(args []string) (invocation, error) {
 	if count > 1 || *start != *noTerminal || (*child) != (*startupHandle != "") || (flags.NArg() != 0 && count != 0) {
 		return invocation{}, errors.New("usage")
 	}
-	role := "combined"
+	role := "view"
 	if *start {
 		role = "host"
 	}
@@ -58,6 +61,9 @@ func chooseRole(args []string) (invocation, error) {
 	}
 	if *child {
 		role = "child"
+	}
+	if *attach {
+		role = "attach"
 	}
 	return invocation{role: role, colony: *colony, settings: *settings, startupHandle: *startupHandle, settingsSupplied: settingsSupplied, command: flags.Args()}, nil
 }
@@ -139,6 +145,11 @@ func readStartup(reader io.Reader) startupResult {
 	return result
 }
 func printStartupFailure(output io.Writer, failure *host.Failure) {
+	if failure.Stage == "host endpoint" || failure.Stage == "host discovery" || failure.Stage == "host spawn" {
+		fmt.Fprintf(output, "[terminal] startup refused: %s: %s\n", failure.Stage, failure.Class)
+		_ = terminal.WriteHostCause(output, failure.Code)
+		return
+	}
 	for _, condition := range failure.Conditions {
 		fmt.Fprintf(output, "[terminal] service-condition: %s\n", condition)
 	}
@@ -175,6 +186,17 @@ func printSummary(output io.Writer, summary *launcher.StartupSummary) {
 	for _, condition := range summary.Conditions {
 		fmt.Fprintf(output, "[terminal] service-condition: %s\n", condition)
 	}
+	if validation := summary.Validation; validation != nil {
+		if validation.Disabled != "" {
+			_ = terminal.WriteHostCause(output, validation.Disabled)
+		}
+		for _, request := range validation.Requests {
+			_ = terminal.WriteValidationRecovery(output, request.ValidationID.String(), request.State, request.Reason)
+		}
+		if validation.More != 0 {
+			fmt.Fprintf(output, "[terminal] validation recovery: %d additional requests\n", validation.More)
+		}
+	}
 }
 func connectionCode(err error) string {
 	var failure *host.ConnectionFailure
@@ -185,13 +207,16 @@ func connectionCode(err error) string {
 }
 func bootstrapHost(inv invocation, output io.Writer) int {
 	observe := stateObserver(output)
+	if inv.role == "view" {
+		observe = nil
+	}
 	ready := func(control *host.Control) error {
 		defer control.Close()
 		status, err := control.AwaitReady(observe)
 		if status.State == "quiescing" || status.State == "stopped" {
 			return &host.ConnectionFailure{Code: "host_stopping"}
 		}
-		if err == nil {
+		if err == nil && inv.role != "view" {
 			printSummary(output, status.Startup)
 		}
 		return err
@@ -205,6 +230,20 @@ func bootstrapHost(inv invocation, output io.Writer) int {
 	} else if code := connectionCode(err); code != "no_host" && code != "host_connection_lost" && code != "host_timeout" {
 		_ = terminal.WriteHostCause(output, code)
 		return 1
+	}
+	if !inv.settingsSupplied {
+		// Inspection takes only the existing transient read-only lock. Release
+		// it before Spawn; every other failure stays on normal startup's path.
+		if probe, err := host.Probe(inv.colony); err == nil && probe.Kind == "no_host" {
+			if inspection, _, err := ledgerstore.InspectColony(inv.colony, ledger.Defined()); err == nil {
+				state, loadErr := setup.Load(context.Background(), inspection)
+				closeErr := inspection.Close()
+				if loadErr == nil && closeErr == nil && !state.Managed {
+					printStartupFailure(output, &host.Failure{Stage: "settings", Class: "settings required", Code: "startup_failed", Refusal: commandFailure("settings_required", "settings", "--settings", setup.Target{Kind: "colony"})})
+					return 1
+				}
+			}
+		}
 	}
 	childArgs := []string{"--host-child", "--colony-dir", inv.colony}
 	if inv.settingsSupplied {
@@ -265,7 +304,14 @@ start:
 			if result.Version == 0 {
 				printStartupFailure(output, &host.Failure{Stage: "host spawn", Class: "no startup result", Code: "no_startup_result"})
 			} else if result.Outcome == "failed" {
-				printStartupFailure(output, &host.Failure{Stage: result.Stage, Class: result.Code, Code: "startup_failed", Conditions: result.Conditions, Refusal: result.Refusal})
+				code := "startup_failed"
+				if result.Stage == "host endpoint" {
+					code = "endpoint_failed"
+				}
+				if result.Stage == "host discovery" {
+					code = "discovery_failed"
+				}
+				printStartupFailure(output, &host.Failure{Stage: result.Stage, Class: result.Code, Code: code, Conditions: result.Conditions, Refusal: result.Refusal})
 			} else {
 				_ = terminal.WriteHostCause(output, "host_connection_lost")
 			}

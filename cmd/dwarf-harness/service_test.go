@@ -92,7 +92,7 @@ func requireServiceStartupRefusal(t *testing.T, code int, output, stage, class s
 	}
 }
 
-func TestServiceStartupRefusal(t *testing.T) {
+func TestServiceCompositionRefusal(t *testing.T) {
 	t.Run("integrity", func(t *testing.T) {
 		root, settings, origin, snapshot := serviceStartupFixture(t, 142)
 		var directory, digest string
@@ -147,7 +147,7 @@ func TestServiceStartupRefusal(t *testing.T) {
 	})
 }
 
-func TestServiceStartupNormal(t *testing.T) {
+func TestServiceCompositionNormal(t *testing.T) {
 	// Other executable tests own process-wide seams; keep startup serialized.
 	root, settings, _, snapshot := serviceStartupFixture(t, 142)
 	code, output := integratedStartupRun(t, root, settings)
