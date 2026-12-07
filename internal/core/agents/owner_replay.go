@@ -51,7 +51,7 @@ func decodeContinuationGroup(d []ledger.Draft, first uint64) (*continuationGroup
 
 type continuationHistory struct {
 	Origin                     ledger.Origin
-	Snapshot                   json.RawMessage
+	Snapshot                   json.RawMessage `json:",omitempty"`
 	Sequence                   uint64
 	Outcome                    string
 	ModelCalls, ToolDispatches int64
@@ -96,7 +96,7 @@ func (s *Service) loadContinuation(ctx context.Context, reads *historyReadSet, i
 		return nil
 	})
 	o := continuationState{Origin: v.Origin, Sequence: v.Sequence, Outcome: v.Outcome, ModelCalls: v.ModelCalls, ToolDispatches: v.ToolDispatches}
-	if err == nil && v.Snapshot != nil {
+	if err == nil && len(v.Snapshot) != 0 {
 		o.Snapshot, err = ledger.DecodeRuntimeContinuationChanged(v.Snapshot)
 	}
 	return o, err
