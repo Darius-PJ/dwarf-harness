@@ -124,9 +124,6 @@ func (c *Composition) OpenAgents(ctx context.Context) *Failure {
 	if err != nil {
 		return c.failure("settings", err)
 	}
-	if c.managed {
-		fmt.Fprintln(c.Output, "[terminal] validation disabled: this build has no validation startup settings")
-	}
 	c.Service, c.Report, err = agents.OpenPaid(ctx, c.Store, c.Dir, agents.DefaultLimits(), agents.PaidOptions{Limits: agents.DefaultPaidLimits()})
 	if err != nil {
 		return c.failure("core", err)
@@ -191,6 +188,18 @@ func (c *Composition) RecoverValidations(ctx context.Context) *Failure {
 	}
 	if err := c.Service.AttachValidations(ctx, agents.ValidationOptions{Workspace: c.Workspace, Capacity: &profile}); err != nil {
 		return c.failure("validation recovery", err)
+	}
+	var disabled string
+	switch c.Service.ValidationStartupReason() {
+	case "validation_disabled":
+		disabled = "validation_disabled (validation_capacity); configure validation_capacity to enable validation"
+	case "unsupported_platform":
+		disabled = "unsupported_platform; restart Core on a supported platform"
+	}
+	if disabled != "" {
+		if _, err := fmt.Fprintln(c.Output, "[terminal] validation disabled: "+disabled); err != nil {
+			return c.failure("validation recovery", err)
+		}
 	}
 	views, err := c.Service.ReconcileValidations(ctx)
 	recoveryPending := false

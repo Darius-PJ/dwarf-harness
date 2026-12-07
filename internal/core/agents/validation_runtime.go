@@ -85,6 +85,20 @@ func (s *Service) AttachValidations(ctx context.Context, options ValidationOptio
 	return nil
 }
 
+// ValidationStartupReason reports the attached runner's capability, independently
+// of recovery and shutdown gates. An empty reason means execution is supported.
+func (s *Service) ValidationStartupReason() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.validation == nil || s.validation.capacity == nil {
+		return "validation_disabled"
+	}
+	if s.validation.engine == nil {
+		return "unsupported_platform"
+	}
+	return ""
+}
+
 func (s *Service) validationCapacityLocked(ids submissionIDs, workspaceID uuid.UUID, resources workspace.ValidationResources) error {
 	runtime := s.validation
 	if runtime == nil || runtime.capacity == nil {

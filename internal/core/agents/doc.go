@@ -1540,6 +1540,8 @@
 // Status, Since, artifact reads and model artifact projection share
 // validationVisibleTo. A read may publish visibility bookkeeping, never execute.
 //
+// ValidationStartupReason reports the attached capability; startup names the
+// disabled reason and next step once if capacity is absent or the host unsupported.
 // AttachValidations is inert. ReconcileValidations follows loop recovery and
 // precedes credential binding. It reconciles recorded native Owners, records
 // interruption/closure and removes safely closed leftover roots, never executing

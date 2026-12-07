@@ -54,6 +54,9 @@ func TestRuntimeRestartStartup(t *testing.T) {
 				if code != 1 || !strings.Contains(output.String(), "startup refused: credential binding:") {
 					t.Fatalf("startup did not reach the deliberate credential refusal after recovery: exit=%d output=%s", code, output.String())
 				}
+				if row.name == "legacy_bind" && strings.Count(output.String(), "validation_disabled (validation_capacity)") != 1 {
+					t.Fatalf("startup did not report absent validation capacity exactly once: %s", output.String())
+				}
 				store, _, err := ledgerstore.Open(root, ledger.Defined())
 				if err != nil {
 					t.Fatal(err)

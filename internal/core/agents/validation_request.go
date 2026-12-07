@@ -259,7 +259,11 @@ func (s *Service) requestValidation(ctx context.Context, ids submissionIDs, comm
 			s.mu.Unlock()
 			return zero, validationRefuse("unavailable", "process_recovery_pending", fmt.Sprintf("%d run(s); restart Core to retry recovery", count))
 		}
-		if runtime == nil || runtime.capacity == nil || runtime.engine == nil || runtime.stopping || !runtime.reconciled {
+		if runtime != nil && runtime.capacity != nil && runtime.engine == nil {
+			s.mu.Unlock()
+			return zero, validationRefuse("unavailable", "unsupported_platform", "")
+		}
+		if runtime == nil || runtime.capacity == nil || runtime.stopping || !runtime.reconciled {
 			s.mu.Unlock()
 			return zero, validationRefuse("unavailable", "validation_disabled", "validation_capacity")
 		}
