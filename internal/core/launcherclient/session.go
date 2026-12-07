@@ -33,12 +33,23 @@ func (c *Client) Open(rows []launcher.SessionRow) session.Session {
 	}
 	return v
 }
-func (v *view) Close() { v.once.Do(func() { v.cancel(); v.client.Close() }) }
+func (v *view) Close() {
+	v.once.Do(func() {
+		v.client.mu.Lock()
+		defer v.client.mu.Unlock()
+		v.cancel()
+		for _, stream := range v.client.streams {
+			if stream.owner == v {
+				stream.endLocked(session.ErrClosed)
+			}
+		}
+	})
+}
 func (v *view) request(ctx context.Context, request launcher.Request) (*pending, error) {
 	if v.ctx.Err() != nil {
 		return nil, session.ErrClosed
 	}
-	return v.client.call(ctx, request)
+	return v.client.call(ctx, request, v)
 }
 
 func (v *view) Do(ctx context.Context, command session.Command) (session.CommandResult, error) {
@@ -101,6 +112,17 @@ func (v *view) Do(ctx context.Context, command session.Command) (session.Command
 		return out, err
 	}
 	response := call.parts[0]
+	mutation, isMutation := response.Result.(launcher.MutationResult)
+	if isMutation {
+		data := session.MutationView{RequestID: mutation.RequestID, BindingSequence: uint64(mutation.BindingSequence), State: mutation.State, Outcome: mutation.Outcome, TurnID: mutation.TurnID}
+		if mutation.NativeReceiptSequence != nil {
+			data.NativeReceiptSequence = uint64(*mutation.NativeReceiptSequence)
+		}
+		if mutation.NativeEffectSequence != nil {
+			data.NativeEffectSequence = uint64(*mutation.NativeEffectSequence)
+		}
+		out.Data = data
+	}
 	// A resolved-looking payload never overrides a non-ok response code.
 	if err != nil {
 		if held, ok := response.Result.(launcher.HeldResult); ok {
@@ -112,7 +134,7 @@ func (v *view) Do(ctx context.Context, command session.Command) (session.Command
 		}
 		return out, err
 	}
-	if mutation, ok := response.Result.(launcher.MutationResult); ok {
+	if isMutation {
 		out.TurnID = mutation.TurnID
 		if mutation.State != "resolved" {
 			return out, &Refusal{Code: launcher.InProgress}
@@ -132,6 +154,42 @@ func (v *view) Do(ctx context.Context, command session.Command) (session.Command
 	}
 	out.Data, err = nativeResult(response.Result)
 	return out, err
+}
+
+func (v *view) Snapshot(ctx context.Context) (session.Snapshot, error) {
+	call, err := v.request(ctx, launcher.Request{Operation: "session.snapshot", Binding: &v.first, Arguments: launcher.SessionSnapshot{}})
+	if err != nil {
+		return session.Snapshot{}, err
+	}
+	out := session.Snapshot{ThroughSequence: uint64(call.parts[0].Result.(launcher.SnapshotPart).ThroughSeq), Contexts: []session.SnapshotContext{}}
+	for _, response := range call.parts {
+		part := response.Result.(launcher.SnapshotPart)
+		for _, row := range part.Contexts {
+			if row.AgentID != v.first.AgentID || row.SessionID != v.first.SessionID {
+				return session.Snapshot{}, launcher.ErrProtocol
+			}
+			view, err := nativeResult(row.View)
+			if err != nil {
+				return session.Snapshot{}, launcher.ErrProtocol
+			}
+			native := session.SnapshotContext{AgentID: row.AgentID, ExecutionSessionID: row.SessionID, ContextID: row.ContextID, Title: row.Title, View: view.(session.ContextView), Validations: []session.ValidationView{}}
+			if native.View.Turns == nil {
+				native.View.Turns = []session.TurnView{}
+			}
+			if last := row.LastTurn; last != nil {
+				result, err := ledger.DecodeRuntimeTurnResult(last.Result.Payload)
+				if err != nil || result.TurnID != last.TurnID {
+					return session.Snapshot{}, launcher.ErrProtocol
+				}
+				native.LastTurn = &session.SnapshotTurn{Sequence: uint64(last.Sequence), TurnID: last.TurnID, Result: result}
+			}
+			for _, validation := range row.Validations {
+				native.Validations = append(native.Validations, nativeValidation(validation))
+			}
+			out.Contexts = append(out.Contexts, native)
+		}
+	}
+	return out, nil
 }
 
 func (v *view) Since(ctx context.Context, after uint64, limit int) (session.EventPage, error) {

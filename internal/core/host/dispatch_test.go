@@ -10,7 +10,10 @@ import (
 
 	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/ledgerstore"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/localipc"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/terminal"
 )
 
 type nativePageSession struct {
@@ -113,5 +116,124 @@ func TestValidationEventProjection(t *testing.T) {
 	response = project(page, 30)
 	if response.Code != launcher.InvalidCommand {
 		t.Fatalf("another unsupported event kind was not refused: %s", response.Code)
+	}
+}
+
+func TestViewCursorGap(t *testing.T) {
+	root, settings, fixtureBinding := compositionFixture(t)
+	host, failure := NewCandidate(root)
+	if failure != nil {
+		t.Fatal(failure)
+	}
+	t.Cleanup(func() {
+		if err := host.Abort(); err != nil {
+			t.Error(err)
+		}
+	})
+	if failure := host.Start(context.Background(), Configuration{Load: func(context.Context, *ledgerstore.Store) (terminal.Settings, bool, error) {
+		return settings, false, nil
+	}}); failure != nil {
+		t.Fatal(failure)
+	}
+	owner, err := localipc.CurrentOwner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := host.Status()
+	discovery, err := owner.ReadDiscovery(root, status.ColonyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := owner.Dial(discovery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	hello := launcher.Hello{Kind: "hello", Versions: []int64{launcher.DraftVersion}, Profile: "base", ColonyID: status.ColonyID, ConnectionID: uuid.NewV7()}
+	decoder, err := launcher.NewClientDecoder(hello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := launcher.Encode(hello, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := localipc.WriteFrame(conn, raw); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = localipc.ReadFrame(conn, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decoder.Decode(raw); err != nil {
+		t.Fatal(err)
+	}
+	next := int64(1)
+	call := func(request launcher.Request) launcher.Response {
+		t.Helper()
+		request.Envelope = launcher.Envelope{Version: launcher.DraftVersion, ConnectionID: hello.ConnectionID, Seq: next, Kind: "request"}
+		request.RPCID = next
+		next++
+		if err := decoder.ExpectResponse(request); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := launcher.Encode(request, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := localipc.WriteFrame(conn, raw); err != nil {
+			t.Fatal(err)
+		}
+		raw, err = localipc.ReadFrame(conn, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		message, err := decoder.Decode(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, ok := message.(launcher.Response)
+		if !ok || response.RPCID != request.RPCID || !response.Last {
+			t.Fatalf("response: %#v", message)
+		}
+		return response
+	}
+	list := call(launcher.Request{Operation: "session.list", Arguments: launcher.SessionList{Limit: launcher.MaxPageRows}})
+	if list.Code != launcher.OK {
+		t.Fatalf("list: %+v", list)
+	}
+	rows := list.Result.(launcher.SessionListResult).Rows
+	if len(rows) != 1 || rows[0].AgentID != fixtureBinding.AgentID || rows[0].ContextID != fixtureBinding.ContextID {
+		t.Fatalf("fixture binding missing: %+v", rows)
+	}
+	binding := &launcher.Binding{ColonyID: status.ColonyID, AgentID: rows[0].AgentID, SessionID: rows[0].SessionID, ContextID: rows[0].ContextID}
+	gap := call(launcher.Request{Operation: "session.events", Binding: binding, Arguments: launcher.SessionEvents{AfterSeq: int64(host.composition.Store.Durable()) + 1, Limit: launcher.MaxPageRows}})
+	if gap.Code != launcher.CursorGap || gap.Result != nil {
+		t.Fatalf("future cursor was not a result-free gap: %+v", gap)
+	}
+	snapshot := call(launcher.Request{Operation: "session.snapshot", Binding: binding, Arguments: launcher.SessionSnapshot{}})
+	if snapshot.Code != launcher.OK {
+		t.Fatalf("snapshot: %+v", snapshot)
+	}
+	head := snapshot.Result.(launcher.SnapshotPart)
+	if uint64(head.ThroughSeq) != host.composition.Store.Durable() || len(head.Contexts) != 1 || head.Contexts[0].ContextID != binding.ContextID || head.Contexts[0].View.ContextID != binding.ContextID || head.Contexts[0].View.ThroughSeq != head.ThroughSeq {
+		t.Fatalf("snapshot lost the fixed head: %+v", head)
+	}
+	bound := call(launcher.Request{Operation: "promotion.request", Binding: binding, CommandID: uuid.NewV7(), Expected: &launcher.Expected{Kind: "context", ID: binding.ContextID, Revision: head.Contexts[0].View.Revision}, Arguments: launcher.PromotionRequest{WorkspaceID: uuid.NewV7(), Head: uuid.NewV7()}})
+	mutation, ok := bound.Result.(launcher.MutationResult)
+	if bound.Code != launcher.Unavailable || !ok || mutation.State != "bound" || mutation.BindingSequence <= head.ThroughSeq {
+		t.Fatalf("provider-free request did not bind: %+v", bound)
+	}
+	after := host.composition.Store.Durable()
+	if after <= uint64(head.ThroughSeq) {
+		t.Fatal("promotion request appended nothing")
+	}
+	tail := call(launcher.Request{Operation: "session.events", Binding: binding, Arguments: launcher.SessionEvents{AfterSeq: head.ThroughSeq, Limit: launcher.MaxPageRows}})
+	if tail.Code != launcher.OK {
+		t.Fatalf("tail: %+v", tail)
+	}
+	page := tail.Result.(launcher.EventPage)
+	if len(page.Events) != 0 || uint64(page.ThroughSeq) != after {
+		t.Fatalf("tail repeated history or did not advance past the bind: %+v", page)
 	}
 }

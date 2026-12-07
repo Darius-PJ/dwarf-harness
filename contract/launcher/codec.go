@@ -61,6 +61,7 @@ var operations = map[string]operation{
 	"turn.status":          operationOf[TurnStatus, TurnView](SessionScope, NoIdempotency),
 	"context.status":       operationOf[ContextStatus, ContextView](SessionScope, NoIdempotency),
 	"session.events":       operationOf[SessionEvents, EventPage](SessionScope, NoIdempotency),
+	"session.snapshot":     operationOf[SessionSnapshot, SnapshotPart](SessionScope, NoIdempotency),
 	"session.wait":         operationOf[SessionWait, EmptyResult](SessionScope, NoIdempotency),
 	"text.attach":          operationOf[TextAttach, TextSnapshotPart](SessionScope, NoIdempotency),
 	"text.close":           operationOf[TextClose, EmptyResult](SessionScope, NoIdempotency),
@@ -223,6 +224,9 @@ func Decode(raw []byte, responseOperation string) (any, error) {
 			}
 			return p, nil
 		}
+		if responseOperation == "session.snapshot" && p.Code != OK {
+			return nil, ErrProtocol
+		}
 		op, ok := operations[responseOperation]
 		if !ok {
 			return nil, ErrIncompatible
@@ -234,7 +238,7 @@ func Decode(raw []byte, responseOperation string) (any, error) {
 		if p.Code == Held && op.Idempotency == LauncherBind {
 			decode = readAs[HeldResult]
 		}
-		if responseOperation != "text.attach" && responseOperation != "text.final" && (p.Part != 0 || !p.Last) {
+		if responseOperation != "text.attach" && responseOperation != "text.final" && responseOperation != "session.snapshot" && (p.Part != 0 || !p.Last) {
 			return nil, ErrProtocol
 		}
 		p.Result, err = decode(wire.Result)
@@ -245,7 +249,7 @@ func Decode(raw []byte, responseOperation string) (any, error) {
 }
 
 func validCode(code Code) bool {
-	return slices.Contains([]Code{OK, NotReady, Unauthorized, Incompatible, WrongColony, InvalidBinding, InvalidCommand, CommandMismatch, StaleRevision, StalePage, Busy, Held, Unavailable, RecoveryPending, InProgress, TooLarge, ProtocolError, Closed, ClosureUnconfirmed}, code)
+	return slices.Contains([]Code{OK, NotReady, Unauthorized, Incompatible, WrongColony, InvalidBinding, InvalidCommand, CommandMismatch, StaleRevision, StalePage, CursorGap, ReattachRequired, Busy, Held, Unavailable, RecoveryPending, InProgress, TooLarge, ProtocolError, Closed, ClosureUnconfirmed}, code)
 }
 func lifecycle(state string, revision int64) bool {
 	return revision == int64(slices.Index([]string{"booting", "recovering", "ready", "quiescing", "stopped"}, state)+1) && revision > 0
@@ -357,6 +361,18 @@ func validateValue(value any) error {
 	case SessionListResult:
 		if len(p.Rows) > MaxPageRows || (p.NextAgentID == (uuid.UUID{})) != (p.NextContextID == (uuid.UUID{})) {
 			return ErrProtocol
+		}
+	case SnapshotPart:
+		if p.ThroughSeq < 0 || p.Contexts == nil || len(p.Contexts) > MaxPageRows {
+			return ErrProtocol
+		}
+		for _, row := range p.Contexts {
+			if row.View.ThroughSeq != p.ThroughSeq || row.View.ContextID != row.ContextID || row.Validations == nil {
+				return ErrProtocol
+			}
+			if last := row.LastTurn; last != nil && (last.Sequence <= 0 || last.Sequence > p.ThroughSeq || last.Result.RecordType != "runtime.turn_result") {
+				return ErrProtocol
+			}
 		}
 	case SessionEvents:
 		if p.Limit < 1 || p.Limit > MaxPageRows {
@@ -590,8 +606,9 @@ type Decoder struct {
 	calls     map[int64]pendingCall
 }
 type pendingCall struct {
-	operation string
-	part      int64
+	operation       string
+	part            int64
+	snapshotThrough int64
 }
 
 func NewServerDecoder() *Decoder {
@@ -649,6 +666,13 @@ func (d *Decoder) finishPart(p Response) error {
 	call, ok := d.calls[p.RPCID]
 	if !ok || p.Part != call.part || p.Part == math.MaxInt64 {
 		return ErrProtocol
+	}
+	if part, ok := p.Result.(SnapshotPart); ok {
+		if p.Part == 0 {
+			call.snapshotThrough = part.ThroughSeq
+		} else if part.ThroughSeq != call.snapshotThrough {
+			return ErrProtocol
+		}
 	}
 	if p.Last {
 		delete(d.calls, p.RPCID)

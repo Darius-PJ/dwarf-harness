@@ -28,6 +28,8 @@ const (
 	CommandMismatch    Code = "command_mismatch"
 	StaleRevision      Code = "stale_revision"
 	StalePage          Code = "stale_page"
+	CursorGap          Code = "cursor_gap"
+	ReattachRequired   Code = "reattach_required"
 	Busy               Code = "busy"
 	Held               Code = "held"
 	Unavailable        Code = "unavailable"
@@ -139,6 +141,7 @@ type SessionList struct {
 	Limit          int64     `json:"limit"`
 	ThroughSeq     *int64    `json:"through_seq,omitempty"`
 }
+type SessionSnapshot struct{}
 type MessageSend struct {
 	TurnID    uuid.UUID     `json:"turn_id"`
 	Text      string        `json:"text"`
@@ -350,6 +353,25 @@ type ContextView struct {
 	ThroughSeq  int64            `json:"through_seq"`
 	Eligibility *EligibilityView `json:"eligibility,omitempty"`
 	Service     *ServiceView     `json:"service,omitempty"`
+}
+
+type SnapshotPart struct {
+	ThroughSeq int64             `json:"through_seq"`
+	Contexts   []SnapshotContext `json:"contexts"`
+}
+type SnapshotContext struct {
+	AgentID     uuid.UUID        `json:"agent_id"`
+	SessionID   uuid.UUID        `json:"session_id"`
+	ContextID   uuid.UUID        `json:"context_id"`
+	Title       string           `json:"title"`
+	View        ContextView      `json:"view"`
+	LastTurn    *SnapshotTurn    `json:"last_turn,omitempty"`
+	Validations []ValidationView `json:"validations"`
+}
+type SnapshotTurn struct {
+	Sequence int64         `json:"sequence"`
+	TurnID   uuid.UUID     `json:"turn_id"`
+	Result   RecordPayload `json:"result"`
 }
 type TaskBinding struct {
 	TaskID       uuid.UUID `json:"task_id"`

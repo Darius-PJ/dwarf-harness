@@ -31,6 +31,7 @@ func (e *Refusal) Error() string { return "launcher: " + string(e.Code) }
 func (e *Refusal) Is(target error) bool {
 	return e.Code == launcher.StalePage && target == session.ErrServicePageStale ||
 		e.Code == launcher.Held && target == session.ErrEligibilityHeld ||
+		e.Code == launcher.CursorGap && target == session.ErrCursorGap ||
 		e.Code == launcher.Closed && target == session.ErrClosed
 }
 
@@ -49,6 +50,7 @@ type pending struct {
 	parts  []launcher.Response
 	done   chan struct{}
 	stream *textStream
+	owner  *view
 }
 
 // Client owns one connection. A detached view never stops accepted host work.
@@ -161,8 +163,11 @@ func (c *Client) read() {
 					err = c.updateStatusLocked(status)
 				}
 				if snapshot, ok := p.Result.(launcher.TextSnapshotPart); ok && snapshot.SubscriptionID != (uuid.UUID{}) {
-					stream := &textStream{client: c, id: snapshot.SubscriptionID, high: uint64(snapshot.DeltaHighWater), deltas: make(chan session.TextDelta, launcher.MaxResources)}
+					stream := &textStream{client: c, owner: call.owner, id: snapshot.SubscriptionID, high: uint64(snapshot.DeltaHighWater), deltas: make(chan session.TextDelta, launcher.MaxResources)}
 					c.streams[stream.id], call.stream = stream, stream
+					if stream.owner != nil && stream.owner.ctx.Err() != nil {
+						stream.endLocked(session.ErrClosed)
+					}
 				}
 				if p.Last {
 					delete(c.calls, p.RPCID)
@@ -181,8 +186,10 @@ func (c *Client) read() {
 			case launcher.TextEnd:
 				if stream := c.streams[p.SubscriptionID]; stream != nil {
 					end := error(nil)
-					if p.Code != launcher.OK {
+					if p.Code == launcher.ReattachRequired {
 						end = session.ErrReattachRequired
+					} else if p.Code != launcher.OK {
+						end = &Refusal{Code: p.Code}
 					}
 					stream.endLocked(end)
 					delete(c.streams, p.SubscriptionID)
@@ -201,12 +208,21 @@ func (c *Client) read() {
 	}
 }
 
-func (c *Client) call(ctx context.Context, request launcher.Request) (*pending, error) {
+func (c *Client) call(ctx context.Context, request launcher.Request, owner *view) (*pending, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	c.write.Lock()
 	c.mu.Lock()
+	var viewDone <-chan struct{}
+	if owner != nil {
+		viewDone = owner.ctx.Done()
+		if owner.ctx.Err() != nil {
+			c.mu.Unlock()
+			c.write.Unlock()
+			return nil, session.ErrClosed
+		}
+	}
 	if c.closed {
 		err := c.err
 		if err == nil {
@@ -227,7 +243,7 @@ func (c *Client) call(ctx context.Context, request launcher.Request) (*pending, 
 		c.write.Unlock()
 		return nil, &Refusal{Code: launcher.InvalidCommand}
 	}
-	call := &pending{done: make(chan struct{})}
+	call := &pending{done: make(chan struct{}), owner: owner}
 	c.calls[request.RPCID] = call
 	c.next++
 	c.mu.Unlock()
@@ -261,11 +277,13 @@ func (c *Client) call(ctx context.Context, request launcher.Request) (*pending, 
 	case <-ctx.Done():
 		// The reader still retires the response. Cancellation is delivery-only.
 		return nil, ctx.Err()
+	case <-viewDone:
+		return nil, session.ErrClosed
 	}
 }
 
 func (c *Client) Status(ctx context.Context) (launcher.HostStatusResult, error) {
-	call, err := c.call(ctx, launcher.Request{Operation: "host.status", Arguments: launcher.HostStatus{}})
+	call, err := c.call(ctx, launcher.Request{Operation: "host.status", Arguments: launcher.HostStatus{}}, nil)
 	if err != nil {
 		return launcher.HostStatusResult{}, err
 	}
@@ -276,7 +294,7 @@ func (c *Client) Sessions(ctx context.Context) ([]launcher.SessionRow, error) {
 	var rows []launcher.SessionRow
 	args := launcher.SessionList{Limit: launcher.MaxPageRows}
 	for {
-		call, err := c.call(ctx, launcher.Request{Operation: "session.list", Arguments: args})
+		call, err := c.call(ctx, launcher.Request{Operation: "session.list", Arguments: args}, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -293,7 +311,7 @@ func (c *Client) Shutdown(ctx context.Context, observe func(string)) error {
 	c.mu.Lock()
 	revision := c.status.LifecycleRevision
 	c.mu.Unlock()
-	_, err := c.call(ctx, launcher.Request{Operation: "host.shutdown", CommandID: uuid.NewV7(), Expected: &launcher.Expected{Kind: "host", ID: c.Welcome.HostID, Revision: revision}, Arguments: launcher.HostShutdown{}})
+	_, err := c.call(ctx, launcher.Request{Operation: "host.shutdown", CommandID: uuid.NewV7(), Expected: &launcher.Expected{Kind: "host", ID: c.Welcome.HostID, Revision: revision}, Arguments: launcher.HostShutdown{}}, nil)
 	if err != nil {
 		return err
 	}
@@ -313,7 +331,7 @@ func (c *Client) Shutdown(ctx context.Context, observe func(string)) error {
 			}
 			return nil
 		}
-		_, err := c.call(ctx, launcher.Request{Operation: "host.watch", Arguments: launcher.HostWatch{AfterRevision: status.LifecycleRevision}})
+		_, err := c.call(ctx, launcher.Request{Operation: "host.watch", Arguments: launcher.HostWatch{AfterRevision: status.LifecycleRevision}}, nil)
 		if err != nil {
 			c.mu.Lock()
 			stopped := c.status.State == "stopped"
@@ -332,7 +350,7 @@ func (c *Client) Shutdown(ctx context.Context, observe func(string)) error {
 func (c *Client) AwaitReady(ctx context.Context) (launcher.HostStatusResult, error) {
 	status, err := c.Status(ctx)
 	for err == nil && (status.State == "booting" || status.State == "recovering") {
-		call, waitErr := c.call(ctx, launcher.Request{Operation: "host.watch", Arguments: launcher.HostWatch{AfterRevision: status.LifecycleRevision}})
+		call, waitErr := c.call(ctx, launcher.Request{Operation: "host.watch", Arguments: launcher.HostWatch{AfterRevision: status.LifecycleRevision}}, nil)
 		err = waitErr
 		if err == nil {
 			status = call.parts[0].Result.(launcher.HostStatusResult)

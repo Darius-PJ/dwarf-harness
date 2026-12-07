@@ -23,6 +23,12 @@ func (p pipeTransport) ReadFrame(bool) ([]byte, error) { return launcher.ReadFra
 func (p pipeTransport) WriteFrame(raw []byte) error    { return launcher.WriteFrame(p.writer, raw) }
 func (p pipeTransport) Close() error                   { return errors.Join(p.reader.Close(), p.writer.Close()) }
 
+type pipeReply struct {
+	code      launcher.Code
+	result    any
+	following []any
+}
+
 // The peer speaks real framed protocol over OS pipes; it does not implement
 // Session or substitute native behaviour. Each test owns the returned response.
 func pipeClient(t *testing.T, respond func(launcher.Request) any) (*Client, launcher.SessionRow) {
@@ -69,7 +75,8 @@ func pipeClient(t *testing.T, respond func(launcher.Request) any) (*Client, laun
 			t.Error(err)
 			return
 		}
-		for sequence := int64(1); ; sequence++ {
+		sequence := int64(1)
+		for {
 			raw, err := launcher.ReadFrame(toServer)
 			if errors.Is(err, io.EOF) {
 				return
@@ -91,14 +98,48 @@ func pipeClient(t *testing.T, respond func(launcher.Request) any) (*Client, laun
 				result = respond(request)
 			}
 			response := launcher.Response{Envelope: launcher.Envelope{Version: launcher.DraftVersion, ConnectionID: hello.ConnectionID, Seq: sequence, Kind: "response"}, RPCID: request.RPCID, Part: 0, Last: true, Code: launcher.OK, Result: result}
+			var following []any
+			if reply, ok := result.(pipeReply); ok {
+				response.Code, response.Result, following = reply.code, reply.result, reply.following
+			}
 			raw, err = launcher.Encode(response, request.Operation)
 			if err != nil {
+				t.Error(err)
+				return
+			}
+			if err = decoder.SentResponse(response); err != nil {
 				t.Error(err)
 				return
 			}
 			if err = launcher.WriteFrame(fromServer, raw); err != nil {
 				t.Error(err)
 				return
+			}
+			sequence++
+			for _, frame := range following {
+				envelope := launcher.Envelope{Version: launcher.DraftVersion, ConnectionID: hello.ConnectionID, Seq: sequence}
+				switch p := frame.(type) {
+				case launcher.TextEnd:
+					envelope.Kind = "text_end"
+					p.Envelope = envelope
+					frame = p
+				case launcher.TextDelta:
+					envelope.Kind = "text_delta"
+					p.Envelope = envelope
+					frame = p
+				default:
+					t.Errorf("unsupported following frame %T", frame)
+					return
+				}
+				raw, err = launcher.Encode(frame, "")
+				if err == nil {
+					err = launcher.WriteFrame(fromServer, raw)
+				}
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				sequence++
 			}
 		}
 	}()
@@ -216,4 +257,115 @@ func TestServiceEligibilityDecode(t *testing.T) {
 	if !reflect.DeepEqual(result.Data, want) {
 		t.Fatalf("context status changed native meaning: got %#v, want %#v", result.Data, want)
 	}
+}
+
+func TestMutationViewOnRefusal(t *testing.T) {
+	t.Parallel()
+	turn, requestID := uuid.NewV7(), uuid.NewV7()
+	receipt, effect := int64(13), int64(12)
+	calls := 0
+	client, row := pipeClient(t, func(request launcher.Request) any {
+		if request.Operation != "message.send" {
+			t.Errorf("unexpected request %s", request.Operation)
+		}
+		calls++
+		if calls == 1 {
+			return pipeReply{code: launcher.Unavailable, result: launcher.MutationResult{RequestID: requestID, BindingSequence: 10, State: "bound", TurnID: turn}}
+		}
+		return pipeReply{code: launcher.InProgress, result: launcher.MutationResult{RequestID: requestID, BindingSequence: 10, State: "resolved", Outcome: "applied", NativeReceiptSequence: &receipt, NativeEffectSequence: &effect, TurnID: turn}}
+	})
+	view := client.Open([]launcher.SessionRow{row})
+	command := session.Command{Schema: 1, CommandID: requestID, ContextID: row.ContextID, Operation: "message.send", Expected: &session.ExpectedEntity{Kind: "context", ID: row.ContextID, Revision: 1}, Arguments: session.MessageSend{TurnID: turn, Text: "one submission"}}
+	result, err := view.Do(context.Background(), command)
+	var refusal *Refusal
+	if !errors.As(err, &refusal) || refusal.Code != launcher.Unavailable {
+		t.Fatalf("bound refusal lost: %+v, %v", result, err)
+	}
+	want := session.MutationView{RequestID: requestID, BindingSequence: 10, State: "bound", TurnID: turn}
+	if result.Outcome != "refused" || result.Data != want {
+		t.Fatalf("bound identity lost or reported success: %+v", result)
+	}
+	result, err = view.Do(context.Background(), command)
+	if !errors.As(err, &refusal) || refusal.Code != launcher.InProgress {
+		t.Fatalf("duplicate claim became success: %+v, %v", result, err)
+	}
+	want.State, want.Outcome = "resolved", "applied"
+	want.NativeReceiptSequence, want.NativeEffectSequence = uint64(receipt), uint64(effect)
+	if result.Outcome != "refused" || result.Data != want {
+		t.Fatalf("duplicate claim lost its witness or reported success: %+v", result)
+	}
+}
+
+func TestTypedTextEnd(t *testing.T) {
+	t.Parallel()
+	t.Run("reattach", func(t *testing.T) {
+		t.Parallel()
+		client, row := pipeClient(t, func(request launcher.Request) any {
+			id := uuid.NewV7()
+			return pipeReply{code: launcher.OK, result: launcher.TextSnapshotPart{State: "provisional", SubscriptionID: id}, following: []any{launcher.TextEnd{SubscriptionID: id, Code: launcher.ReattachRequired}}}
+		})
+		view := client.Open([]launcher.SessionRow{row})
+		_, sub, err := view.LiveText(context.Background(), uuid.NewV7())
+		if err != nil || sub == nil {
+			t.Fatalf("attach: %v", err)
+		}
+		for range sub.Deltas {
+			t.Fatal("unexpected delta")
+		}
+		if !errors.Is(sub.Err(), session.ErrReattachRequired) {
+			t.Fatalf("lost reattach cause: %v", sub.Err())
+		}
+	})
+	t.Run("other_end", func(t *testing.T) {
+		t.Parallel()
+		client, row := pipeClient(t, func(request launcher.Request) any {
+			id := uuid.NewV7()
+			return pipeReply{code: launcher.OK, result: launcher.TextSnapshotPart{State: "provisional", SubscriptionID: id}, following: []any{launcher.TextEnd{SubscriptionID: id, Code: launcher.TooLarge}}}
+		})
+		view := client.Open([]launcher.SessionRow{row})
+		_, sub, err := view.LiveText(context.Background(), uuid.NewV7())
+		if err != nil || sub == nil {
+			t.Fatalf("attach: %v", err)
+		}
+		for range sub.Deltas {
+			t.Fatal("unexpected delta")
+		}
+		var refusal *Refusal
+		if !errors.As(sub.Err(), &refusal) || refusal.Code != launcher.TooLarge || errors.Is(sub.Err(), session.ErrReattachRequired) {
+			t.Fatalf("stream failure became a gap: %v", sub.Err())
+		}
+	})
+	t.Run("view_close", func(t *testing.T) {
+		t.Parallel()
+		id, turn := uuid.NewV7(), uuid.NewV7()
+		client, row := pipeClient(t, func(request launcher.Request) any {
+			if request.Operation == "text.attach" {
+				return launcher.TextSnapshotPart{State: "provisional", SubscriptionID: id}
+			}
+			return pipeReply{code: launcher.OK, result: launcher.ContextView{ContextID: request.Binding.ContextID, Revision: 3, ThroughSeq: 7, Turns: []launcher.TurnView{}}, following: []any{
+				launcher.TextDelta{SubscriptionID: id, TurnID: turn, Index: 1, Text: "late"},
+				launcher.TextEnd{SubscriptionID: id, Code: launcher.Closed},
+			}}
+		})
+		a, b := client.Open([]launcher.SessionRow{row}), client.Open([]launcher.SessionRow{row})
+		_, sub, err := a.LiveText(context.Background(), turn)
+		if err != nil || sub == nil {
+			t.Fatalf("attach: %v", err)
+		}
+		a.Close()
+		for range sub.Deltas {
+			t.Fatal("closed view delivered a delta")
+		}
+		if !errors.Is(sub.Err(), session.ErrClosed) {
+			t.Fatalf("view close left its stream live: %v", sub.Err())
+		}
+		result, err := b.Do(context.Background(), session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: row.ContextID, Operation: "context.status", Arguments: session.ContextStatus{}})
+		if err != nil || result.Data.(session.ContextView).Revision != 3 {
+			t.Fatalf("view close killed its sibling: %+v, %v", result, err)
+		}
+		// This response follows the late delta and end on the same connection.
+		if _, err := client.Status(context.Background()); err != nil {
+			t.Fatalf("late frames killed the shared connection: %v", err)
+		}
+	})
 }

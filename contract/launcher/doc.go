@@ -95,6 +95,7 @@
 //	turn.status        session  no      absent         none
 //	context.status     session  no      absent         none
 //	session.events     session  no      absent         none
+//	session.snapshot   session  no      absent         none
 //	session.wait       session  no      absent         none
 //	text.attach        session  no      absent         none
 //	text.close         session  no      absent         none
@@ -118,6 +119,7 @@
 // binding_sequence?}. A pre-bind held refusal writes no F7 record and omits the
 // sequence. A held retry of an existing binding retains its actual sequence.
 // Bound mutation results always have a positive, actual binding_sequence.
+// A refused session.snapshot never carries a result or a partial success.
 //
 //	operation          arguments          result
 //	host.status        HostStatus         HostStatusResult
@@ -130,6 +132,7 @@
 //	turn.status        TurnStatus         TurnView
 //	context.status     ContextStatus      ContextView
 //	session.events     SessionEvents      EventPage
+//	session.snapshot   SessionSnapshot    SnapshotPart
 //	session.wait       SessionWait        EmptyResult
 //	text.attach        TextAttach         TextSnapshotPart, then TextPart
 //	text.close         TextClose          EmptyResult
@@ -158,6 +161,27 @@
 // the landed passive cursor/through_sequence binding, optional filter and
 // 128-row cap. Authorization, page assembly, current-enabled-set lookup and
 // token ownership are host duties.
+// A future session.events cursor or one inside a commit returns cursor_gap,
+// after the limit check; read, close and corruption failures keep their classes.
+//
+// SessionSnapshot has empty arguments. Every part is SnapshotPart
+// {through_seq,contexts}, including an empty snapshot's single part. A context
+// row is {agent_id,session_id,context_id,title,view:ContextView,last_turn?,
+// validations:[ValidationView]}; last_turn is {sequence,turn_id,result}, with
+// result a RecordPayload of runtime.turn_result version 1. The existing context
+// and validation layouts are reused, including incident on released validations.
+// Rows retain the bound agent and execution session, not a view's selection.
+// The snapshot is passive and creates no receipt, token or acknowledgment.
+//
+// Part ordinals start at zero and are contiguous. All parts have one through_seq;
+// every row's view has that height and its row's context_id. A last_turn has a
+// positive sequence at or below through_seq and its turn_id matches the frozen
+// decoded payload. Both ends refuse inconsistent heights, origins or payloads,
+// and released-only members on sealed/obsolete validations. The host packs
+// whole rows within MaxPageRows and MaxFrameBytes, checking all parts before
+// sending any. An indivisible oversized row is too_large, with no snapshot or
+// height returned. Other failures also return no height. A host without this
+// operation returns invalid_command; there is no head-only fallback.
 //
 // MessageSend preserves turn_id, exact UTF-8 text and artifact order; the frozen
 // meaning encoder normalizes only omitted artifacts to []. Artifact source
@@ -231,8 +255,9 @@
 // supplies the ordinal. text.final uses TextPart throughout. ChunkText splits
 // UTF-8 text at byte boundaries of at most 65,536, includes metadata once,
 // checks full encoded frame overhead and completes with last=true. Queue all
-// snapshot parts before forwarding later deltas. Gap or bounded-output failure
-// ends/re-attaches that subscription, never silently drops text or stops Core.
+// snapshot parts before forwarding later deltas. Native overflow or an index
+// hole ends the subscription with reattach_required. Every other text_end code
+// keeps its own meaning and does not request reattachment.
 // Nontext records are indivisible: host page assembly uses whole records/rows
 // and returns too_large when one indivisible result cannot fit.
 //

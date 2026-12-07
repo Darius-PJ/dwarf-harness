@@ -15,14 +15,26 @@
 // not JSON identity, supplies the owner principal. F7 bindings and native
 // witnesses establish durable command state; the host's request-ID claim
 // prevents concurrent dispatch, but neither it nor an IPC ACK is a receipt.
-// Accepted mutations outlive the submitting connection. Closing a view releases
-// its waits and subscriptions without stopping its turn.
+// Accepted mutations outlive the submitting connection. Closing a connection
+// releases its waits and subscriptions without stopping its turns; closing a
+// client-side agent view alone does not retire those host resources.
 //
 // The draft decoder closes malformed frames, including malformed known-operation
 // arguments, with protocol_error. Unknown operations and binding/command/expected
 // presence errors are per-request refusals and keep the connection usable.
 // Each view has at most 128 combined RPC, wait, subscription and output entries.
-// Event pages and text parts use back-pressure; snapshot parts precede deltas.
-// A gap or oversized delta ends that subscription for explicit reattachment.
+// Event pages and text parts use back-pressure; text snapshot parts precede
+// deltas. Native text overflow and index holes end with reattach_required;
+// oversized deltas and other failures retain their own codes. Future and
+// mid-commit event cursors answer cursor_gap after limit validation.
 // A full control queue or native write timeout detaches only the slow view.
+//
+// session.snapshot uses the enabled-binding gate and captures one native value.
+// Whole context rows are packed within the frame and row bounds, with the same
+// height in every part. Frozen last-turn payloads use their native codecs and
+// validation rows reuse the status conversion. Every part is encode-checked
+// before the first is queued; an indivisible row answers too_large, and an
+// inconsistent native snapshot answers unavailable. Any failure returns no
+// snapshot or height. The RPC holds its existing slot until the final part is
+// written, and connection detach cancels the read, not accepted mutations.
 package host

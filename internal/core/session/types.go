@@ -22,6 +22,7 @@ var (
 type Session interface {
 	Do(context.Context, Command) (CommandResult, error)
 	Since(context.Context, uint64, int) (EventPage, error)
+	Snapshot(context.Context) (Snapshot, error)
 	LiveText(context.Context, uuid.UUID) (TextSnapshot, *TextSubscription, error)
 	FinalText(context.Context, uuid.UUID) (string, error)
 	Close()
@@ -205,6 +206,18 @@ type CommandResult struct {
 	EffectSequence  uint64    `json:"effect_sequence,omitempty"`
 	TurnID          uuid.UUID `json:"turn_id,omitzero"`
 	Data            any       `json:"data,omitempty"`
+}
+
+// MutationView retains a launcher binding and its native witnesses even when
+// the response is refused. Zero native sequences mean no witness was supplied.
+type MutationView struct {
+	RequestID             uuid.UUID `json:"request_id"`
+	BindingSequence       uint64    `json:"binding_sequence"`
+	State                 string    `json:"state"`
+	Outcome               string    `json:"outcome,omitempty"`
+	NativeReceiptSequence uint64    `json:"native_receipt_sequence,omitempty"`
+	NativeEffectSequence  uint64    `json:"native_effect_sequence,omitempty"`
+	TurnID                uuid.UUID `json:"turn_id,omitzero"`
 }
 
 // EligibilityView is the generic gate, separate from a turn's saved owner phase.

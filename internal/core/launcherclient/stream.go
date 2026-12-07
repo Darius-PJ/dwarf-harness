@@ -12,6 +12,7 @@ import (
 
 type textStream struct {
 	client *Client
+	owner  *view
 	id     uuid.UUID
 	high   uint64
 	deltas chan session.TextDelta

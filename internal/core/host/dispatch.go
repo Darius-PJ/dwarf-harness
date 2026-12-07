@@ -47,6 +47,10 @@ func refusalCode(err error) launcher.Code {
 		return launcher.InvalidBinding
 	case errors.Is(err, agents.ErrDenied):
 		return launcher.Unauthorized
+	case errors.Is(err, session.ErrCursorGap):
+		return launcher.CursorGap
+	case errors.Is(err, session.ErrReattachRequired):
+		return launcher.ReattachRequired
 	case errors.Is(err, agents.ErrInvalid):
 		return launcher.InvalidCommand
 	case errors.Is(err, session.ErrClosed), errors.Is(err, agents.ErrClosed):
@@ -150,6 +154,9 @@ func (c *connection) dispatchSession(r launcher.Request) {
 			command.Arguments = session.ValidationReproduce{IncidentID: a.IncidentID, ExpectedIncidentVersion: a.ExpectedIncidentVersion, Mode: a.Mode}
 		case launcher.SessionEvents:
 			c.events(r, view, a)
+			return
+		case launcher.SessionSnapshot:
+			c.snapshot(r, view)
 			return
 		case launcher.SessionWait:
 			c.waitEvents(r, a)
@@ -399,6 +406,82 @@ func (c *connection) waitEvents(r launcher.Request, a launcher.SessionWait) {
 	}
 }
 
+func (c *connection) snapshot(r launcher.Request, view session.Session) {
+	snapshot, err := view.Snapshot(c.ctx)
+	if err != nil {
+		c.respondError(r, refusalCode(err), nil, err)
+		return
+	}
+	parts, err := c.snapshotParts(r, snapshot)
+	if err != nil {
+		c.respondError(r, refusalCode(err), nil, err)
+		return
+	}
+	for i := range parts {
+		if !c.streamOutput(outbound{response: &parts[i], operation: r.Operation}) {
+			return
+		}
+	}
+}
+
+// Prepare every part before sending any. Reserve the full frame-sequence width
+// because the connection writer assigns the actual sequence after queueing.
+func (c *connection) snapshotParts(r launcher.Request, snapshot session.Snapshot) ([]launcher.Response, error) {
+	const maxSequence = 1<<63 - 1
+	if snapshot.ThroughSequence > maxSequence {
+		return nil, launcher.ErrProtocol
+	}
+	var parts []launcher.Response
+	current := launcher.SnapshotPart{ThroughSeq: int64(snapshot.ThroughSequence), Contexts: []launcher.SnapshotContext{}}
+	response := func(last bool) launcher.Response {
+		return launcher.Response{Envelope: launcher.Envelope{Version: launcher.DraftVersion, ConnectionID: c.id, Seq: maxSequence, Kind: "response"}, RPCID: r.RPCID, Code: launcher.OK, Part: int64(len(parts)), Last: last, Result: current}
+	}
+	for _, row := range snapshot.Contexts {
+		if row.AgentID != r.Binding.AgentID || row.ExecutionSessionID != r.Binding.SessionID || row.View.ThroughSequence != snapshot.ThroughSequence || row.View.ContextID != row.ContextID {
+			return nil, launcher.ErrProtocol
+		}
+		view, err := wireResult(row.View)
+		if err != nil {
+			return nil, err
+		}
+		wire := launcher.SnapshotContext{AgentID: row.AgentID, SessionID: row.ExecutionSessionID, ContextID: row.ContextID, Title: row.Title, View: view.(launcher.ContextView), Validations: []launcher.ValidationView{}}
+		if last := row.LastTurn; last != nil {
+			if last.Sequence == 0 || last.Sequence > snapshot.ThroughSequence || last.Result.TurnID != last.TurnID {
+				return nil, launcher.ErrProtocol
+			}
+			raw, err := last.Result.Encode()
+			if err != nil {
+				return nil, err
+			}
+			wire.LastTurn = &launcher.SnapshotTurn{Sequence: int64(last.Sequence), TurnID: last.TurnID, Result: launcher.RecordPayload{RecordType: ledger.TypeRuntimeTurnResult, RecordVersion: 1, Payload: raw}}
+		}
+		for _, validation := range row.Validations {
+			wire.Validations = append(wire.Validations, wireValidation(validation))
+		}
+		if len(current.Contexts) == launcher.MaxPageRows {
+			parts = append(parts, response(false))
+			current.Contexts = []launcher.SnapshotContext{}
+		}
+		current.Contexts = append(current.Contexts, wire)
+		if _, err := launcher.Encode(response(false), r.Operation); err != nil {
+			if !errors.Is(err, launcher.ErrTooLarge) || len(current.Contexts) == 1 {
+				return nil, err
+			}
+			current.Contexts = current.Contexts[:len(current.Contexts)-1]
+			parts = append(parts, response(false))
+			current.Contexts = []launcher.SnapshotContext{wire}
+			if _, err := launcher.Encode(response(false), r.Operation); err != nil {
+				return nil, err
+			}
+		}
+	}
+	final := response(true)
+	if _, err := launcher.Encode(final, r.Operation); err != nil {
+		return nil, err
+	}
+	return append(parts, final), nil
+}
+
 func (c *connection) textParts(r launcher.Request, data any) bool {
 	response := launcher.Response{Envelope: launcher.Envelope{Version: launcher.DraftVersion, ConnectionID: c.id, Seq: 1, Kind: "response"}, RPCID: r.RPCID, Code: launcher.OK, Last: true, Result: data}
 	parts, err := launcher.ChunkText(response, r.Operation)
@@ -457,7 +540,7 @@ func (c *connection) attachText(r launcher.Request, view session.Session) {
 			}
 			frame := &launcher.TextDelta{Envelope: launcher.Envelope{Version: launcher.DraftVersion, ConnectionID: c.id, Seq: 1, Kind: "text_delta"}, SubscriptionID: id, TurnID: a.TurnID, Index: int64(delta.Index), Text: delta.Text}
 			if _, err := launcher.Encode(*frame, ""); err != nil || delta.Index != highWater+1 {
-				code := launcher.Unavailable
+				code := launcher.ReattachRequired
 				if err != nil {
 					code = refusalCode(err)
 				}

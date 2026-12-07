@@ -95,6 +95,12 @@ func TestRoundTrip(t *testing.T) {
 		{Sequence: 17, Type: "validation.hook_refused", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), Data: ValidationHookRefusal{HookID: "after_turn", Reason: "validation_disabled"}},
 	}
 	mutation := MutationResult{RequestID: testID(9), BindingSequence: 12, State: "resolved", Outcome: "applied", TurnID: testID(8)}
+	snapshot := SnapshotPart{ThroughSeq: 17, Contexts: []SnapshotContext{{
+		AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), Title: "Synthetic",
+		View:        ContextView{ContextID: testID(6), Revision: 1, ThroughSeq: 17, Turns: []TurnView{}},
+		LastTurn:    &SnapshotTurn{Sequence: 11, TurnID: testID(8), Result: RecordPayload{"runtime.turn_result", 1, []byte(`{"turn_id":"01000000-0000-7000-8000-000000000008","bound_sequence":10,"outcome":"finished","reason":"natural_stop","model_calls":1,"tool_dispatches":0,"final_message_object":{"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bytes":5},"ending_sequence":11}`)}},
+		Validations: []ValidationView{{ValidationID: testID(24), State: "failed", Visibility: "sealed"}},
+	}}}
 	rows := []struct {
 		op                string
 		arguments, result any
@@ -110,6 +116,7 @@ func TestRoundTrip(t *testing.T) {
 		{"turn.status", TurnStatus{testID(8)}, turn, ""},
 		{"context.status", ContextStatus{}, ContextView{ContextID: testID(6), Revision: 1, Turns: []TurnView{turn}, ThroughSeq: 10, Eligibility: &eligibility, Service: &service}, ""},
 		{"session.events", SessionEvents{0, 128}, EventPage{events, 17, testID(12)}, ""},
+		{"session.snapshot", SessionSnapshot{}, snapshot, ""},
 		{"session.wait", SessionWait{testID(12)}, EmptyResult{}, ""},
 		{"text.attach", TextAttach{testID(8)}, TextSnapshotPart{Text: "snapshot", DeltaHighWater: 2, State: "provisional", SubscriptionID: testID(7)}, ""},
 		{"text.close", TextClose{testID(7)}, EmptyResult{}, ""},
@@ -324,4 +331,37 @@ func TestRefusals(t *testing.T) {
 			}
 		})
 	}
+	t.Run("snapshot_mixed_heights", func(t *testing.T) {
+		t.Parallel()
+		request := Request{Envelope: testEnvelope("request"), RPCID: 1, Operation: "session.snapshot", Binding: &Binding{testID(2), testID(4), testID(5), testID(6)}, Arguments: SessionSnapshot{}}
+		server := readyServer(t)
+		if _, err := server.Decode(mustEncode(t, request, "")); err != nil {
+			t.Fatal(err)
+		}
+		client, err := NewClientDecoder(testHello())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.Decode(mustEncode(t, testWelcome(), "")); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.ExpectResponse(request); err != nil {
+			t.Fatal(err)
+		}
+		response := Response{Envelope: testEnvelope("response"), RPCID: 1, Code: OK, Result: SnapshotPart{ThroughSeq: 10, Contexts: []SnapshotContext{}}}
+		if _, err := client.Decode(mustEncode(t, response, request.Operation)); err != nil {
+			t.Fatal(err)
+		}
+		if err := server.SentResponse(response); err != nil {
+			t.Fatal(err)
+		}
+		response.Seq, response.Part, response.Last = 2, 1, true
+		response.Result = SnapshotPart{ThroughSeq: 11, Contexts: []SnapshotContext{}}
+		if _, err := client.Decode(mustEncode(t, response, request.Operation)); !errors.Is(err, ErrProtocol) {
+			t.Fatalf("client accepted mixed snapshot heights: %v", err)
+		}
+		if err := server.SentResponse(response); !errors.Is(err, ErrProtocol) {
+			t.Fatalf("server accepted mixed snapshot heights: %v", err)
+		}
+	})
 }

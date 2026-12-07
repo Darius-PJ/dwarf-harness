@@ -30,6 +30,14 @@
 // authority controls status disclosure.
 // Same-ID message.send retrieval also requires current turn.inspect authority.
 //
+// The launcher client returns MutationView in CommandResult.Data whenever the
+// response carries a mutation binding: request ID, binding sequence, state,
+// outcome, native receipt/effect sequences and turn ID. Zero native sequences
+// mean absent witnesses. A non-ok response retains its error beside this data;
+// it never becomes success because the projection looks resolved. An ok but
+// unresolved projection retains the in_progress refusal. Held refusals still
+// carry EligibilityView instead.
+//
 // A refused message.send can carry a copied EligibilityView in Data. Only
 // ErrEligibilityHeld identifies the held refusal (outcome held); the presence
 // of Data alone does not. ContextView and TurnView carry the same optional gate
@@ -60,8 +68,8 @@
 // Recovery includes uncovered records, retained live sources and their error
 // class. Known lost membership takes precedence over unsupported causes.
 //
-// Snapshot, SnapshotContext and SnapshotTurn are internal values, not ledger
-// payloads or additions to the Session interface. The native snapshot captures
+// Session.Snapshot(ctx) returns Snapshot, with SnapshotContext and SnapshotTurn
+// as internal values, not ledger payloads. The native snapshot captures
 // one fixed ThroughSequence and one row per enabled context of the bound agent
 // and execution session, ordered by context ID. Each row has its title,
 // ContextView, latest ended turn, every non-ended validation and the ended
