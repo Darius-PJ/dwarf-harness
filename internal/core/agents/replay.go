@@ -470,7 +470,12 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 	if err != nil {
 		return commandMatch{}, nil, err
 	}
+	launcher, err := decodeLauncherFamily(d, c.First)
+	if err != nil {
+		return commandMatch{}, nil, err
+	}
 	match := commandMatch{group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service}
+	match.launcher = launcher
 	switch {
 	case g != nil:
 		match.command, match.found = g.command, true
@@ -490,6 +495,8 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 		match.command, match.found = eligibility.command, true
 	case service != nil:
 		match.command, match.found = service.command, true
+	case launcher != nil:
+		match.command, match.found = launcher.command, true
 	}
 	if expected != nil {
 		if !match.found || match.command.CommandID != expected.id || match.scoped == nil {
@@ -506,6 +513,19 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 		}
 		if used {
 			return commandMatch{}, nil, inconsistent(c.First, "reused command ID")
+		}
+	}
+	if match.found {
+		if err := s.guardLauncherMatch(ctx, reads, match, c.First-1); err != nil {
+			if errors.Is(err, ErrCommandMismatch) {
+				return commandMatch{}, nil, inconsistent(c.First, "launcher promised command")
+			}
+			return commandMatch{}, nil, err
+		}
+	}
+	if launcher != nil {
+		if err := s.planLauncher(ctx, reads, launcher, c.First-1); err != nil {
+			return commandMatch{}, nil, err
 		}
 	}
 	if match.found {
@@ -652,6 +672,9 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 		}
 	}
 	return match, func() {
+		if launcher != nil {
+			s.p.launcherSeen = true
+		}
 		if service != nil {
 			s.p.service = serviceNext
 			if service.observed != nil {
@@ -738,6 +761,7 @@ type commandMatch struct {
 	continuation *continuationGroup
 	eligibility  *eligibilityGroup
 	service      *serviceGroup
+	launcher     *launcherGroup
 }
 
 func (s *Service) findCommand(ctx context.Context, reads *historyReadSet, id uuid.UUID, after, through uint64) (commandMatch, error) {
@@ -835,6 +859,10 @@ func (s *Service) commandFromCommit(ctx context.Context, reads *historyReadSet, 
 			return commandMatch{}, err
 		}
 		match := commandMatch{found: true, command: cmd, group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service}
+		match.launcher, err = decodeLauncherFamily(draftsOf(c), c.First)
+		if err != nil {
+			return commandMatch{}, err
+		}
 		if s.deps.beforeHistoryFill != nil {
 			s.deps.beforeHistoryFill(historyKey{kind: historyCommand, id: id})
 		}

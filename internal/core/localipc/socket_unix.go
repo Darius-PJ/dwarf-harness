@@ -152,18 +152,15 @@ func (l *socketListener) Accept() (*Conn, error) {
 func (l *socketListener) StopAccept() error {
 	err := l.listener.Close()
 	if errors.Is(err, net.ErrClosed) {
-		return nil
+		err = nil
 	}
-	return err
-}
-func (l *socketListener) Close() error {
-	err := l.StopAccept()
 	info, statErr := os.Lstat(l.path)
 	if statErr == nil && os.SameFile(l.identity, info) {
 		err = errors.Join(err, os.Remove(l.path))
 	}
 	return err
 }
+func (l *socketListener) Close() error { return l.StopAccept() }
 func (o *Owner) Dial(d Discovery) (*Conn, error) {
 	path, transport, err := o.address(d.ColonyID, d.HostID)
 	if err != nil {

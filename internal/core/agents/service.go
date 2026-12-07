@@ -121,6 +121,7 @@ type projection struct {
 	identities           identityMaxima
 	through              uint64
 	service              serviceProjection
+	launcherSeen         bool
 }
 
 func newProjection() projection {
@@ -396,6 +397,7 @@ func privateConsumption() ledger.Consumption {
 		ledger.TypeRuntimeServiceObserved: {1}, ledger.TypeRuntimeServiceCauseChanged: {1},
 		ledger.TypeRuntimeServiceAgentChanged: {1}, ledger.TypeRuntimeServiceOutageNotice: {1},
 		ledger.TypeRuntimeServiceReceipt: {1},
+		ledger.TypeLauncherCommandBound:  {1}, ledger.TypeLauncherCommandReceipt: {1},
 	}
 }
 func isPrivateType(t string) bool {

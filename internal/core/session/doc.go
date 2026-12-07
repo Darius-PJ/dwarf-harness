@@ -17,6 +17,11 @@
 // EffectSequence name committed records, and queries carry none. Retrying a
 // command ID with the same meaning returns its original sequences; a changed
 // meaning is refused.
+// Command.Expected optionally supplies the context revision for message.send
+// and promotion.request or the continuation owner version for turn.cancel.
+// Omission preserves the existing in-process entrance. A supplied expectation
+// is never replaced by a newly observed revision; native accepted retries win
+// before current revision checks, and an ended cancellation is too_late.
 // turn.cancel's accepted outcome means its stop was recorded, not that the
 // turn has ended. too_late means a native ending already committed and writes
 // nothing. TurnView exposes copied saved phase/wait, owner version, operation,

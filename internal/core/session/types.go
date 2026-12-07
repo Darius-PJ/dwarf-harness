@@ -29,11 +29,20 @@ type Session interface {
 // Command has one concrete Arguments value from the closed set below. Core
 // validates Schema, UUIDv7 identities and the operation/value pairing.
 type Command struct {
-	Schema    int       `json:"schema"`
-	CommandID uuid.UUID `json:"command_id"`
-	ContextID uuid.UUID `json:"context_id"`
-	Operation string    `json:"operation"`
-	Arguments any       `json:"arguments"`
+	Schema    int             `json:"schema"`
+	CommandID uuid.UUID       `json:"command_id"`
+	ContextID uuid.UUID       `json:"context_id"`
+	Operation string          `json:"operation"`
+	Arguments any             `json:"arguments"`
+	Expected  *ExpectedEntity `json:"expected,omitempty"`
+}
+
+// ExpectedEntity is an optional producer revision, not a transport ordinal.
+// Existing in-process callers omit it; launcher mutations supply it unchanged.
+type ExpectedEntity struct {
+	Kind     string    `json:"kind"`
+	ID       uuid.UUID `json:"id"`
+	Revision int64     `json:"revision"`
 }
 
 type MessageSend struct {

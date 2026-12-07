@@ -155,7 +155,7 @@ func TestRoundTrip(t *testing.T) {
 			}
 			if row.expected != "" && row.expected != "host" {
 				held := response
-				held.Code, held.Result = Held, HeldResult{EligibilityView{State: "held", Reason: "no_goal", Version: 1, ThroughSequence: 10}}
+				held.Code, held.Result = Held, HeldResult{Eligibility: EligibilityView{State: "held", Reason: "no_goal", Version: 1, ThroughSequence: 10}}
 				got, err := Decode(mustEncode(t, held, row.op), row.op)
 				if err != nil || !reflect.DeepEqual(held, got) {
 					t.Fatalf("held result: got %#v, err %v", got, err)

@@ -222,9 +222,10 @@ type MutationResult struct {
 	Code                  Code      `json:"code,omitempty"`
 }
 
-// HeldResult is a pre-bind refusal: there is no invented binding sequence.
+// HeldResult retains eligibility; BindingSequence is absent for pre-bind refusals.
 type HeldResult struct {
-	Eligibility EligibilityView `json:"eligibility"`
+	Eligibility     EligibilityView `json:"eligibility"`
+	BindingSequence int64           `json:"binding_sequence,omitempty"`
 }
 
 // Digest is lowercase hexadecimal SHA-256, never a secret value.

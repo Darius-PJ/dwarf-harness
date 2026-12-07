@@ -821,6 +821,10 @@ func (h *historyIndex) command(id uuid.UUID, after, through uint64) (commandMatc
 				if serviceErr != nil {
 					err = serviceErr
 				}
+				launcher, launcherErr := decodeLauncherFamily(drafts, e.first)
+				if launcherErr != nil {
+					err = launcherErr
+				}
 				occurrences := 0
 				for _, draft := range drafts {
 					if draft.Type == ledger.TypeCommand {
@@ -832,8 +836,8 @@ func (h *historyIndex) command(id uuid.UUID, after, through uint64) (commandMatc
 						}
 					}
 				}
-				if err == nil && occurrences == 1 && (g != nil || scoped != nil || review != nil || paid != nil || registration != nil || loop != nil || continuation != nil || eligibility != nil || service != nil) {
-					return commandMatch{found: true, command: command, group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service}, true
+				if err == nil && occurrences == 1 && (g != nil || scoped != nil || review != nil || paid != nil || registration != nil || loop != nil || continuation != nil || eligibility != nil || service != nil || launcher != nil) {
+					return commandMatch{found: true, command: command, group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher}, true
 				}
 			}
 		}
@@ -852,7 +856,7 @@ func (h *historyIndex) putCommand(id uuid.UUID, after, through uint64, match com
 		v := historyCommandValue{Command: command}
 		// Unconsumed families need only the F0 identity, not arbitrary
 		// payloads that this service neither interprets nor retains.
-		if match.group != nil || match.scoped != nil || match.review != nil || match.paid != nil || match.registration != nil || match.loop != nil || match.continuation != nil || match.eligibility != nil || match.service != nil {
+		if match.group != nil || match.scoped != nil || match.review != nil || match.paid != nil || match.registration != nil || match.loop != nil || match.continuation != nil || match.eligibility != nil || match.service != nil || match.launcher != nil {
 			v.Drafts = historyDrafts(draftsOf(commit))
 		}
 		e.first, e.last = commit.First, commit.Last
@@ -1135,6 +1139,15 @@ func (d *commandDirectory) advance(c ledger.Commit, generation uint64) {
 						promised.link = r.TurnID
 						d.add(directoryKey{kind: directoryPromisedCommand, id: pending.CommandID}, promised)
 					}
+				}
+			}
+		case ledger.TypeLauncherCommandBound:
+			var v ledger.LauncherCommandBound
+			v, err = ledger.DecodeLauncherCommandBound(r.Payload)
+			if err == nil {
+				key = directoryKey{kind: directoryPromisedCommand, id: v.RequestID}
+				if v.NativeAdmissionID != (uuid.UUID{}) {
+					d.add(directoryKey{kind: directoryPromisedCommand, id: v.NativeAdmissionID}, row)
 				}
 			}
 		case ledger.TypeRuntimeEligibilityChanged:

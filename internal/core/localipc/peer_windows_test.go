@@ -2,6 +2,7 @@ package localipc
 
 import (
 	"errors"
+	"io"
 	"os"
 	"runtime"
 	"testing"
@@ -115,6 +116,11 @@ func TestLocalIPCOwnerAuthentication(t *testing.T) {
 			}
 			if err := <-done; err != nil {
 				t.Fatal(err)
+			}
+			// Closing the server side must reach even the first client while
+			// the listener remains available for the next connection.
+			if _, err := ReadFrame(c, true); !errors.Is(err, io.EOF) {
+				t.Fatal("server close did not end the client stream", err)
 			}
 		})
 	}

@@ -58,7 +58,7 @@ type loopSource struct {
 	Head     Head   `json:"head"`
 }
 
-func (r *loopRuntime) start(ctx context.Context, reads *historyReadSet, ids submissionIDs, id uuid.UUID, input session.MessageSend) (_ *loopGroup, err error) {
+func (r *loopRuntime) start(ctx context.Context, reads *historyReadSet, ids submissionIDs, id uuid.UUID, input session.MessageSend, expected *session.ExpectedEntity) (_ *loopGroup, err error) {
 	s := r.service
 	setting, configured := r.settings[Binding{ids.agent, ids.context}]
 	r.mu.Lock()
@@ -76,15 +76,51 @@ func (r *loopRuntime) start(ctx context.Context, reads *historyReadSet, ids subm
 	var route ledger.RuntimePaidRouteConfigured
 	var scopes []ledger.ScopeKey
 	var first *ledger.RuntimeEligibilityChanged
+	var promised uuid.UUID
 	defer func() { err = s.firstActionRefused(ctx, ids.agent, first, err) }()
 	s.mu.Lock()
 	err = s.prepareHistoryLocked(ctx, reads, &ids, true, func(reads *historyReadSet) error {
 		grant, credential, sample, scopes = uuid.UUID{}, uuid.UUID{}, 0, nil
 		first = nil
-		var err error
+		promised = uuid.UUID{}
+		binding, err := s.launcherBinding(ctx, reads, id, s.p.through)
+		if err != nil {
+			return err
+		}
+		if binding != nil {
+			if expected == nil {
+				return ErrCommandMismatch
+			}
+			b := binding.bound
+			meaning := ledger.LauncherMeaning{Version: ledger.LauncherMeaningVersion, Origin: origin, TaskBinding: setting.TaskBinding, CommandID: id, Operation: "message.send", Expected: ledger.LauncherTarget(*expected), Arguments: ledger.LauncherMessageSend{TurnID: input.TurnID, Text: input.Text, Artifacts: input.Artifacts}}
+			digest, err := meaning.Digest()
+			if err != nil || b.RequestID != id || b.RequestSHA256 != digest {
+				return ErrCommandMismatch
+			}
+			promised = b.NativeAdmissionID
+			native, err := s.findCommand(ctx, reads, promised, 0, s.p.through)
+			if err != nil {
+				return err
+			}
+			if native.found {
+				match, err = s.findCommand(ctx, reads, id, 0, s.p.through)
+				if err != nil {
+					return err
+				}
+				if !match.found {
+					return ErrUnavailable
+				}
+				return nil
+			}
+		}
 		match, err = s.findCommand(ctx, reads, id, 0, s.p.through)
 		if err != nil || match.found {
 			return err
+		}
+		if expected != nil {
+			if err := s.checkLauncherContext(origin, ledger.LauncherTarget(*expected)); err != nil {
+				return err
+			}
 		}
 		var eligibilityErr error
 		first, eligibilityErr = s.classifyFirstAction(origin, id, input, setting.TaskBinding)
@@ -195,6 +231,12 @@ func (r *loopRuntime) start(ctx context.Context, reads *historyReadSet, ids subm
 	admissionID := uuid.NewV7()
 	if first != nil {
 		admissionID = first.FirstAction.PermittedTurn.AdmissionCommandID
+	}
+	if promised != (uuid.UUID{}) {
+		if first != nil && admissionID != promised {
+			return nil, ErrCommandMismatch
+		}
+		admissionID = promised
 	}
 	native, err := s.executeScopedResult(ctx, scopedCaller{actor: "agent", binding: bindingOf(origin), fixed: ids}, "turn.start", TurnAdmission{CommandID: admissionID, GrantID: grant, TurnID: t.id, TaskBinding: setting.TaskBinding})
 	if err != nil {

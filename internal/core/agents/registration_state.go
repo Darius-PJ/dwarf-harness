@@ -139,6 +139,9 @@ func (s *Service) deriveRegistration(ctx context.Context, reads *historyReadSet,
 }
 
 func (s *Service) planRegistration(ctx context.Context, reads *historyReadSet, g *registrationGroup, first uint64) (registrationPlan, error) {
+	if err := s.guardLauncherMatch(ctx, reads, commandMatch{command: g.command}, first-1); err != nil {
+		return registrationPlan{}, err
+	}
 	plan, err := s.deriveRegistration(ctx, reads, g.receipt.Submission, first)
 	if err != nil {
 		return registrationPlan{}, err

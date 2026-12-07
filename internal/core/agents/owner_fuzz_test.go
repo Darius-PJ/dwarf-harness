@@ -34,6 +34,24 @@ func FuzzContinuationGroupReplay(f *testing.F) {
 	for mode := byte(1); mode < 12; mode++ {
 		f.Add(byte(int(mode)%len(prefixes)), mode, uint64(1), []byte(`{}`))
 	}
+	// Keep the original shapes and mutation seeds unchanged. This additional
+	// native owner.stop consumes the frozen launcher's promised request ID.
+	_, launcherCommits := scopedGoldenCommits(f, "f7/30")
+	for index, commit := range launcherCommits {
+		group, err := decodeLauncherFamily(draftsOf(commit), commit.First)
+		if err != nil {
+			f.Fatal(err)
+		}
+		if group == nil || group.bound.Operation != "turn.cancel" {
+			continue
+		}
+		next := launcherCommits[index+1]
+		fixture, _ := scopedGoldenFixture(f, "f7/30", index+1)
+		prefix := retainLoopFuzzPrefix(f, fixture)
+		prefix.draft = draftsOf(next)
+		f.Add(byte(len(prefixes)), byte(0), uint64(1), []byte(`{}`))
+		prefixes = append(prefixes, prefix)
+	}
 	f.Fuzz(func(t *testing.T, shape, mode byte, value uint64, input []byte) {
 		t.Parallel()
 		if len(input) > ledger.MaxContinuationPayloadBytes {

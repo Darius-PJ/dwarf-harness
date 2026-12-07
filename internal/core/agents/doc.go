@@ -38,6 +38,18 @@
 // The reserved core/state.json path is neither read nor written, and directory
 // contents confer no identity.
 //
+// The trusted host's SubmitLauncher uses frozen F7-30 meanings and a native
+// owner principal, never draft wire types. A conditional three-record binding
+// reserves the external request and message admission IDs without storing
+// input text or adding another UUID database. Native planners and replay reject
+// consumption outside the promised operation, origin and turn. Context CAS is
+// repeated at turn admission; cancellation CAS runs under the context gate.
+// Same-ID retries compare immutable meaning and stable owner identity first.
+// LauncherRequestStatus derives bound, admitted_unbound and resolved states
+// from the binding and native witnesses; it never executes or reconciles work.
+// Only an explicit identical, authoritatively unadmitted retry can dispatch.
+// LauncherSessions exposes the enabled owner views at one accepted head.
+//
 // # Transitions and receipts
 //
 // RegisterAgent creates one agent/session and its general context. CreateContext

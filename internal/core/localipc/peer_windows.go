@@ -95,12 +95,9 @@ func (o *Owner) checkToken(token windows.Token, impersonated bool) (launcher.Pri
 
 var impersonatePipe = windows.NewLazySystemDLL("advapi32.dll").NewProc("ImpersonateNamedPipeClient")
 
-func (o *Owner) clientPeer(f *os.File) (principal launcher.Principal, err error) {
-	raw, e := f.SyscallConn()
-	if e != nil {
-		return principal, ErrUnauthorized
-	}
-	err = raw.Control(func(fd uintptr) {
+func (o *Owner) clientPeer(f *pipeStream) (principal launcher.Principal, err error) {
+	var e error
+	err = f.control(func(fd uintptr) {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 		ok, _, _ := impersonatePipe.Call(fd)
@@ -126,12 +123,9 @@ func (o *Owner) clientPeer(f *os.File) (principal launcher.Principal, err error)
 	}
 	return principal, nil
 }
-func (o *Owner) serverPeer(f *os.File) (principal launcher.Principal, err error) {
-	raw, e := f.SyscallConn()
-	if e != nil {
-		return principal, ErrUnauthorized
-	}
-	err = raw.Control(func(fd uintptr) {
+func (o *Owner) serverPeer(f *pipeStream) (principal launcher.Principal, err error) {
+	var e error
+	err = f.control(func(fd uintptr) {
 		var pid uint32
 		if windows.GetNamedPipeServerProcessId(windows.Handle(fd), &pid) != nil {
 			e = ErrUnauthorized

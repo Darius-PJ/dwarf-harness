@@ -136,6 +136,9 @@ func (s *Service) loopNative(ctx context.Context, reads *historyReadSet, id uuid
 func (s *Service) planLoop(ctx context.Context, reads *historyReadSet, g *loopGroup, first uint64) (loopPlan, error) {
 	plan := loopPlan{}
 	sub, through := g.receipt.Submission, first-1
+	if err := s.guardLauncherMatch(ctx, reads, commandMatch{command: g.command, loop: g}, through); err != nil {
+		return plan, err
+	}
 	if !s.p.registeredOrigin(sub.Origin) {
 		return plan, ErrNotBound
 	}

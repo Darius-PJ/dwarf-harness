@@ -131,6 +131,9 @@ func (s *Service) lookupOperation(ctx context.Context, reads *historyReadSet, op
 		if err := s.checkOperationBindingLocked(op); err != nil {
 			return err
 		}
+		if err := s.guardLauncherMatch(ctx, reads, commandMatch{command: ledger.Command{CommandID: op.id}}, s.p.through); err != nil {
+			return err
+		}
 		if bytes.Compare(op.id[:], s.p.maxCommand[:]) > 0 {
 			return nil
 		}

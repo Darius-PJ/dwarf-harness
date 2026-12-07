@@ -17,34 +17,19 @@ func (o *Owner) address(colony, host uuid.UUID) (string, string, error) {
 }
 
 type pipeListener struct {
-	mu             sync.Mutex
-	owner          *Owner
-	path           string
-	pending, guard windows.Handle
-	closed         bool
-	accepts        sync.WaitGroup
-	connections    map[*pipeStream]struct{}
-	stopOnce       sync.Once
-	stopErr        error
-	closeOnce      sync.Once
-	closeErr       error
-}
-type pipeStream struct {
-	*os.File
-	listener *pipeListener
-	once     sync.Once
-	err      error
+	mu          sync.Mutex
+	owner       *Owner
+	path        string
+	pending     windows.Handle
+	closed      bool
+	accepts     sync.WaitGroup
+	connections map[*pipeStream]struct{}
+	stopOnce    sync.Once
+	stopErr     error
+	closeOnce   sync.Once
+	closeErr    error
 }
 
-func (s *pipeStream) Close() error {
-	s.once.Do(func() {
-		s.err = s.File.Close()
-		s.listener.mu.Lock()
-		delete(s.listener.connections, s)
-		s.listener.mu.Unlock()
-	})
-	return s.err
-}
 func (o *Owner) newPipe(path string, first bool) (windows.Handle, error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
@@ -70,11 +55,7 @@ func (o *Owner) Listen(colony, host uuid.UUID) (Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	var guard windows.Handle
-	if err := windows.DuplicateHandle(windows.CurrentProcess(), h, windows.CurrentProcess(), &guard, 0, false, windows.DUPLICATE_SAME_ACCESS); err != nil {
-		return nil, errors.Join(err, windows.CloseHandle(h))
-	}
-	return &pipeListener{owner: o, path: path, pending: h, guard: guard, connections: map[*pipeStream]struct{}{}}, nil
+	return &pipeListener{owner: o, path: path, pending: h, connections: map[*pipeStream]struct{}{}}, nil
 }
 func (l *pipeListener) Endpoint() string { return l.path }
 func (l *pipeListener) Accept() (*Conn, error) {
@@ -120,33 +101,38 @@ func (l *pipeListener) Accept() (*Conn, error) {
 	}
 	l.mu.Lock()
 	l.pending = 0
-	if l.closed || err != nil || eventErr != nil {
-		if l.closed && err == nil {
-			err = os.ErrClosed
-		}
+	if l.closed {
 		l.mu.Unlock()
-		return nil, errors.Join(err, eventErr, windows.CloseHandle(h))
+		return nil, errors.Join(os.ErrClosed, err, eventErr, windows.CloseHandle(h))
 	}
-	f, err := pipeFile(h)
+	if err != nil || eventErr != nil {
+		// Retain this independent instance as the name guard even when an
+		// accept fails. Closing the last instance would reopen the name.
+		disconnectErr := windows.DisconnectNamedPipe(h)
+		l.pending = h
+		l.mu.Unlock()
+		return nil, errors.Join(err, eventErr, disconnectErr)
+	}
+	// Keep a distinct pending instance alive before handing this instance to
+	// its client. A duplicate of the accepted handle would keep that client's
+	// stream open after Close and prevent it from observing EOF.
+	next, err := l.owner.newPipe(l.path, false)
+	if err != nil {
+		disconnectErr := windows.DisconnectNamedPipe(h)
+		l.pending = h
+		l.mu.Unlock()
+		return nil, errors.Join(err, disconnectErr)
+	}
+	l.pending = next
+	f, err := newPipeStream(h)
 	if err != nil {
 		l.mu.Unlock()
 		return nil, err
 	}
-	stream := &pipeStream{File: f, listener: l}
-	l.connections[stream] = struct{}{}
+	f.listener = l
+	l.connections[f] = struct{}{}
 	l.mu.Unlock()
-	return &Conn{stream: stream, peer: func() (p launcher.Principal, e error) { return l.owner.clientPeer(f) }}, nil
-}
-func pipeFile(h windows.Handle) (*os.File, error) {
-	kind, err := windows.GetFileType(h)
-	if err != nil || kind != windows.FILE_TYPE_PIPE {
-		return nil, errors.Join(ErrUnsupported, windows.CloseHandle(h))
-	}
-	f := os.NewFile(uintptr(h), "owner-local-pipe")
-	if err := f.SetReadDeadline(time.Time{}); err != nil {
-		return nil, errors.Join(ErrUnsupported, f.Close())
-	}
-	return f, nil
+	return &Conn{stream: f, peer: func() (p launcher.Principal, e error) { return l.owner.clientPeer(f) }}, nil
 }
 func (l *pipeListener) StopAccept() error {
 	l.stopOnce.Do(func() {
@@ -178,7 +164,6 @@ func (l *pipeListener) Close() error {
 		for _, c := range conns {
 			l.closeErr = errors.Join(l.closeErr, c.Close())
 		}
-		l.closeErr = errors.Join(l.closeErr, windows.CloseHandle(l.guard))
 	})
 	return l.closeErr
 }
@@ -209,7 +194,7 @@ func (o *Owner) dialPipe(path string, level uint32) (*Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := pipeFile(h)
+	f, err := newPipeStream(h)
 	if err != nil {
 		return nil, err
 	}

@@ -83,7 +83,7 @@ func (v *loopSession) Do(ctx context.Context, command session.Command) (session.
 		if command.Operation != "message.send" || !validID(args.TurnID) || !utf8.ValidString(args.Text) || len(args.Text) > maxObjectBytes || len(args.Artifacts) > s.limits.MaxSelectedObjects {
 			return result, ErrInvalid
 		}
-		g, err := r.start(ctx, reads, ids, command.CommandID, args)
+		g, err := r.start(ctx, reads, ids, command.CommandID, args, command.Expected)
 		if err != nil {
 			var held *EligibilityHeldError
 			if errors.As(err, &held) {
@@ -104,7 +104,10 @@ func (v *loopSession) Do(ctx context.Context, command session.Command) (session.
 		if command.Operation != "turn.cancel" || !validID(args.TurnID) {
 			return result, ErrInvalid
 		}
-		return v.cancelTurn(ctx, reads, ids, command.CommandID, args.TurnID)
+		if command.Expected != nil && (command.Expected.Kind != "continuation" || command.Expected.ID != args.TurnID || command.Expected.Revision < 0) {
+			return result, ErrInvalid
+		}
+		return v.cancelTurn(ctx, reads, ids, command.CommandID, args.TurnID, command.Expected)
 	case session.TurnStatus:
 		if command.Operation != "turn.status" || !validID(args.TurnID) {
 			return result, ErrInvalid
@@ -177,6 +180,14 @@ func (v *loopSession) Do(ctx context.Context, command session.Command) (session.
 	case session.PromotionRequest:
 		if command.Operation != "promotion.request" || !validID(args.WorkspaceID) {
 			return result, ErrInvalid
+		}
+		if command.Expected != nil {
+			_, err := queryHistory(ctx, s, &ids, func(reads *historyReadSet) (struct{}, error) {
+				return struct{}{}, s.checkLauncherContext(originOf(ids), ledger.LauncherTarget(*command.Expected))
+			})
+			if err != nil {
+				return result, err
+			}
 		}
 		state, err := r.workspace.RequestPromotion(ctx, workspace.Request{RequestID: command.CommandID, Actor: ledger.ActorOwner, ContextID: ids.context, WorkspaceID: args.WorkspaceID, Head: args.Head, RestartFrom: args.RestartFrom})
 		if err != nil {
@@ -281,7 +292,7 @@ func (v *loopSession) status(ctx context.Context, reads *historyReadSet, ids sub
 	}
 	return view, err
 }
-func (v *loopSession) cancelTurn(ctx context.Context, reads *historyReadSet, ids submissionIDs, command, id uuid.UUID) (session.CommandResult, error) {
+func (v *loopSession) cancelTurn(ctx context.Context, reads *historyReadSet, ids submissionIDs, command, id uuid.UUID, expected *session.ExpectedEntity) (session.CommandResult, error) {
 	result := session.CommandResult{CommandID: command, Outcome: "refused", TurnID: id}
 	s := v.service
 	// Historical retries resolve globally before selecting a live cancellation.
@@ -301,6 +312,9 @@ func (v *loopSession) cancelTurn(ctx context.Context, reads *historyReadSet, ids
 			if g.receipt.Submission.Operation != "owner.stop" || g.receipt.Submission.Actor != "owner" || g.receipt.Submission.Origin != originOf(ids) || g.change.TurnID != id || g.change.StopReason != "cancelled" {
 				return result, ErrCommandMismatch
 			}
+			if expected != nil && g.receipt.Submission.ExpectedVersion != expected.Revision {
+				return result, ErrCommandMismatch
+			}
 			receipt := g.result()
 			return session.CommandResult{CommandID: command, Outcome: "accepted", TurnID: id, ReceiptSequence: receipt.Sequence, EffectSequence: receipt.EffectSequence, Data: receipt}, nil
 		}
@@ -310,7 +324,11 @@ func (v *loopSession) cancelTurn(ctx context.Context, reads *historyReadSet, ids
 		receipt := scopedReceipt(match.scoped)
 		return session.CommandResult{CommandID: command, Outcome: "applied", TurnID: id, ReceiptSequence: receipt.Sequence, EffectSequence: match.scoped.first + uint64(match.scoped.effectIndex), Data: receipt}, nil
 	}
-	receipt, outcome, err := s.stopContinuation(ctx, originOf(ids), id, command, "cancelled", "owner")
+	var versions []int64
+	if expected != nil {
+		versions = []int64{expected.Revision}
+	}
+	receipt, outcome, err := s.stopContinuation(ctx, originOf(ids), id, command, "cancelled", "owner", versions...)
 	if err != nil {
 		return result, err
 	}

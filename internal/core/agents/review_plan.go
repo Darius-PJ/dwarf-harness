@@ -116,6 +116,9 @@ func (s *Service) reviewHeadAt(ctx context.Context, reads *historyReadSet, reque
 func (s *Service) planReview(ctx context.Context, reads *historyReadSet, g *reviewGroup, first uint64) (reviewPlan, error) {
 	plan := reviewPlan{}
 	through := first - 1
+	if err := s.guardLauncherMatch(ctx, reads, commandMatch{command: g.command}, through); err != nil {
+		return plan, err
+	}
 	h, err := s.reviewHeadAt(ctx, reads, g.request, g.result, first)
 	if err != nil {
 		return plan, err

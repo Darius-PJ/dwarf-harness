@@ -20,6 +20,9 @@ func paidReceiptEffect(g *paidGroup, version int64, attempt uuid.UUID, outcome s
 // planPaid is shared by replay and subsequent paid producers. Nothing is
 // installed until all identities, authority, arithmetic and receipt agree.
 func (s *Service) planPaid(ctx context.Context, reads *historyReadSet, g *paidGroup, first uint64) (paidPlan, error) {
+	if err := s.guardLauncherMatch(ctx, reads, commandMatch{command: g.command}, first-1); err != nil {
+		return paidPlan{}, err
+	}
 	if !s.p.registeredOrigin(originOf(g.ids)) {
 		return paidPlan{}, ErrNotBound
 	}

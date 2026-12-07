@@ -47,6 +47,9 @@ func decodeEligibilityGroup(d []ledger.Draft, first uint64) (*eligibilityGroup, 
 }
 
 func (s *Service) planEligibility(ctx context.Context, reads *historyReadSet, g *eligibilityGroup, first uint64) (eligibilityState, error) {
+	if err := s.guardLauncherMatch(ctx, reads, commandMatch{command: g.command}, first-1); err != nil {
+		return eligibilityState{}, err
+	}
 	next, err := s.deriveEligibility(ctx, reads, g.command.CommandID, g.receipt.Submission, first-1)
 	if err != nil {
 		return eligibilityState{}, err

@@ -464,6 +464,9 @@ func (s *Service) replayScopedLocked(ctx context.Context, reads *historyReadSet,
 	}
 	s.mu.Lock()
 	err = s.prepareHistoryLocked(ctx, reads, &ids, true, func(reads *historyReadSet) error {
+		if err := s.guardLauncherMatch(ctx, reads, commandMatch{command: ledger.Command{CommandID: input.id}}, s.p.through); err != nil {
+			return err
+		}
 		if err := s.scopedAuthority(ctx, reads, input.sub); err != nil {
 			return err
 		}

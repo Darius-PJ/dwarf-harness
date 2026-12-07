@@ -15,21 +15,29 @@ type outbound struct {
 	response  *launcher.Response
 	operation string
 	state     *launcher.HostState
+	delta     *launcher.TextDelta
+	end       *launcher.TextEnd
 	flushed   chan struct{}
 }
 type connection struct {
-	host      *Host
-	conn      *localipc.Conn
-	mu        sync.Mutex // Decoder, outgoing ordinal and all writes have one owner gate.
-	decoder   *launcher.Decoder
-	id        uuid.UUID
-	next      int64
-	principal launcher.Principal
-	welcomed  bool // guarded by host.mu
-	ctx       context.Context
-	cancel    context.CancelFunc
-	output    chan outbound
-	workers   sync.WaitGroup
+	host            *Host
+	conn            *localipc.Conn
+	mu              sync.Mutex // Decoder, outgoing ordinal and all writes have one owner gate.
+	decoder         *launcher.Decoder
+	id              uuid.UUID
+	next            int64
+	principal       launcher.Principal
+	welcomed        bool // guarded by host.mu
+	ctx             context.Context
+	cancel          context.CancelFunc
+	output          chan outbound
+	workers         sync.WaitGroup
+	resources       sync.Mutex
+	rpcs            map[int64]struct{}
+	waits           map[uuid.UUID]waitToken
+	streams         map[uuid.UUID]textStream
+	queued          int
+	resourceChanged chan struct{}
 }
 
 func (h *Host) accept() {
@@ -37,10 +45,18 @@ func (h *Host) accept() {
 	for {
 		conn, err := h.listener.Accept()
 		if err != nil {
-			return
+			h.mu.Lock()
+			closing := h.closing
+			h.mu.Unlock()
+			if closing {
+				return
+			}
+			continue
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		c := &connection{host: h, conn: conn, decoder: launcher.NewServerDecoder(), next: 1, ctx: ctx, cancel: cancel, output: make(chan outbound, launcher.MaxResources)}
+		c.rpcs, c.waits, c.streams = make(map[int64]struct{}), make(map[uuid.UUID]waitToken), make(map[uuid.UUID]textStream)
+		c.resourceChanged = make(chan struct{})
 		h.mu.Lock()
 		full := len(h.connections) >= launcher.MaxViews
 		if h.closing {
@@ -66,6 +82,11 @@ func (h *Host) accept() {
 			defer func() {
 				cancel()
 				_ = conn.Close()
+				c.resources.Lock()
+				for _, stream := range c.streams {
+					stream.sub.Close()
+				}
+				c.resources.Unlock()
 				c.workers.Wait()
 				h.mu.Lock()
 				delete(h.connections, c)
@@ -151,6 +172,7 @@ func (c *connection) run() {
 			case message := <-c.output:
 				if message.flushed != nil {
 					close(message.flushed)
+					c.outputWritten(message)
 					continue
 				}
 				if err := c.write(message); err != nil {
@@ -158,6 +180,7 @@ func (c *connection) run() {
 					_ = c.conn.Close()
 					return
 				}
+				c.outputWritten(message)
 			}
 		}
 	}()
@@ -182,6 +205,16 @@ func (c *connection) run() {
 			c.protocolFailure()
 			return
 		}
+		c.resources.Lock()
+		full := c.resourceCount() >= launcher.MaxResources-1
+		if !full {
+			c.rpcs[request.RPCID] = struct{}{}
+		}
+		c.resources.Unlock()
+		if full {
+			c.respond(request, launcher.Busy, nil)
+			continue
+		}
 		if refusal != nil {
 			c.respond(request, refusal.Code, nil)
 			continue
@@ -193,17 +226,60 @@ func (c *connection) protocolFailure() {
 	status := c.host.Status()
 	_ = c.write(outbound{state: &launcher.HostState{HostID: status.HostID, State: status.State, LifecycleRevision: status.LifecycleRevision, Code: launcher.ProtocolError}})
 }
-func (c *connection) enqueue(message outbound) {
-	select {
-	case <-c.ctx.Done():
-		return
-	default:
+func (c *connection) resourceCount() int {
+	return len(c.rpcs) + len(c.waits) + len(c.streams) + c.queued
+}
+func (c *connection) outputWritten(message outbound) {
+	c.resources.Lock()
+	c.queued--
+	if message.response != nil && message.response.Last {
+		delete(c.rpcs, message.response.RPCID)
 	}
-	select {
-	case c.output <- message:
-	default:
-		c.cancel()
-		_ = c.conn.Close()
+	c.resourceFreed()
+	c.resources.Unlock()
+}
+
+// resourceFreed is called only while resources is held.
+func (c *connection) resourceFreed() {
+	close(c.resourceChanged)
+	c.resourceChanged = make(chan struct{})
+}
+func (c *connection) enqueue(message outbound) {
+	c.resources.Lock()
+	if c.ctx.Err() != nil {
+		c.resources.Unlock()
+		return
+	}
+	if c.resourceCount() < launcher.MaxResources {
+		c.output <- message
+		c.queued++
+		c.resources.Unlock()
+		return
+	}
+	c.resources.Unlock()
+	c.cancel()
+	_ = c.conn.Close()
+}
+func (c *connection) streamOutput(message outbound) bool {
+	for {
+		c.resources.Lock()
+		if c.ctx.Err() != nil {
+			c.resources.Unlock()
+			return false
+		}
+		if c.resourceCount() < launcher.MaxResources {
+			c.output <- message
+			c.queued++
+			c.resources.Unlock()
+			return true
+		}
+		changed := c.resourceChanged
+		c.resources.Unlock()
+		select {
+		case <-c.ctx.Done():
+			return false
+		case <-changed:
+		}
 	}
 }
 func (c *connection) write(message outbound) error {
@@ -215,6 +291,14 @@ func (c *connection) write(message outbound) error {
 		envelope.Kind = "response"
 		message.response.Envelope = envelope
 		frame = *message.response
+	} else if message.delta != nil {
+		envelope.Kind = "text_delta"
+		message.delta.Envelope = envelope
+		frame = *message.delta
+	} else if message.end != nil {
+		envelope.Kind = "text_end"
+		message.end.Envelope = envelope
+		frame = *message.end
 	} else {
 		envelope.Kind = "host_state"
 		message.state.Envelope = envelope
@@ -234,7 +318,11 @@ func (c *connection) write(message outbound) error {
 	return nil
 }
 func (c *connection) respond(request launcher.Request, code launcher.Code, result any) {
-	c.enqueue(outbound{response: &launcher.Response{RPCID: request.RPCID, Code: code, Last: true, Result: result}, operation: request.Operation})
+	response := &launcher.Response{Envelope: launcher.Envelope{Version: launcher.DraftVersion, ConnectionID: c.id, Seq: 1, Kind: "response"}, RPCID: request.RPCID, Code: code, Last: true, Result: result}
+	if _, err := launcher.Encode(*response, request.Operation); err != nil {
+		response.Code, response.Result = refusalCode(err), nil
+	}
+	c.enqueue(outbound{response: response, operation: request.Operation})
 }
 
 type operationHandler func(*connection, launcher.Request)
@@ -275,6 +363,5 @@ func (c *connection) dispatch(request launcher.Request) {
 		c.respond(request, launcher.NotReady, nil)
 		return
 	}
-	// Session operations acquire their real Core dispatcher in S3.
-	c.respond(request, launcher.InvalidCommand, nil)
+	c.dispatchSession(request)
 }

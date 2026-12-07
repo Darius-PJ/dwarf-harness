@@ -170,8 +170,11 @@ func continuationSubmission(owner continuationState, operation string, arguments
 
 // stopContinuation is the single stop edge. Nothing observable in the live
 // scheduler changes until the transition is durably acknowledged.
-func (s *Service) stopContinuation(ctx context.Context, origin ledger.Origin, turn, command uuid.UUID, reason, actor string) (ContinuationReceipt, string, error) {
+func (s *Service) stopContinuation(ctx context.Context, origin ledger.Origin, turn, command uuid.UUID, reason, actor string, expected ...int64) (ContinuationReceipt, string, error) {
 	var receipt ContinuationReceipt
+	if len(expected) > 1 || len(expected) == 1 && expected[0] < 0 {
+		return receipt, "", ErrInvalid
+	}
 	if !validID(command) || reason == "" || !continuationKnownStop(reason) || actor != "owner" && actor != "core" {
 		return receipt, "", ErrInvalid
 	}
@@ -195,6 +198,9 @@ func (s *Service) stopContinuation(ctx context.Context, origin ledger.Origin, tu
 			if match.found {
 				g := match.continuation
 				if g == nil || g.receipt.Submission.Actor != actor || g.receipt.Submission.Origin != origin || g.change.TurnID != turn || g.receipt.Submission.Operation != "owner.stop" || g.change.StopReason != reason {
+					return ErrCommandMismatch
+				}
+				if len(expected) == 1 && g.receipt.Submission.ExpectedVersion != expected[0] {
 					return ErrCommandMismatch
 				}
 				if g.receipt.Outcome != "recorded" {
@@ -224,6 +230,9 @@ func (s *Service) stopContinuation(ctx context.Context, origin ledger.Origin, tu
 				return ErrIntegrity
 			}
 			ended = work.ended
+			if !ended && len(expected) == 1 && owner.Snapshot.Version != expected[0] {
+				return &RevisionError{Expected: uint64(expected[0]), Current: uint64(owner.Snapshot.Version)}
+			}
 			if ended || owner.Snapshot.StopReason != "" {
 				records, err := s.sourceRecords(ctx, reads, []int64{int64(owner.Sequence)}, s.p.through)
 				if err != nil {
@@ -264,8 +273,14 @@ func (s *Service) stopContinuation(ctx context.Context, origin ledger.Origin, tu
 		}
 		sub := continuationSubmission(owner, "owner.stop", a)
 		sub.Actor = actor
+		if len(expected) == 1 {
+			sub.ExpectedVersion = expected[0]
+		}
 		g, err := s.commitContinuation(ctx, command, sub, nil)
 		if errors.Is(err, ErrContinuationStale) {
+			if len(expected) == 1 {
+				return receipt, "", ErrRevision
+			}
 			// A scheduler advance does not invalidate the stop. Re-read the
 			// owner and native ending without releasing the context gate.
 			if attempt == tailAttempts {

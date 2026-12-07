@@ -104,8 +104,9 @@
 // The following argument/result table uses the explicit structs in types.go.
 // With code=ok the listed result is required. Other refusal codes may omit the
 // result; if present it has the same listed shape, except code=held on the
-// three F7 mutations requires HeldResult {eligibility:EligibilityView}. Held
-// is refused before binding and writes no F7 record; it has no binding_sequence.
+// three F7 mutations requires HeldResult {eligibility:EligibilityView,
+// binding_sequence?}. A pre-bind held refusal writes no F7 record and omits the
+// sequence. A held retry of an existing binding retains its actual sequence.
 // Bound mutation results always have a positive, actual binding_sequence.
 //
 //	operation          arguments          result

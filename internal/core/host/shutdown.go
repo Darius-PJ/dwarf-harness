@@ -42,7 +42,12 @@ func (h *Host) drain() {
 	h.mu.Lock()
 	h.closing = true
 	h.mu.Unlock()
-	err := errors.Join(h.listener.StopAccept(), h.composition.Close())
+	err := h.listener.StopAccept()
+	h.submissions.Wait()
+	err = errors.Join(err, h.composition.Close())
+	if err == nil {
+		err = h.owner.RemoveDiscovery(h.dir, h.status.ColonyID, h.status.HostID)
+	}
 	h.mu.Lock()
 	if err != nil {
 		h.transitionLocked("quiescing", 4, launcher.ClosureUnconfirmed)
@@ -84,10 +89,9 @@ linger:
 		}
 	}
 	guard.Stop()
-	// A closure failure retains the discovery hint for previous_host_unclean.
-	// Endpoint cleanup cannot turn a reported terminal result into another
-	// exit outcome. A retained hint is still advisory to the next Claim.
-	_ = h.closeEndpoint(err == nil)
+	// Discovery was retired before lingering. Identity-checked removal cannot
+	// remove the successor's hint after the durable writer lock is released.
+	_ = h.closeEndpoint(false)
 	h.result = err
 	close(h.done)
 }

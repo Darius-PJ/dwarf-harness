@@ -127,6 +127,9 @@ func (s *Service) continuationBinding(ctx context.Context, reads *historyReadSet
 func (s *Service) planContinuation(ctx context.Context, reads *historyReadSet, g *continuationGroup, first uint64) (continuationState, error) {
 	var zero continuationState
 	sub, next, through := g.receipt.Submission, g.change, first-1
+	if err := s.guardLauncherMatch(ctx, reads, commandMatch{command: g.command, continuation: g}, through); err != nil {
+		return zero, err
+	}
 	if !s.p.registeredOrigin(sub.Origin) {
 		return zero, ErrNotBound
 	}

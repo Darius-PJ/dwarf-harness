@@ -39,6 +39,9 @@ func scopedGoldenFixtureAt(t testing.TB, root, chapter string, prefix int) (*ser
 	}
 	if prefix != 0 {
 		dir := filepath.Join("../../../contract/ledger/testdata/f3", chapter)
+		if chapter == "f7/30" {
+			dir = filepath.Join("../../../contract/ledger/testdata", chapter)
+		}
 		log := readTestFile(t, filepath.Join(dir, "log", ledger.SegmentName(1)))
 		lines := bytes.SplitAfter(log, []byte{'\n'})
 		last := commits[prefix-1].Last
@@ -79,6 +82,10 @@ func scopedGoldenCommits(t testing.TB, chapter string) (uuid.UUID, []ledger.Comm
 	if chapter == "139" {
 		colony = uuid.MustParse("019a1390-0000-7000-8000-000000000001")
 	}
+	if chapter == "f7/30" {
+		dir = filepath.Join("../../../contract/ledger/testdata", chapter)
+		colony = uuid.MustParse("019a9000-0000-7000-8000-000000007300")
+	}
 	r, err := ledger.OpenReader(filepath.Join(dir, "log"), ledger.ReadOptions{Colony: colony, Through: ledger.ToEnd, AllTypes: true, Consume: ledger.Consumption{}})
 	if err != nil {
 		t.Fatal(err)
@@ -105,6 +112,9 @@ func buildGoldenSeed(t testing.TB, root, chapter string) {
 	t.Helper()
 	colony, commits := scopedGoldenCommits(t, chapter)
 	dir := filepath.Join("../../../contract/ledger/testdata/f3", chapter)
+	if chapter == "f7/30" {
+		dir = "../../../contract/ledger/testdata/f3/16"
+	}
 	for _, name := range []string{"log", "bodies"} {
 		if err := os.MkdirAll(filepath.Join(root, name), 0o700); err != nil {
 			t.Fatal(err)

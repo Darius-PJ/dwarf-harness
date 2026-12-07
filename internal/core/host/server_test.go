@@ -1,7 +1,10 @@
 package host
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"path/filepath"
 	"testing"
 	"uuid"
@@ -10,6 +13,7 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/ledgerstore"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/localipc"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/terminal"
 )
 
 func TestHandshakeRefusals(t *testing.T) {
@@ -75,5 +79,128 @@ func TestHandshakeRefusals(t *testing.T) {
 				t.Fatalf("handshake = %#v, want %s", message, row.code)
 			}
 		})
+	}
+}
+
+func TestHostDispatch(t *testing.T) {
+	root, settings, binding := compositionFixture(t)
+	host, failure := NewCandidate(root)
+	if failure != nil {
+		t.Fatal(failure)
+	}
+	t.Cleanup(func() {
+		if err := host.Abort(); err != nil {
+			t.Error(err)
+		}
+	})
+	if failure := host.Start(context.Background(), Configuration{Load: func(context.Context, *ledgerstore.Store) (terminal.Settings, bool, error) {
+		return settings, false, nil
+	}}); failure != nil {
+		t.Fatal(failure)
+	}
+	owner, err := localipc.CurrentOwner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := host.Status()
+	discovery, err := owner.ReadDiscovery(root, status.ColonyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := owner.Dial(discovery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	id := uuid.NewV7()
+	hello, err := launcher.Encode(launcher.Hello{Kind: "hello", Versions: []int64{launcher.DraftVersion}, Profile: "base", ColonyID: status.ColonyID, ConnectionID: id}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := localipc.WriteFrame(conn, hello); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := localipc.ReadFrame(conn, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	welcome, err := launcher.Decode(raw, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w, ok := welcome.(launcher.Welcome); !ok || w.State != "ready" {
+		t.Fatalf("welcome: %#v", welcome)
+	}
+	before := host.composition.Store.Durable()
+	next := int64(1)
+	call := func(operation string, args any, scope *launcher.Binding) launcher.Response {
+		t.Helper()
+		request := launcher.Request{Envelope: launcher.Envelope{Version: launcher.DraftVersion, ConnectionID: id, Seq: next, Kind: "request"}, RPCID: next, Operation: operation, Binding: scope, Arguments: args}
+		// json.Marshal can carry an intentionally unknown operation. Production
+		// requests still enter the host's strict decoder through a real pipe.
+		raw, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := localipc.WriteFrame(conn, raw); err != nil {
+			t.Fatal(err)
+		}
+		raw, err = localipc.ReadFrame(conn, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		value, err := launcher.Decode(raw, operation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, ok := value.(launcher.Response)
+		if !ok || response.RPCID != next || response.Seq != next || !response.Last {
+			t.Fatalf("response: %#v", value)
+		}
+		next++
+		return response
+	}
+	list := call("session.list", launcher.SessionList{Limit: 1}, nil)
+	if list.Code != launcher.OK {
+		t.Fatalf("list: %#v", list)
+	}
+	page := list.Result.(launcher.SessionListResult)
+	if len(page.Rows) != 1 || page.Rows[0].AgentID != binding.AgentID || page.Rows[0].ContextID != binding.ContextID {
+		t.Fatalf("enabled views: %#v", page)
+	}
+	row := page.Rows[0]
+	scope := &launcher.Binding{ColonyID: status.ColonyID, AgentID: row.AgentID, SessionID: row.SessionID, ContextID: row.ContextID}
+	contextResult := call("context.status", launcher.ContextStatus{}, scope)
+	if contextResult.Code != launcher.OK {
+		t.Fatalf("context: %#v", contextResult)
+	}
+	view := contextResult.Result.(launcher.ContextView)
+	if view.ContextID != row.ContextID || view.Revision != row.ContextRevision {
+		t.Fatalf("context projection: %#v", view)
+	}
+	unknown := call("unknown.operation", struct{}{}, nil)
+	if unknown.Code != launcher.InvalidCommand || host.composition.Store.Durable() != before {
+		t.Fatalf("unknown operation: %#v", unknown)
+	}
+	if err := localipc.WriteFrame(conn, []byte(`{\"version\":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = localipc.ReadFrame(conn, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := launcher.Decode(raw, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	protocol, ok := value.(launcher.HostState)
+	if !ok || protocol.Code != launcher.ProtocolError {
+		t.Fatalf("malformed frame: %#v", value)
+	}
+	if _, err := localipc.ReadFrame(conn, true); !errors.Is(err, io.EOF) {
+		t.Fatalf("protocol connection did not close: %v", err)
+	}
+	if host.composition.Store.Durable() != before {
+		t.Fatal("read or protocol refusal appended a command")
 	}
 }

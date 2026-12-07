@@ -26,6 +26,8 @@ type Host struct {
 	serving          sync.WaitGroup
 	closing          bool
 	composition      *Composition
+	submitting       map[uuid.UUID]submissionClaim
+	submissions      sync.WaitGroup
 	shutdownID       uuid.UUID
 	shutdownExpected launcher.Expected
 	done             chan struct{}
