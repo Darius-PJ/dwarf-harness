@@ -238,7 +238,7 @@ The workflow [`.github/workflows/check.yml`](.github/workflows/check.yml) runs t
 
 ## Private records
 
-Documents and code comments cite decisions by D-number, such as D45, and build decisions by B-number, such as B3. They also link to `docs/DECISIONS.md` and to evidence under `.scratch/dwarf-harness/*-evidence/`. These refer to the project's private records, which are not published, so those links do not resolve here.
+Documents and code comments cite decisions by D-number, such as D45, and build decisions by B-number, such as B3. They also name `docs/DECISIONS.md`, `docs/CURRENT-RULES.md` and evidence files such as `c3-evidence/ticket-13-evidence.md` in plain text. These are the project's private records, which are not published.
 
 ## Support and contributions
 
