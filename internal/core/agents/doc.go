@@ -173,6 +173,8 @@
 // Session context.status exposes state, reason, version and operation without
 // requiring context.inspect, but omits FirstAction without current inspection
 // of its declared context. Each included turn still needs turn.inspect.
+// Revision, turns, eligibility, service and ThroughSequence are captured in one
+// prepared history phase; a listed turn's status failure still fails the query.
 // On status views, FirstAction's Disposition is authoritative for display:
 // not_admitted, admission_refused, admitted_unbound, bound, terminal or
 // unsupported. A retained historical Refusal does not override a later native
@@ -677,6 +679,35 @@
 // suffix again. Close drains a performing refresh. Since reads at its cursor,
 // opens no Reader at an equal frontier, and uses one additional numeric proof
 // pass only when a whole-commit page cut precedes the captured frontier.
+// A future or mid-commit Since cursor is session.ErrCursorGap, after limit
+// validation. Pure mid-commit errors still match ledger.ErrCursor; a joined
+// read/close failure is not a recoverable gap. Other reader errors are unchanged.
+//
+// The native session snapshot captures one fixed H in a prepared phase:
+// enabled context rows of the bound agent/session, their title and ContextView,
+// pending/bound turns without a committed result at H, every non-ended validation
+// and the ended validation with the greatest request sequence. Contexts sort by
+// ID bytes, turns by bound sequence then ID. Denied turn.inspect keeps the
+// context but removes its turns and latest result; validationAuthorizeLocked
+// and validationViewLocked preserve sealed/obsolete redaction without refreshing
+// visibility or appending records.
+// One full verified read of (0,H] outside Service.mu selects each context's
+// latest runtime.turn_result, not a history of all endings. This costs a full
+// ledger read per call and grows with history. No live text or dispatch path is
+// involved. A second prepared phase catches up and rechecks the binding,
+// enabled set and current turn.inspect, rebuilding its filtered rows from the
+// captured values on every callback rerun. A lost binding fails with no H;
+// disabled contexts disappear and lost inspection removes turn facts. H never
+// changes. Appends before the final capture run enter both head and H; an append
+// during an unlocked history round discards the partial head and reruns capture.
+// Appends after capture are above H and appear only in Since(H).
+// Both phases use the existing bound of two unlocked history resolutions per
+// operation before the locked fallback. Phase 2 is one prepareHistoryLocked
+// call, not necessarily one callback execution. Lock order is Service.mu, then
+// r.mu only for the existing turnView copy, then historyIndex.mu innermost with
+// no I/O. r.mu is released before any cold read; the full scan and return hold
+// none of those locks. Each context row repeats the agent's service view.
+//
 // Post-Submit acknowledgement readbacks retain Service.mu throughout, so the
 // installed effects and caller-owned completion remain atomic. A missing token
 // there is still a locked cold path. Eviction or segment rotation can make a

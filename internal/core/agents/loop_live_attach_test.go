@@ -285,8 +285,11 @@ func testAgentTailPages(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.view.Since(ctx, partial, 128); !errors.Is(err, ledger.ErrCursor) {
-		t.Fatalf("old partial cursor: %v", err)
+	if _, err := f.view.Since(ctx, partial, 128); !errors.Is(err, session.ErrCursorGap) || !errors.Is(err, ledger.ErrCursor) || errors.Is(err, ErrInvalid) {
+		t.Fatalf("partial cursor gap: %v", err)
+	}
+	if _, err := f.view.Since(ctx, through+1, 128); !errors.Is(err, session.ErrCursorGap) || errors.Is(err, ErrInvalid) {
+		t.Fatalf("future cursor gap: %v", err)
 	}
 	if _, err := f.view.Since(ctx, partial, 129); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("limit precedence changed: %v", err)

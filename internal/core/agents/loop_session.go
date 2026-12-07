@@ -148,34 +148,14 @@ func (v *loopSession) Do(ctx context.Context, command session.Command) (session.
 		s.mu.Lock()
 		var view session.ContextView
 		err := s.prepareHistoryLocked(ctx, reads, &ids, true, func(reads *historyReadSet) error {
-			st := s.p.scopes[keyFor(ids, "context")]
-			view = session.ContextView{ContextID: ids.context, Revision: st.revision, ThroughSequence: s.p.through, Turns: []session.TurnView{}}
-			service := s.serviceViewLocked(ids.agent)
-			view.Service = &service
-			for _, turn := range s.p.pendingLoopViews() {
-				if turn.Origin == originOf(ids) && turn.ToolID == (uuid.UUID{}) {
-					view.Turns = append(view.Turns, session.TurnView{TurnID: turn.TurnID})
-				}
-			}
-			return nil
+			var err error
+			view, err = v.contextStatusLocked(ctx, reads, ids)
+			return err
 		})
 		s.mu.Unlock()
 		if err != nil {
 			return result, err
 		}
-		for i, turn := range view.Turns {
-			view.Turns[i], err = v.status(ctx, reads, ids, turn.TurnID)
-			if err != nil {
-				return result, err
-			}
-		}
-		eligibility, err := queryHistory(ctx, s, &ids, func(reads *historyReadSet) (session.EligibilityView, error) {
-			return s.filterEligibility(ctx, reads, originOf(ids), eligibilityView(s.p.agents[ids.agent].eligibility, s.p.through))
-		})
-		if err != nil {
-			return result, err
-		}
-		view.Eligibility = &eligibility
 		return session.CommandResult{CommandID: command.CommandID, Outcome: "ok", Data: view}, nil
 	case session.ValidationRequest:
 		if command.Operation != "validation.request" || command.Expected != nil {
@@ -223,11 +203,23 @@ func (v *loopSession) Do(ctx context.Context, command session.Command) (session.
 	}
 }
 func (v *loopSession) status(ctx context.Context, reads *historyReadSet, ids submissionIDs, id uuid.UUID) (session.TurnView, error) {
-	r, s := v.service.loop, v.service
+	s := v.service
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var view session.TurnView
 	err := s.prepareHistoryLocked(ctx, reads, &ids, true, func(reads *historyReadSet) error {
+		var err error
+		view, err = v.statusLocked(ctx, reads, ids, id)
+		return err
+	})
+	return view, err
+}
+
+// statusLocked runs inside the caller's prepared history phase.
+func (v *loopSession) statusLocked(ctx context.Context, reads *historyReadSet, ids submissionIDs, id uuid.UUID) (session.TurnView, error) {
+	r, s := v.service.loop, v.service
+	var view session.TurnView
+	err := func() error {
 		view = session.TurnView{}
 		target := ledger.Resource{Kind: "context", Binding: ledger.Binding(bindingOf(originOf(ids))), Scope: "context", Slots: []string{}}
 		if _, err := s.loopGrantLocked(ctx, reads, originOf(ids), "turn.inspect", []ledger.Resource{target}, 0); err != nil {
@@ -306,7 +298,7 @@ func (v *loopSession) status(ctx context.Context, reads *historyReadSet, ids sub
 			view.Pending = s.p.remainingContinuationPending(owner.Snapshot.Pending)
 		}
 		return nil
-	})
+	}()
 	view.TurnID = id
 	if view.State == "" {
 		view.State = "recovery_pending"
@@ -316,6 +308,30 @@ func (v *loopSession) status(ctx context.Context, reads *historyReadSet, ids sub
 	}
 	return view, err
 }
+
+func (v *loopSession) contextStatusLocked(ctx context.Context, reads *historyReadSet, ids submissionIDs) (session.ContextView, error) {
+	s := v.service
+	st := s.p.scopes[keyFor(ids, "context")]
+	view := session.ContextView{ContextID: ids.context, Revision: st.revision, ThroughSequence: s.p.through, Turns: []session.TurnView{}}
+	service := s.serviceViewLocked(ids.agent)
+	view.Service = &service
+	for _, turn := range s.p.pendingLoopViews() {
+		if turn.Origin == originOf(ids) && turn.ToolID == (uuid.UUID{}) {
+			status, err := v.statusLocked(ctx, reads, ids, turn.TurnID)
+			if err != nil {
+				return view, err
+			}
+			view.Turns = append(view.Turns, status)
+		}
+	}
+	eligibility, err := s.filterEligibility(ctx, reads, originOf(ids), eligibilityView(s.p.agents[ids.agent].eligibility, s.p.through))
+	if err != nil {
+		return view, err
+	}
+	view.Eligibility = &eligibility
+	return view, nil
+}
+
 func (v *loopSession) cancelTurn(ctx context.Context, reads *historyReadSet, ids submissionIDs, command, id uuid.UUID, expected *session.ExpectedEntity) (session.CommandResult, error) {
 	result := session.CommandResult{CommandID: command, Outcome: "refused", TurnID: id}
 	s := v.service
@@ -391,7 +407,7 @@ func (v *loopSession) Since(ctx context.Context, cursor uint64, limit int) (sess
 		return session.EventPage{}, ErrNotBound
 	}
 	if cursor > through {
-		return session.EventPage{}, ErrInvalid
+		return session.EventPage{}, session.ErrCursorGap
 	}
 	page := session.EventPage{Events: []session.Event{}, ThroughSequence: cursor, Wake: wake}
 	if cursor == through {
@@ -490,6 +506,23 @@ func (v *loopSession) Since(ctx context.Context, cursor uint64, limit int) (sess
 		})
 	}
 	if err != nil {
+		// Only a pure cursor failure is recoverable. A joined read/close
+		// failure keeps its class rather than starting snapshot recovery.
+		cause := err
+		for cause != nil && cause != ledger.ErrCursor {
+			if joined, ok := cause.(interface{ Unwrap() []error }); ok {
+				causes := joined.Unwrap()
+				if len(causes) != 1 {
+					break
+				}
+				cause = causes[0]
+			} else {
+				cause = errors.Unwrap(cause)
+			}
+		}
+		if cause == ledger.ErrCursor {
+			err = errors.Join(session.ErrCursorGap, err)
+		}
 		return session.EventPage{Events: []session.Event{}, ThroughSequence: cursor, Wake: wake}, err
 	}
 	return page, err

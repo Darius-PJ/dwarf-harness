@@ -60,9 +60,27 @@
 // Recovery includes uncovered records, retained live sources and their error
 // class. Known lost membership takes precedence over unsupported causes.
 //
+// Snapshot, SnapshotContext and SnapshotTurn are internal values, not ledger
+// payloads or additions to the Session interface. The native snapshot captures
+// one fixed ThroughSequence and one row per enabled context of the bound agent
+// and execution session, ordered by context ID. Each row has its title,
+// ContextView, latest ended turn, every non-ended validation and the ended
+// validation with the greatest request sequence. Turns are ordered by bound
+// sequence then turn ID, excluding committed results at the captured height.
+// Current turn.inspect is required for turn rows and the latest result; denial
+// keeps the safe context row. Validation views retain their existing released,
+// sealed and obsolete disclosure rules. No private text, tool arguments,
+// provider metadata or raw envelopes are returned. The snapshot writes nothing.
+// Context status captures revision, turns, eligibility and service in one
+// prepared phase at its ThroughSequence. A failed snapshot returns no height;
+// a successful snapshot hands off to Since at that unchanged height.
+//
 // Since pages the committed records of the view's agent and session after a
-// cursor, at most 128 events and 1 MiB per page. Wake closes at the next
-// runtime change, so a reader waits without polling. Identity fields come from
+// cursor, at most 128 events and 1 MiB per page. A future cursor or a cursor
+// inside a commit returns ErrCursorGap, distinct from invalid arguments.
+// Limit validation comes first; real read, close and corruption failures keep
+// their own classes. Wake closes at the next runtime change, so a reader waits
+// without polling. Identity fields come from
 // the recorded effect, never from the view. Event types are turn.started,
 // tool.started, tool.finished, tool.output (a result-object reference, never
 // result bytes), usage, and turn.finished, turn.cancelled or turn.failed;

@@ -10,6 +10,7 @@ import (
 
 var (
 	ErrReattachRequired = errors.New("session: reattach required")
+	ErrCursorGap        = errors.New("session: cursor gap")
 	ErrFinished         = errors.New("session: finished")
 	ErrClosed           = errors.New("session: closed")
 	ErrEligibilityHeld  = errors.New("session: eligibility held")
@@ -253,6 +254,28 @@ type ContextView struct {
 	ThroughSequence uint64           `json:"through_sequence"`
 	Eligibility     *EligibilityView `json:"eligibility,omitempty"`
 	Service         *ServiceView     `json:"service,omitempty"`
+}
+
+// Snapshot is an authorized current head and latest endings at one ledger height.
+type Snapshot struct {
+	ThroughSequence uint64            `json:"through_sequence"`
+	Contexts        []SnapshotContext `json:"contexts"`
+}
+
+type SnapshotContext struct {
+	AgentID            uuid.UUID        `json:"agent_id"`
+	ExecutionSessionID uuid.UUID        `json:"execution_session_id"`
+	ContextID          uuid.UUID        `json:"context_id"`
+	Title              string           `json:"title"`
+	View               ContextView      `json:"view"`
+	LastTurn           *SnapshotTurn    `json:"last_turn,omitempty"`
+	Validations        []ValidationView `json:"validations"`
+}
+
+type SnapshotTurn struct {
+	Sequence uint64                   `json:"sequence"`
+	TurnID   uuid.UUID                `json:"turn_id"`
+	Result   ledger.RuntimeTurnResult `json:"result"`
 }
 
 type Event struct {
