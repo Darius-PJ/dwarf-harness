@@ -36,6 +36,12 @@ const (
 	FailedInterrupted = "interrupted"
 )
 
+// F2-20 validation outcomes and presence rules, proposed for freeze (D125).
+const (
+	FailedValidationFailed      = "validation_failed"
+	FailedValidationUnavailable = "validation_unavailable"
+)
+
 // PromotionAdmitted is the payload of a workspace.promotion_admitted v1
 // record: a checkpoint's receipt and immutable submission. Zero optional
 // fields are absent; every non-zero ID must be a UUIDv7.
@@ -92,6 +98,9 @@ type PromotionFailed struct {
 	Outcome         string    `json:"outcome"` // [a-z][a-z0-9_]*, at most 64 bytes
 	GenerationID    uuid.UUID `json:"generation_id,omitzero"`
 	FailedRequestID uuid.UUID `json:"failed_request_id,omitzero"`
+	// F2-20 optional failure details, proposed for freeze (D125).
+	Reason       string    `json:"reason,omitempty"`
+	ValidationID uuid.UUID `json:"validation_id,omitzero"`
 }
 
 // Encode returns p as a workspace.promotion_admitted v1 payload. Its errors
@@ -247,6 +256,8 @@ func DecodePromotionFailed(payload json.RawMessage) (PromotionFailed, error) {
 		p = PromotionFailed{RequestID: m.id("request_id"), Outcome: m.text("outcome")}
 		p.GenerationID, _ = m.optionalID("generation_id")
 		p.FailedRequestID, _ = m.optionalID("failed_request_id")
+		p.Reason, _ = m.optionalText("reason")
+		p.ValidationID, _ = m.optionalID("validation_id")
 		return p.check()
 	}); err != nil {
 		return PromotionFailed{}, err
@@ -258,13 +269,18 @@ func (p PromotionFailed) check() error {
 	if !isV7(p.RequestID) {
 		return errors.New("request_id is not a UUIDv7")
 	}
-	for _, id := range []uuid.UUID{p.GenerationID, p.FailedRequestID} {
+	for _, id := range []uuid.UUID{p.GenerationID, p.FailedRequestID, p.ValidationID} {
 		if id != (uuid.UUID{}) && !isV7(id) {
 			return errors.New("optional ID is not a UUIDv7")
 		}
 	}
 	if n, ok := dottedTokens(p.Outcome); !ok || n != 1 || len(p.Outcome) > 64 {
 		return errors.New("outcome is not a token of at most 64 bytes")
+	}
+	if p.Reason != "" {
+		if n, ok := dottedTokens(p.Reason); !ok || n != 1 || len(p.Reason) > 64 {
+			return errors.New("reason is not a token of at most 64 bytes")
+		}
 	}
 	switch p.Outcome {
 	case FailedConflict:
@@ -274,6 +290,14 @@ func (p PromotionFailed) check() error {
 	case FailedDependencyFailed:
 		if p.FailedRequestID == (uuid.UUID{}) || p.GenerationID != (uuid.UUID{}) {
 			return errors.New("dependency_failed requires failed_request_id and no generation_id")
+		}
+	case FailedValidationFailed:
+		if p.GenerationID == (uuid.UUID{}) || p.ValidationID == (uuid.UUID{}) || p.Reason == "" || p.FailedRequestID != (uuid.UUID{}) {
+			return errors.New("validation_failed requires generation_id, validation_id and reason, and no failed_request_id")
+		}
+	case FailedValidationUnavailable:
+		if p.Reason == "" || p.FailedRequestID != (uuid.UUID{}) {
+			return errors.New("validation_unavailable requires reason and no failed_request_id")
 		}
 	}
 	return nil

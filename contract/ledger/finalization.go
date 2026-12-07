@@ -30,6 +30,20 @@ type FinalizationIntended struct {
 	TargetTree            string    `json:"target_tree"`
 	FinalizationRules     string    `json:"finalization_rules"`
 	ActivationRecordHash  Digest    `json:"activation_record_hash,omitzero"`
+	// F2-20 witness, proposed for freeze (D125).
+	ValidationWitness *PromotionValidationWitness `json:"validation_witness,omitempty"`
+}
+
+// PromotionValidationWitness binds the immutable run ending, proposed for freeze (D125).
+// Its join is a producer and recovery rule, not a workspace replay projection.
+type PromotionValidationWitness struct {
+	ValidationID  uuid.UUID `json:"validation_id"`
+	EndedSequence int64     `json:"ended_sequence"`
+	EndedHash     Digest    `json:"ended_hash"`
+}
+
+func readPromotionValidationWitness(m *members) PromotionValidationWitness {
+	return PromotionValidationWitness{m.id("validation_id"), m.nat("ended_sequence", true), m.digest("ended_hash")}
 }
 
 // PromotionAccepted is the payload of a workspace.promotion_accepted v1
@@ -77,6 +91,7 @@ func DecodeFinalizationIntended(payload json.RawMessage) (FinalizationIntended, 
 		}
 		p.PredecessorWitnessSeq, _ = m.optionalNat("predecessor_witness_seq")
 		p.ActivationRecordHash, _ = m.optionalDigest("activation_record_hash")
+		p.ValidationWitness = optionalObject(m, "validation_witness", readPromotionValidationWitness)
 		return p.check()
 	}); err != nil {
 		return FinalizationIntended{}, err
@@ -102,6 +117,9 @@ func (p FinalizationIntended) check() error {
 		return errors.New("target_tree equals predecessor_tree")
 	case !validIntegrationRules(p.FinalizationRules):
 		return errors.New("finalization_rules does not match the versioned rules grammar")
+	}
+	if w := p.ValidationWitness; w != nil && (!isV7(w.ValidationID) || w.EndedSequence <= 0 || w.EndedHash == (Digest{})) {
+		return errors.New("invalid validation_witness")
 	}
 	return nil
 }
