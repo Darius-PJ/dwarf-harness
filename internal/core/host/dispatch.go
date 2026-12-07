@@ -290,10 +290,23 @@ func (c *connection) submit(r launcher.Request) {
 	h.submitting[r.CommandID] = submissionClaim{principal, digest}
 	h.submissions.Add(1)
 	h.mu.Unlock()
-	defer func() { h.mu.Lock(); delete(h.submitting, r.CommandID); h.mu.Unlock(); h.submissions.Done() }()
+	claimHeld := true
+	releaseClaim := func() {
+		if !claimHeld {
+			return
+		}
+		h.mu.Lock()
+		delete(h.submitting, r.CommandID)
+		claimHeld = false
+		h.mu.Unlock()
+	}
+	defer h.submissions.Done()
+	defer releaseClaim()
 	// A connection owns delivery only. Its cancellation cannot kill an accepted
 	// mutation or erase the host's claim before native acceptance is observed.
 	result, err := h.composition.Service.SubmitLauncher(context.Background(), principal, meaning)
+	// The claim describes the native call, not response delivery.
+	releaseClaim()
 	code := refusalCode(err)
 	if result.State == "admitted_unbound" {
 		code = launcher.RecoveryPending
