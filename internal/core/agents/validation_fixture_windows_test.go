@@ -248,7 +248,7 @@ func validationJSON(t *testing.T, value any) []byte {
 	return raw
 }
 
-func (f *validationFixture) activate(t *testing.T) {
+func (f *validationFixture) activate(t *testing.T, policyFiles ...string) {
 	t.Helper()
 	// Set the active-policy precondition in place of Core's activation switch.
 	artifacts := map[ledger.Digest][]byte{}
@@ -265,11 +265,15 @@ func (f *validationFixture) activate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Two observations are the minimum that distinguish F2 from a flaky F1:
+	// By default, two observations distinguish F2 from a flaky F1:
 	// (1/20)^2 < 1-99/100, whereas one observation is insufficient.
+	policyFile := "testdata/validation-policy.json"
+	if len(policyFiles) != 0 {
+		policyFile = policyFiles[0]
+	}
 	target := workspace.ActivationTarget{
 		FieldLawSHA256:       add(readTestFile(t, "../../../contract/law/testdata/law/v1/minimal.json")),
-		ValidationPolicyHash: add(readTestFile(t, "testdata/validation-policy.json")),
+		ValidationPolicyHash: add(readTestFile(t, policyFile)),
 		WorkspacePolicies:    []ledger.WorkspacePolicy{{WorkspaceID: f.registered.ID, CheckPolicyHash: add(checks), EnvironmentPolicyHash: add(environments)}},
 	}
 	request := workspace.ActivationRequest{RequestID: uuid.NewV7(), OwnerApprovalID: uuid.NewV7(), Actor: ledger.ActorOwner, Target: target, Schedule: workspace.ActivationSchedule{Mode: ledger.ScheduleImmediate}, Artifacts: artifacts}

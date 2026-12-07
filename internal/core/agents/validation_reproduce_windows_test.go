@@ -118,7 +118,8 @@ func TestValidationIncidentBudget(t *testing.T) {
 	marker := filepath.Join(testRoot(t), "observed")
 	source := fmt.Sprintf("package check\nimport(\"os\";\"testing\")\nfunc TestRequired(t *testing.T){f,e:=os.OpenFile(%q,os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600);if e==nil{f.Close();t.Error(\"initial failure\")}else if os.IsExist(e){select{}}else{t.Fatal(e)}}\n", marker)
 	f := newValidationFixture(t, []string{source}, false, nil)
-	f.activate(t)
+	// Queue two attempts of one check so cancellation must deduplicate its ID.
+	f.activate(t, "../../../contract/law/testdata/validation-policy/v1/policy.json")
 	f.attach(t, true)
 	beforePaid := serviceCountRecords(t, f.service, ledger.TypeRuntimePaidResult)
 	initial := validationCanonicalFailure(t, f)
@@ -140,7 +141,7 @@ func TestValidationIncidentBudget(t *testing.T) {
 		t.Fatalf("failure scheduled work: incidents=%d requests=%d evidence=%d", len(incidents), requests, len(evidence))
 	}
 	for _, e := range evidence {
-		if e.FailureGrade != "F1" || e.RequiredCount != 2 || e.FailureCount != 1 || !e.Canonical {
+		if e.FailureGrade != "F1" || e.RequiredCount != 3 || e.FailureCount != 1 || !e.Canonical {
 			t.Fatalf("F1 evidence: %+v", e)
 		}
 	}
@@ -154,10 +155,10 @@ func TestValidationIncidentBudget(t *testing.T) {
 	}
 	args := validationReproductionArgs(initial, "same_subject")
 	validationReproductionRefused(t, f, args, "incident_executions_unset")
-	cap := int64(1)
+	cap := int64(2)
 	validationReopen(t, f, &cap)
 	validationReproductionRefused(t, f, args, "budget_exhausted")
-	cap = 2
+	cap = 3
 	validationReopen(t, f, &cap)
 	stale := args
 	stale.ExpectedIncidentVersion++
@@ -193,7 +194,7 @@ func TestValidationIncidentBudget(t *testing.T) {
 	f.service.mu.Lock()
 	incident := f.service.p.validation.incidents[initial.Incident.IncidentID]
 	f.service.mu.Unlock()
-	if incident.charged != 2 || incident.version != 2 {
+	if incident.charged != 3 || incident.version != 2 {
 		t.Fatalf("cancelled reservation was refunded or changed on reopen: %+v", incident)
 	}
 
