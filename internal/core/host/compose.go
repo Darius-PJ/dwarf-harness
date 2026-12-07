@@ -136,9 +136,7 @@ func (c *Composition) OpenWorkspace(ctx context.Context) *Failure {
 		return c.failure("workspace", agents.ErrInvalid)
 	}
 	profile := workspace.ProvisionalCapacityProfile()
-	if !c.managed {
-		profile.Validation = c.Settings.ValidationCapacity
-	}
+	profile.Validation = c.Settings.ValidationCapacity
 	cfg := workspace.Config{Capacity: &profile}
 	var err error
 	if workspaceOpenOverride != nil {
@@ -183,16 +181,14 @@ func (c *Composition) RecoverValidations(ctx context.Context) *Failure {
 		return c.failure("validation recovery", agents.ErrInvalid)
 	}
 	profile := workspace.ProvisionalCapacityProfile()
-	if !c.managed {
-		profile.Validation = c.Settings.ValidationCapacity
-	}
+	profile.Validation = c.Settings.ValidationCapacity
 	if err := c.Service.AttachValidations(ctx, agents.ValidationOptions{Workspace: c.Workspace, Capacity: &profile}); err != nil {
 		return c.failure("validation recovery", err)
 	}
 	var disabled string
 	switch c.Service.ValidationStartupReason() {
 	case "validation_disabled":
-		disabled = "validation_disabled (validation_capacity); configure validation_capacity to enable validation"
+		disabled = "validation_disabled (validation_capacity); use startup set for a managed colony or configure validation_capacity in the legacy settings file"
 	case "unsupported_platform":
 		disabled = "unsupported_platform; restart Core on a supported platform"
 	}

@@ -255,6 +255,23 @@ func Review(ctx context.Context, services Services, directory, operation string,
 			}
 			add("workspace.inputs", Target{Kind: "workspace", ID: input.WorkspaceID}, w.Revision, nil, workspaceArguments{proposal, digest})
 		}
+	case "startup set":
+		var input struct {
+			ExpectedRevision *int64 `json:"expected_revision"`
+			Settings         []byte `json:"settings_base64"`
+		}
+		if err = decode(raw, &input); err != nil {
+			break
+		}
+		if _, err = DecodeHostSettings(input.Settings); err != nil {
+			break
+		}
+		if *input.ExpectedRevision != state.StartupRevision {
+			err = fail("stale_revision", operation, Target{Kind: "colony", ID: state.ColonyID}, agents.ErrRevision)
+			break
+		}
+		body := artifact(input.Settings)
+		add("startup.set", Target{Kind: "colony", ID: state.ColonyID}, *input.ExpectedRevision, nil, ledger.SetupStartupArguments{SettingsSHA256: body.SHA256, SettingsBytes: body.Bytes})
 	case "checks set":
 		err = reviewChecks(ctx, services, state, raw, &doc)
 	case "agent create":
@@ -470,6 +487,8 @@ func stepValue(step Step) (any, error) {
 		value = &revokeArguments{}
 	case "spend.set":
 		value = &spendArguments{}
+	case "startup.set":
+		value = &ledger.SetupStartupArguments{}
 	case "checks.publish":
 		value = &ledger.SetupChecksArguments{}
 	case "checks.activate":
@@ -518,7 +537,7 @@ func validateDocument(doc ReviewDocument) error {
 	if doc.Format != reviewFormat || doc.Schema != 1 || !filepath.IsAbs(doc.Directory) || len(doc.Steps) == 0 || len(doc.Steps) > 2 {
 		return fail("review_invalid", doc.Operation, Target{}, nil)
 	}
-	want := map[string][]string{"colony create": {"colony.create"}, "workspace register": {"workspace.register"}, "workspace inputs": {"workspace.inputs"}, "agent create": {"agent.register", "context.set"}, "context create": {"context.create", "context.set"}, "context configure": {"context.set"}, "task create": {"task.create"}, "grant issue": {"grant.issue"}, "capacity configure": {"capacity.configure"}, "route set": {"route.set"}, "credential bind": {"credential.bind"}, "credential revoke": {"credential.revoke"}, "spend set": {"spend.set"}, "checks set": {"checks.publish", "checks.activate"}}[doc.Operation]
+	want := map[string][]string{"colony create": {"colony.create"}, "workspace register": {"workspace.register"}, "workspace inputs": {"workspace.inputs"}, "agent create": {"agent.register", "context.set"}, "context create": {"context.create", "context.set"}, "context configure": {"context.set"}, "task create": {"task.create"}, "grant issue": {"grant.issue"}, "capacity configure": {"capacity.configure"}, "route set": {"route.set"}, "credential bind": {"credential.bind"}, "credential revoke": {"credential.revoke"}, "spend set": {"spend.set"}, "startup set": {"startup.set"}, "checks set": {"checks.publish", "checks.activate"}}[doc.Operation]
 	if len(want) != len(doc.Steps) {
 		return fail("review_invalid", doc.Operation, Target{}, nil)
 	}
@@ -568,6 +587,9 @@ func validateDocument(doc ReviewDocument) error {
 			valid = valid && step.Origin != nil && step.Target.Kind == "credential" && step.Target.ID != (uuid.UUID{})
 		case *spendArguments:
 			valid = valid && step.Origin != nil && step.Target.Kind == args.Scope.Kind && step.Target.ID == args.Scope.ID
+		case *ledger.SetupStartupArguments:
+			_, e := setupSubmission(step, *args).Encode()
+			valid = valid && step.Origin == nil && e == nil && step.Target.Kind == "colony" && step.Target.ID == doc.ColonyID
 		case *ledger.SetupChecksArguments:
 			_, e := setupSubmission(step, *args).Encode()
 			valid = valid && step.Origin == nil && e == nil && step.Target.Kind == "colony" && step.Target.ID == doc.ColonyID

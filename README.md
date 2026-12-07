@@ -89,6 +89,7 @@ Instructions are limited to 1 MiB and provider profiles to 32 KiB.
 | `credential revoke` | `origin` or an origin selector; `scope_id`, `credential_version` |
 | `spend set` | `origin` or an origin selector; `scope`, `enabled`, `mode`, `usd`, `period_kind`; optional `warning_ppm` |
 | `checks set` | `field_law_file`, `validation_policy_file`, `workspaces`, `schedule`; optional `expected_active_hash`, `remove_workspaces`, `replace` |
+| `startup set` | `expected_revision` (initially 0), `settings_file`; pins the exact host-only settings document |
 
 An explicit `origin` is `{"agent_id":"UUID","context_id":"UUID"}`. For `grant issue`,
 `capacity set`, `spend set` and `credential revoke`, `--agent NAME` selects that
@@ -103,6 +104,20 @@ Money is explicit: `mode` is `finite` with decimal `usd`, or `unlimited` with an
 empty `usd`; `period_kind` is `lifetime`, `utc_day` or `utc_month`. Configure the
 colony's terms first; subsequent scopes must use its period. No grant, capacity
 or spend ceiling is implied by creation.
+
+`startup set` reviews and applies like the other mutations. Its settings file is
+strict `{"schema":1,"validation_capacity":{...}}`; `contexts` and
+`credential_bindings` are forbidden. Capacity requires positive integers for
+`lanes` (at most 4), `queued_jobs`, `jobs_per_pair`, `materialized_bytes`,
+`output_bytes`, `memory_bytes`, `processes`, `cpu_units`, `incident_executions`,
+and `per_job` with the five resource limits, each no larger than its total.
+There are no defaults. Apply uses the approved document bytes and checks the
+startup revision; a later `startup set` takes effect on the next host start.
+
+```text
+dwarf-harness --colony-dir C startup set --input startup.json --review-out startup.review.json
+dwarf-harness --colony-dir C startup set --apply startup.review.json --approve REVIEW_SHA256
+```
 
 For example, an `agent create` input needs no hand-copied identities:
 
@@ -231,11 +246,15 @@ Doctor acquires only the existing lock and reads the verified ledger prefix.
 It reports colony/setup witnesses; registered repositories and process fences;
 active/pending check bodies and holds; every agent/context and task binding;
 every route and active source, including unused ones; grants, capacities, spend
-terms/exposure; and remaining startup prerequisites. Each distinct source
-selection is bound and immediately released without any provider request.
+terms/exposure; and remaining startup prerequisites, including the configured
+validation capacity and startup revision. An absent capacity is informational
+`validation_disabled`; an invalid stored document names its refused member.
+Each distinct source selection is bound and immediately released without any
+provider request.
 
 It never repairs, rebinds a credential version, creates a file or starts a turn.
 Independent sections still run after a finding; blocked sections say `not_run`.
+Legacy colonies stop with the single `legacy_configuration` finding.
 A running host reports `host_running` and `--shutdown`. Refusals and findings
 contain fixed codes, IDs, member names and fixes, not paths, source locators or
 secrets. JSON schema 1 is documented in
@@ -260,8 +279,9 @@ then come only from the ledger. Supplying `--settings`, even an empty file, refu
 `mixed_configuration`: nothing is imported, merged or generated. A managed colony
 without a configured context refuses `setup_required`. Missing routes, tasks,
 grants, capacities and spend terms remain turn prerequisites, not implicit grants
-or reasons to invent configuration at startup. Validation is disabled in this
-build; check publication and doctor are available, but `startup set` is not.
+or reasons to invent configuration at startup. Validation remains disabled until
+an explicit host-capacity document is applied with `startup set`; check publication
+and doctor do not enable it.
 
 Populated colonies without that initial setup record remain explicit legacy mode:
 

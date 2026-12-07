@@ -36,7 +36,7 @@ func runSetup(directory string, externalSettings bool, args []string, out io.Wri
 		"agent create": "agent create", "context create": "context create", "context configure": "context configure",
 		"task create": "task create", "grant issue": "grant issue", "capacity set": "capacity configure",
 		"route set": "route set", "credential bind": "credential bind", "credential revoke": "credential revoke", "spend set": "spend set",
-		"checks set": "checks set", "checks manifest": "checks manifest", "doctor": "doctor",
+		"startup set": "startup set", "checks set": "checks set", "checks manifest": "checks manifest", "doctor": "doctor",
 	}
 	coreOperation, known := operations[operation]
 	if !known {
@@ -332,6 +332,8 @@ func prepareSetupInput(ctx context.Context, services setup.Services, operation s
 		limit := agents.DefaultLimits().MaxObjectBytes
 		if pathKey == "profile_file" {
 			limit = int64(agents.DefaultPaidLimits().MaxProfileBytes)
+		} else if pathKey == "settings_file" {
+			limit = terminal.MaxSettingsBytes
 		}
 		data, err := readCommandFile(path, limit, pathKey, operation)
 		if err != nil {
@@ -389,6 +391,10 @@ func prepareSetupInput(ctx context.Context, services setup.Services, operation s
 			mint(settings, true)
 		}
 		set("settings", settings)
+	case "startup set":
+		if err := artifact("settings_file", "settings_base64"); err != nil {
+			return nil, err
+		}
 	case "route set":
 		if err := artifact("profile_file", "profile_base64"); err != nil {
 			return nil, err

@@ -147,6 +147,8 @@ func commandForOperation(operation string) string {
 		return "credential revoke"
 	case "spend.set":
 		return "spend set"
+	case "startup.set":
+		return "startup set"
 	case "checks.publish", "checks.activate":
 		return "checks set"
 	default:

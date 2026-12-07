@@ -145,6 +145,73 @@ func TestSetupTerminalOnly(t *testing.T) {
 	if code, output := h.start(t); code == 0 || !strings.Contains(output, "setup_required") {
 		t.Fatalf("empty startup exit=%d %s", code, output)
 	}
+	stray := filepath.Join(h.root, "stray-origin.json")
+	setupWrite(t, stray, []byte(`{"origin":"Scout"}`))
+	code, output := h.command(t, "colony", "create", "--input", stray, "--review-out", filepath.Join(h.root, "stray.review.json"), "--json")
+	var refusal setup.Failure
+	if err := terminal.DecodeObject([]byte(output), setup.MaxReviewBytes, &refusal); err != nil || code != 2 || refusal.Code != "review_invalid" || refusal.Path != "origin" {
+		t.Fatalf("stray origin was not refused: %s; %v", output, err)
+	}
+
+	hostSettings := []byte(`{
+  "schema": 1,
+  "validation_capacity": {
+    "lanes": 1, "queued_jobs": 4, "jobs_per_pair": 2,
+    "materialized_bytes": 2097152, "output_bytes": 131072,
+    "memory_bytes": 536870912, "processes": 4, "cpu_units": 2,
+    "per_job": {"materialized_bytes":1048576,"output_bytes":65536,"memory_bytes":268435456,"processes":2,"cpu_units":1},
+    "incident_executions": 12
+  }
+}
+`)
+	settingsPath := filepath.Join(h.root, "host-settings.json")
+	setupWrite(t, settingsPath, hostSettings)
+	startupInput := map[string]any{"expected_revision": 0, "settings_file": "host-settings.json"}
+	startup := h.review(t, "startup set", startupInput)
+	stale := h.review(t, "startup set", startupInput)
+	initial, _ := h.snapshot(t)
+	setupWrite(t, settingsPath, bytes.Replace(hostSettings, []byte(`"lanes": 1`), []byte(`"lanes": 0`), 1))
+	invalidInput := filepath.Join(h.root, "invalid-startup.json")
+	setupWrite(t, invalidInput, setupJSON(t, startupInput))
+	code, output = h.command(t, "startup", "set", "--input", invalidInput, "--review-out", filepath.Join(h.root, "invalid-startup.review.json"), "--json")
+	if err := terminal.DecodeObject([]byte(output), setup.MaxReviewBytes, &refusal); err != nil || code != 2 || refusal.Code != "review_invalid" || refusal.Path != "validation_capacity.lanes" {
+		t.Fatalf("capacity refusal omitted the member: %s; %v", output, err)
+	}
+	unchanged, _ := h.snapshot(t)
+	if unchanged.ThroughSequence != initial.ThroughSequence {
+		t.Fatal("invalid capacity appended a record")
+	}
+	// Apply the reviewed bytes, not the now-invalid external document.
+	h.apply(t, startup)
+	applied, _ := h.snapshot(t)
+	if applied.StartupRevision != 1 || applied.Startup == nil || applied.Startup.SettingsSHA256 != ledger.Digest(sha256.Sum256(hostSettings)) || applied.Startup.SettingsBytes != int64(len(hostSettings)) {
+		t.Fatal("startup did not retain the exact approved document at revision 1")
+	}
+	h.apply(t, startup)
+	staleDoc := setupDocument(t, stale)
+	code, output = h.command(t, "startup", "set", "--apply", stale, "--approve", staleDoc.ReviewSHA256.String(), "--json")
+	if err := terminal.DecodeObject([]byte(output), setup.MaxReviewBytes, &refusal); err != nil || code == 0 || refusal.Code != "stale_revision" {
+		t.Fatalf("stale startup revision was not refused: %s; %v", output, err)
+	}
+	unchanged, _ = h.snapshot(t)
+	if unchanged.ThroughSequence != applied.ThroughSequence {
+		t.Fatal("startup retry or stale revision appended a record")
+	}
+	_, output = h.command(t, "doctor", "--json")
+	var report setup.DoctorReport
+	if err := terminal.DecodeObject([]byte(output), setup.MaxReviewBytes, &report); err != nil {
+		t.Fatal(err)
+	}
+	foundCapacity := false
+	for _, finding := range report.Findings {
+		if finding.Code == "validation_capacity_configured" && finding.Revision == 1 && finding.Capacity != nil && finding.Capacity.Validation != nil {
+			capacity := finding.Capacity.Validation
+			foundCapacity = capacity.Lanes == 1 && capacity.QueuedJobs == 4 && capacity.JobsPerPair == 2 && capacity.MaterializedBytes == 2097152 && capacity.OutputBytes == 131072 && capacity.MemoryBytes == 536870912 && capacity.Processes == 4 && capacity.CPUUnits == 2 && capacity.PerJob.MaterializedBytes == 1048576 && capacity.PerJob.OutputBytes == 65536 && capacity.PerJob.MemoryBytes == 268435456 && capacity.PerJob.Processes == 2 && capacity.PerJob.CPUUnits == 1 && capacity.IncidentExecutions != nil && *capacity.IncidentExecutions == 12
+		}
+	}
+	if !foundCapacity {
+		t.Fatalf("doctor omitted the configured startup capacity: %s", output)
+	}
 	terminalChecks(t, h)
 	setupWrite(t, filepath.Join(h.root, "profile.json"), setupProfile(t))
 	source := "DWARF_TERMINAL_ONLY_" + strings.ReplaceAll(uuid.NewV7().String(), "-", "_")
@@ -193,6 +260,9 @@ func TestSetupTerminalOnly(t *testing.T) {
 		}
 		if code != 0 {
 			t.Fatalf("terminal exit=%d %s", code, out.String())
+		}
+		if strings.Contains(out.String(), "validation_disabled") {
+			t.Fatal("managed startup ignored the configured validation capacity")
 		}
 		for _, c := range before.Contexts {
 			found := false

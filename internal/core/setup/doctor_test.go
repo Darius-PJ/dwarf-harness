@@ -16,6 +16,7 @@ import (
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/agents"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/ledgerstore"
 )
 
@@ -99,12 +100,24 @@ func TestSetupDoctorReadOnly(t *testing.T) {
 	applyFor(t, f, reviewFor(t, f, "route set", RouteInput{Origin: origin, RouteID: unusedRoute, CredentialScopeID: unusedScope, Enabled: true, Profile: profile}))
 	applyFor(t, f, reviewFor(t, f, "credential bind", CredentialInput{Origin: origin, ScopeID: unusedScope, Provider: "anthropic", SourceKind: "environment", SourceLocator: source}))
 	applyFor(t, f, reviewFor(t, f, "spend set", SpendInput{Origin: origin, Scope: ledger.PaidScope{Kind: "credential", ID: unusedScope}, Enabled: true, Mode: "unlimited", PeriodKind: "lifetime"}))
+	hostSettings := []byte(`{"schema":1,"validation_capacity":{"lanes":1,"queued_jobs":4,"jobs_per_pair":2,"materialized_bytes":2097152,"output_bytes":131072,"memory_bytes":536870912,"processes":4,"cpu_units":2,"per_job":{"materialized_bytes":1048576,"output_bytes":65536,"memory_bytes":268435456,"processes":2,"cpu_units":1},"incident_executions":12}}`)
+	applyFor(t, f, reviewFor(t, f, "startup set", map[string]any{"expected_revision": 0, "settings_base64": hostSettings}))
 	through := f.services.Store.Durable()
 	f.close(t)
 	beforeColony, beforeRepo := setupTree(t, f.dir), setupTree(t, repo)
 	report := Doctor(ctx, f.dir, time.Now())
 	if report.Status != "sound" || report.ThroughSequence != through {
 		t.Fatalf("doctor: %+v", report)
+	}
+	foundCapacity := false
+	for _, finding := range report.Findings {
+		if finding.Code == "validation_capacity_configured" && finding.Revision == 1 && finding.Capacity != nil && finding.Capacity.Validation != nil {
+			capacity := finding.Capacity.Validation
+			foundCapacity = capacity.Lanes == 1 && capacity.IncidentExecutions != nil && *capacity.IncidentExecutions == 12
+		}
+	}
+	if !foundCapacity {
+		t.Fatal("read-only doctor omitted configured validation capacity")
 	}
 	for _, target := range []uuid.UUID{origin.AgentID, origin.ContextID, settings.RouteID, settings.CredentialScopeID, unusedRoute, unusedScope, checks.Workspaces[0].WorkspaceID} {
 		found := false
@@ -220,11 +233,66 @@ func TestSetupDoctorReadOnly(t *testing.T) {
 	missing = Doctor(ctx, f.dir, time.Now())
 	found = false
 	for _, finding := range missing.Findings {
-		if finding.TargetID == checks.Workspaces[0].WorkspaceID && finding.Code == "check_artifact_invalid" && finding.FixCommand == "checks set" {
+		if finding.TargetID == checks.Workspaces[0].WorkspaceID && finding.Code == "check_body_missing" && finding.FixCommand == "checks set" {
 			found = true
 		}
 	}
 	if missing.Status == "sound" || !found || !reflect.DeepEqual(damaged, setupTree(t, f.dir)) {
 		t.Fatalf("missing check body: %+v", missing)
+	}
+
+	// An opaque historical pin can be structurally valid but invalid for this
+	// host. Doctor names the shared decoder's member without rewriting it.
+	store, _, err := ledgerstore.Open(f.dir, ledger.Defined())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	state, err := Load(ctx, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalid := bytes.Replace(hostSettings, []byte(`"lanes":1`), []byte(`"lanes":0`), 1)
+	digest = ledger.Digest(sha256.Sum256(invalid))
+	sub := ledger.SetupSubmission{Schema: 12, Actor: "owner", Operation: "startup.set", Target: ledger.SetupTarget{Kind: "colony", ID: state.ColonyID}, ExpectedRevision: 1, Arguments: ledger.SetupStartupArguments{SettingsSHA256: digest, SettingsBytes: int64(len(invalid))}}
+	if _, err := submitSetup(ctx, store, state, uuid.NewV7(), sub, map[ledger.Digest][]byte{digest: invalid}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	damaged = setupTree(t, f.dir)
+	report = Doctor(ctx, f.dir, time.Now())
+	found = false
+	for _, finding := range report.Findings {
+		if finding.Code == "validation_capacity_invalid" && finding.Severity == "error" && finding.Member == "validation_capacity.lanes" {
+			found = true
+		}
+	}
+	if !found || !reflect.DeepEqual(damaged, setupTree(t, f.dir)) {
+		t.Fatal("invalid stored capacity was not diagnosed read-only")
+	}
+
+	legacyDir := filepath.Join(t.TempDir(), "legacy")
+	legacy, err := ledgerstore.Create(legacyDir, ledger.Defined())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacy.Close()
+	service, _, err := agents.Open(ctx, legacy, legacyDir, agents.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	if _, err := service.RegisterAgent(ctx, agents.AgentRegistration{CommandID: uuid.NewV7(), AgentID: uuid.NewV7(), SessionID: uuid.NewV7(), ContextID: uuid.NewV7(), Directory: "Legacy", AgentMarkdown: []byte("Legacy instructions")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(service.Close(), legacy.Close()); err != nil {
+		t.Fatal(err)
+	}
+	beforeLegacy := setupTree(t, legacyDir)
+	report = Doctor(ctx, legacyDir, time.Now())
+	if report.Status != "problems" || len(report.Findings) != 1 || report.Findings[0].Code != "legacy_configuration" || !reflect.DeepEqual(beforeLegacy, setupTree(t, legacyDir)) {
+		t.Fatalf("legacy doctor did not stop read-only: %+v", report)
 	}
 }

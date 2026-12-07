@@ -3,8 +3,12 @@ package setup
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
+	"errors"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/terminal"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/workspace"
 )
 
 // Configuration is the early-start selection. The host decodes HostSettings
@@ -52,4 +56,34 @@ func LoadConfiguration(ctx context.Context, store setupReader, external []byte) 
 		out.HostSettings = body
 	}
 	return out, nil
+}
+
+// DecodeHostSettings decodes the pinned host-only document. Capacity validation
+// is shared with legacy settings; managed setup additionally requires the
+// owner's explicit incident cap. An absent document is handled by the caller.
+func DecodeHostSettings(raw []byte) (terminal.Settings, error) {
+	var document struct {
+		Schema             int             `json:"schema"`
+		ValidationCapacity json.RawMessage `json:"validation_capacity"`
+	}
+	err := terminal.DecodeObject(raw, terminal.MaxSettingsBytes, &document)
+	if err == nil && document.Schema != 1 {
+		err = &terminal.RefusalError{Kind: terminal.ErrSettings, Path: "schema", Allowed: "1"}
+	}
+	var capacity workspace.ValidationCapacity
+	if err == nil {
+		capacity, err = terminal.DecodeValidationCapacity(document.ValidationCapacity)
+	}
+	if err == nil && capacity.IncidentExecutions == nil {
+		err = &terminal.RefusalError{Kind: terminal.ErrSettings, Path: "validation_capacity.incident_executions", Allowed: "an explicit positive integer"}
+	}
+	if err != nil {
+		failure := fail("review_invalid", "startup set", Target{}, err).(*Failure)
+		var refusal *terminal.RefusalError
+		if errors.As(err, &refusal) {
+			failure.Path = refusal.Path
+		}
+		return terminal.Settings{}, failure
+	}
+	return terminal.Settings{ValidationCapacity: &capacity}, nil
 }

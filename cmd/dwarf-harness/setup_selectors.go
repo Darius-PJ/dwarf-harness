@@ -38,6 +38,9 @@ func prepareNamedSetupInput(ctx context.Context, services setup.Services, operat
 		return commandFailure("review_invalid", member, operation+" --input --review-out", setup.Target{})
 	}
 	binding := func(raw json.RawMessage) (json.RawMessage, error) {
+		if services.Agents == nil {
+			return nil, invalid("origin")
+		}
 		var text string
 		if json.Unmarshal(raw, &text) == nil {
 			var b agents.Binding

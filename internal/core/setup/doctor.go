@@ -48,11 +48,12 @@ type DoctorFinding struct {
 }
 
 type DoctorCapacity struct {
-	Limits    ledger.Capacity  `json:"limits"`
-	Held      agents.Exposure  `json:"held"`
-	Used      agents.Exposure  `json:"used"`
-	Available *agents.Exposure `json:"available,omitempty"`
-	Band      string           `json:"band"`
+	Limits     *ledger.Capacity              `json:"limits,omitempty"`
+	Held       *agents.Exposure              `json:"held,omitempty"`
+	Used       *agents.Exposure              `json:"used,omitempty"`
+	Available  *agents.Exposure              `json:"available,omitempty"`
+	Band       string                        `json:"band,omitempty"`
+	Validation *workspace.ValidationCapacity `json:"validation,omitempty"`
 }
 
 type DoctorSpend struct {
@@ -75,7 +76,8 @@ func (r *DoctorReport) blocked(section int, prerequisite string) {
 }
 func (r *DoctorReport) finish() {
 	r.Status = "sound"
-	for section := 1; section <= 7; section++ {
+	legacy := len(r.Findings) == 1 && r.Findings[0].Code == "legacy_configuration"
+	for section := 1; !legacy && section <= 7; section++ {
 		if !slices.ContainsFunc(r.Findings, func(f DoctorFinding) bool { return f.Section == section }) {
 			r.blocked(section, "inspection")
 		}
@@ -150,23 +152,23 @@ func Doctor(ctx context.Context, directory string, observed time.Time) (report D
 		}
 	}()
 	report.ColonyID, report.ThroughSequence = store.Colony(), store.Durable()
-	if recovery.TruncatedBytes != 0 {
-		report.add(1, "colony", report.ColonyID, "startup_recovery_required", "error", "log", "--host --no-terminal")
-	}
 	state, err := Load(ctx, store)
 	configurationReady := err == nil && state.Managed
 	if err != nil {
 		report.add(1, "colony", report.ColonyID, "setup_integrity", "error", "setup", "doctor")
 		state = State{ColonyID: report.ColonyID, ThroughSequence: report.ThroughSequence}
 	} else if !state.Managed {
-		code, fix := "legacy_configuration", "--settings"
-		if state.ThroughSequence == 0 {
-			code, fix = "creation_incomplete", "colony create --apply --approve"
+		if state.ThroughSequence != 0 {
+			report.add(1, "colony", report.ColonyID, "legacy_configuration", "error", "configuration", "--settings")
+			return
 		}
-		report.add(1, "colony", report.ColonyID, code, "error", "configuration", fix)
+		report.add(1, "colony", report.ColonyID, "creation_incomplete", "error", "configuration", "colony create --apply --approve")
 	} else {
 		report.add(1, "colony", report.ColonyID, "colony_verified", "info", "setup", "doctor")
 		doctorWitnesses(&report, state)
+	}
+	if recovery.TruncatedBytes != 0 {
+		report.add(1, "colony", report.ColonyID, "startup_recovery_required", "error", "log", "--host --no-terminal")
 	}
 	ws, err := workspace.InspectState(ctx, store, directory)
 	if err != nil {
@@ -216,10 +218,35 @@ func Doctor(ctx context.Context, directory string, observed time.Time) (report D
 	if runtime.GOOS != "windows" {
 		report.add(7, "colony", report.ColonyID, "process_proof_unsupported", "info", "process_proof", "doctor")
 	}
-	// Validation is not enabled in this build. Its capacity check belongs here
-	// when startup consumes an explicit validation-capacity configuration.
-	report.add(7, "colony", report.ColonyID, "validation_disabled", "info", "validation", "doctor")
+	if configurationReady {
+		doctorValidationCapacity(ctx, &report, store, state)
+	}
 	return
+}
+
+func doctorValidationCapacity(ctx context.Context, report *DoctorReport, store setupReader, state State) {
+	if state.Startup == nil {
+		report.add(7, "colony", report.ColonyID, "validation_disabled", "info", "validation_capacity", "startup set")
+		return
+	}
+	body, err := store.ReadBody(ctx, state.Startup.SettingsSHA256)
+	if err != nil || int64(len(body)) != state.Startup.SettingsBytes || ledger.Digest(sha256.Sum256(body)) != state.Startup.SettingsSHA256 {
+		report.add(7, "colony", report.ColonyID, "validation_capacity_invalid", "error", "settings_file", "startup set")
+		return
+	}
+	settings, err := DecodeHostSettings(body)
+	if err != nil {
+		member := "validation_capacity"
+		var failure *Failure
+		if errors.As(err, &failure) && failure.Path != "" {
+			member = failure.Path
+		}
+		report.add(7, "colony", report.ColonyID, "validation_capacity_invalid", "error", member, "startup set")
+		return
+	}
+	finding := report.add(7, "colony", report.ColonyID, "validation_capacity_configured", "info", "validation_capacity", "doctor")
+	finding.Revision = uint64(state.StartupRevision)
+	finding.Capacity = &DoctorCapacity{Validation: settings.ValidationCapacity}
 }
 
 func doctorStorageCause(err error) (string, string) {
@@ -304,13 +331,20 @@ func doctorChecks(ctx context.Context, report *DoctorReport, store setupReader, 
 
 func doctorCheckTarget(ctx context.Context, report *DoctorReport, store setupReader, target workspace.ActivationTarget) {
 	bodies := map[ledger.Digest][]byte{}
+	incomplete := false
 	read := func(digest ledger.Digest, id uuid.UUID, member string) []byte {
 		if body, ok := bodies[digest]; ok {
 			return body
 		}
 		body, err := store.ReadBody(ctx, digest)
 		if err != nil || ledger.Digest(sha256.Sum256(body)) != digest {
-			report.add(3, "workspace", id, "check_artifact_invalid", "error", member, "checks set")
+			code := "check_artifact_invalid"
+			var unavailable *ledgerstore.BodyUnavailableError
+			if errors.Is(err, ledgerstore.ErrBodyMissing) || errors.As(err, &unavailable) {
+				code = "check_body_missing"
+			}
+			report.add(3, "workspace", id, code, "error", member, "checks set")
+			incomplete = true
 			return nil
 		}
 		bodies[digest] = body
@@ -319,14 +353,24 @@ func doctorCheckTarget(ctx context.Context, report *DoctorReport, store setupRea
 	read(target.FieldLawSHA256, uuid.UUID{}, "field_law")
 	read(target.ValidationPolicyHash, uuid.UUID{}, "validation_policy")
 	for _, p := range target.WorkspacePolicies {
-		checks, _, err := ledger.LoadWorkspaceChecks(read(p.CheckPolicyHash, p.WorkspaceID, "checks"))
-		if err != nil {
-			report.add(3, "workspace", p.WorkspaceID, "check_artifact_invalid", "error", "checks", "checks set")
+		checkBody := read(p.CheckPolicyHash, p.WorkspaceID, "checks")
+		if checkBody == nil {
 			continue
 		}
-		env, _, err := ledger.LoadEnvironmentPolicy(read(p.EnvironmentPolicyHash, p.WorkspaceID, "environment"))
+		checks, _, err := ledger.LoadWorkspaceChecks(checkBody)
+		if err != nil {
+			report.add(3, "workspace", p.WorkspaceID, "check_artifact_invalid", "error", "checks", "checks set")
+			incomplete = true
+			continue
+		}
+		environmentBody := read(p.EnvironmentPolicyHash, p.WorkspaceID, "environment")
+		if environmentBody == nil {
+			continue
+		}
+		env, _, err := ledger.LoadEnvironmentPolicy(environmentBody)
 		if err != nil {
 			report.add(3, "workspace", p.WorkspaceID, "check_artifact_invalid", "error", "environment", "checks set")
+			incomplete = true
 			continue
 		}
 		if len(checks.Required) == 0 {
@@ -345,6 +389,9 @@ func doctorCheckTarget(ctx context.Context, report *DoctorReport, store setupRea
 				read(lock.SHA256, p.WorkspaceID, "lock_files")
 			}
 		}
+	}
+	if incomplete {
+		return
 	}
 	args := checksActivationArguments{FieldLawSHA256: target.FieldLawSHA256, ValidationPolicyHash: target.ValidationPolicyHash, WorkspacePolicies: target.WorkspacePolicies}
 	if err := validateChecksArtifacts(args, bodies); err != nil {
@@ -587,7 +634,7 @@ func doctorAuthority(ctx context.Context, report *DoctorReport, state State, ins
 		finding := report.add(6, scope.Kind, scope.ID, code, severity, "capacity", fix)
 		if err == nil && view.Configured {
 			finding.Revision = uint64(view.Version)
-			finding.Capacity = &DoctorCapacity{Limits: view.Limits, Held: view.Held, Used: view.Used, Available: view.Available, Band: view.Band}
+			finding.Capacity = &DoctorCapacity{Limits: &view.Limits, Held: &view.Held, Used: &view.Used, Available: view.Available, Band: view.Band}
 		}
 	}
 	period := ""

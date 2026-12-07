@@ -97,6 +97,18 @@ func Apply(ctx context.Context, services Services, directory string, doc ReviewD
 					receipt, err = submitSetup(ctx, services.Store, state, step.CommandID, sub, nil)
 				}
 			}
+		case *ledger.SetupStartupArguments:
+			sub := setupSubmission(step, *args)
+			var duplicate bool
+			receipt, duplicate, err = existingReceipt(state, step.CommandID, sub)
+			if err == nil && !duplicate {
+				body, exists := artifacts[args.SettingsSHA256]
+				if !exists || len(artifacts) != 1 || int64(len(body)) != args.SettingsBytes {
+					err = fail("review_invalid", doc.Operation, step.Target, nil)
+				} else if _, err = DecodeHostSettings(body); err == nil {
+					receipt, err = submitSetup(ctx, services.Store, state, step.CommandID, sub, artifacts)
+				}
+			}
 		default:
 			receipt, err = applyNative(ctx, services, step, value, artifacts)
 			if err == nil && services.afterNative != nil {

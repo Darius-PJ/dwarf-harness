@@ -42,9 +42,13 @@ func loadStartupConfiguration(ctx context.Context, store *ledgerstore.Store, pat
 		s, err := host.ReadSettings(path)
 		return s, false, err
 	}
-	// This build has no host-settings decoder or validation runner. The opaque
-	// document remains retained; no host capacity is inferred from it.
 	s := terminal.Settings{}
+	if configuration.HostSettings != nil {
+		s, err = setup.DecodeHostSettings(configuration.HostSettings)
+		if err != nil {
+			return terminal.Settings{}, true, err
+		}
+	}
 	for _, c := range configuration.Contexts {
 		s.Contexts = append(s.Contexts, terminal.ConfiguredContext(c.AgentID, c.ContextID, c.Settings))
 	}
