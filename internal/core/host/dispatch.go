@@ -146,6 +146,8 @@ func (c *connection) dispatchSession(r launcher.Request) {
 			command.Arguments = session.ValidationStatus{ValidationID: a.ValidationID}
 		case launcher.ValidationCancel:
 			command.Arguments = session.ValidationCancel{ValidationID: a.ValidationID}
+		case launcher.ValidationReproduce:
+			command.Arguments = session.ValidationReproduce{IncidentID: a.IncidentID, ExpectedIncidentVersion: a.ExpectedIncidentVersion, Mode: a.Mode}
 		case launcher.SessionEvents:
 			c.events(r, view, a)
 			return
@@ -576,6 +578,9 @@ func nativeOutageCursor(v *launcher.ServiceOutageCursor) *session.ServiceOutageC
 }
 func wireValidation(v session.ValidationView) launcher.ValidationView {
 	out := launcher.ValidationView{ValidationID: v.ValidationID, State: v.State, Visibility: v.Visibility, Reason: v.Reason, Gate: v.Gate, NotLaunched: v.NotLaunched}
+	if v.Incident != nil {
+		out.Incident = &launcher.ValidationIncidentView{IncidentID: v.Incident.IncidentID, Version: v.Incident.Version, FailureGrade: v.Incident.FailureGrade}
+	}
 	for _, check := range v.Checks {
 		row := launcher.ValidationCheckView{CheckID: check.CheckID, EnvironmentID: check.EnvironmentID, Outcome: check.Outcome, Reason: check.Reason, MoreNodes: int64(check.MoreNodes)}
 		for _, node := range check.Nodes {

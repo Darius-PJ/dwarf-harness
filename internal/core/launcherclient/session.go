@@ -91,6 +91,8 @@ func (v *view) Do(ctx context.Context, command session.Command) (session.Command
 		request.Arguments = launcher.ValidationStatus(a)
 	case session.ValidationCancel:
 		request.Arguments = launcher.ValidationCancel(a)
+	case session.ValidationReproduce:
+		request.Arguments = launcher.ValidationReproduce{IncidentID: a.IncidentID, ExpectedIncidentVersion: a.ExpectedIncidentVersion, Mode: a.Mode}
 	default:
 		return out, &Refusal{Code: launcher.InvalidCommand}
 	}
@@ -125,7 +127,7 @@ func (v *view) Do(ctx context.Context, command session.Command) (session.Command
 		return out, nil
 	}
 	out.Outcome = "ok"
-	if command.Operation == "validation.request" || command.Operation == "validation.cancel" {
+	if command.Operation == "validation.request" || command.Operation == "validation.cancel" || command.Operation == "validation.reproduce" {
 		out.Outcome = "accepted"
 	}
 	out.Data, err = nativeResult(response.Result)
@@ -217,6 +219,9 @@ func nativeEligibility(p launcher.EligibilityView) (session.EligibilityView, err
 }
 func nativeValidation(p launcher.ValidationView) session.ValidationView {
 	out := session.ValidationView{ValidationID: p.ValidationID, State: p.State, Visibility: p.Visibility, Reason: p.Reason, Gate: p.Gate, NotLaunched: p.NotLaunched}
+	if p.Incident != nil {
+		out.Incident = &session.ValidationIncidentView{IncidentID: p.Incident.IncidentID, Version: p.Incident.Version, FailureGrade: p.Incident.FailureGrade}
+	}
 	for _, c := range p.Checks {
 		check := session.ValidationCheckView{CheckID: c.CheckID, EnvironmentID: c.EnvironmentID, Outcome: c.Outcome, Reason: c.Reason, MoreNodes: int(c.MoreNodes)}
 		for _, node := range c.Nodes {

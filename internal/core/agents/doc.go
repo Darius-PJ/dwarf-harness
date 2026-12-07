@@ -1507,9 +1507,15 @@
 // validation.cancel, not model tools or new grants. Request subjects are the
 // context's own acknowledged observation, a cumulative generation or canonical
 // tree. Current authority precedes global command-ID retry and mutable setup;
-// distinct command IDs always run fresh attempts. Every required check runs in
-// declared order, including checks after an assertion failure. Infrastructure,
-// cancellation or stale-source failures stop the batch and name unlaunched checks.
+// explicit requests with distinct command IDs run fresh attempts. Every required
+// check runs in declared order, including checks after an assertion failure.
+// Infrastructure, cancellation or stale-source failures stop the batch and name
+// unlaunched checks.
+//
+// validation.reproduce also uses Owner Sessions, accepting only an incident ID,
+// expected incident version and same_subject or adjacent mode. It authorizes the
+// origin and reserves the complete retained-source plan against
+// incident_executions before any launch.
 //
 // An activated observation.committed hook runs only after the live turn's
 // durable finish, outside turn locks, on its retained acknowledged observation.

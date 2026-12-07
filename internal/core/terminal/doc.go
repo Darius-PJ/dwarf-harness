@@ -86,6 +86,10 @@
 // {"kind":"generation","request_id":...,"generation_id":...}, or
 // {"kind":"canonical"}. validation.status and validation.cancel take only
 // arguments.validation_id. The closed selector forms reject extra members.
+// /send validation.reproduce takes arguments.incident_id,
+// arguments.expected_incident_version and arguments.mode (same_subject or
+// adjacent), never expected. Released validation status lines include incident_id,
+// incident_version and failure_grade when an incident exists.
 // Request endings print without another status command; failed gates name the
 // check, outcome, reason and at most eight failing required nodes. Hook refusals
 // name the hook and reason. Sealed/obsolete views disclose no verdict or hash.

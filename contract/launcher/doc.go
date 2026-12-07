@@ -104,6 +104,7 @@
 //	validation.request session  yes     absent         native receipt
 //	validation.status  session  no      absent         none
 //	validation.cancel  session  yes     absent         native receipt
+//	validation.reproduce session yes     absent         native receipt
 //
 // Host-scoped calls require the authenticated principal from hello/welcome, not
 // a session binding. Every session row requires its binding. session.list is
@@ -138,6 +139,7 @@
 //	validation.request ValidationRequest  ValidationView
 //	validation.status  ValidationStatus   ValidationView
 //	validation.cancel  ValidationCancel   ValidationView
+//	validation.reproduce ValidationReproduce ValidationView
 //
 // host.watch waits only when after_revision is current. host.shutdown requires
 // the current host_id and ready revision, rejecting a prior incarnation. Its
@@ -212,11 +214,14 @@
 // or an empty source are refused. No Core projection is changed by this draft.
 //
 // ValidationView mirrors the authorized native view field by field. Visibility
-// is sealed, obsolete or released. Unless released, reason, gate, checks and
-// not_launched are forbidden: only validation_id, state and visibility remain.
+// is sealed, obsolete or released. Unless released, reason, gate, checks,
+// not_launched and incident are forbidden: only validation_id, state and
+// visibility remain. An incident carries incident_id, version and failure_grade.
 // ValidationHookRefusal carries only hook_id and reason. Both event kinds carry
 // operation_id when present. Validation mutations use their native command
-// receipts, never an F7-30 binding or a producer revision expectation.
+// receipts, never an F7-30 binding or the wire's expected member.
+// ValidationReproduce carries incident_id, expected_incident_version and mode
+// (same_subject or adjacent). Its version expectation belongs to the incident.
 //
 // # Text, bounds and ownership
 //

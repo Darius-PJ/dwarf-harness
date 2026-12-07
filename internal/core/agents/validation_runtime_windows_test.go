@@ -103,7 +103,7 @@ func TestValidationHook(t *testing.T) {
 	}
 }
 
-const validationBlocking = "package check\nimport(\"os\";\"testing\")\nfunc TestRequired(t *testing.T){if err:=os.WriteFile(\"entered\",[]byte(\"started\"),0600);err!=nil{t.Fatal(err)};select{}}\n"
+const validationBlocking = "package check\nimport(\"os\";\"testing\")\nfunc TestRequired(t *testing.T){if err:=os.WriteFile(\"entered.tmp\",[]byte(\"started\"),0600);err!=nil{t.Fatal(err)};if err:=os.Rename(\"entered.tmp\",\"entered\");err!=nil{t.Fatal(err)};select{}}\n"
 
 func validationEntered(t *testing.T, f *validationFixture, id uuid.UUID) {
 	t.Helper()

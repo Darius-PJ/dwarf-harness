@@ -944,6 +944,10 @@
 // binds the actual admission, current generation and predecessor chain within the
 // generation window. Durable record sequence/hash pairs are read from the ledger,
 // never synthesized. Capture-input revisions are loaded by their recorded hashes.
+// Callers of ResolveRetainedValidationSubject derive every descriptor from a
+// replay-verified F4-17 record or the replay-verified acceptance record, never an
+// owner argument. Its opaque retained subject is guarded by object availability
+// and exact recorded-tree equality, not current-tip freshness.
 //
 // ExportValidationSubject rechecks the opaque descriptor before effects and after
 // copying. It streams full NUL-delimited ls-tree and cat-file --batch contents,

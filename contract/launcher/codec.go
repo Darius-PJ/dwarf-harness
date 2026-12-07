@@ -51,25 +51,26 @@ func operationOf[A, R any](scope Scope, idempotency Idempotency, expected ...str
 }
 
 var operations = map[string]operation{
-	"host.status":        operationOf[HostStatus, HostStatusResult](HostScope, NoIdempotency),
-	"host.watch":         operationOf[HostWatch, HostStatusResult](HostScope, NoIdempotency),
-	"host.shutdown":      operationOf[HostShutdown, HostStatusResult](HostScope, HostIncarnation, "host"),
-	"session.list":       operationOf[SessionList, SessionListResult](HostScope, NoIdempotency),
-	"message.send":       operationOf[MessageSend, MutationResult](SessionScope, LauncherBind, "context"),
-	"turn.cancel":        operationOf[TurnCancel, MutationResult](SessionScope, LauncherBind, "continuation"),
-	"promotion.request":  operationOf[PromotionRequest, MutationResult](SessionScope, LauncherBind, "context"),
-	"turn.status":        operationOf[TurnStatus, TurnView](SessionScope, NoIdempotency),
-	"context.status":     operationOf[ContextStatus, ContextView](SessionScope, NoIdempotency),
-	"session.events":     operationOf[SessionEvents, EventPage](SessionScope, NoIdempotency),
-	"session.wait":       operationOf[SessionWait, EmptyResult](SessionScope, NoIdempotency),
-	"text.attach":        operationOf[TextAttach, TextSnapshotPart](SessionScope, NoIdempotency),
-	"text.close":         operationOf[TextClose, EmptyResult](SessionScope, NoIdempotency),
-	"text.final":         operationOf[TextFinal, TextPart](SessionScope, NoIdempotency),
-	"service.status":     operationOf[ServiceStatus, ServiceView](SessionScope, NoIdempotency),
-	"service.outages":    operationOf[ServiceOutages, ServiceOutagePage](SessionScope, NoIdempotency),
-	"validation.request": operationOf[ValidationRequest, ValidationView](SessionScope, NativeReceipt),
-	"validation.status":  operationOf[ValidationStatus, ValidationView](SessionScope, NoIdempotency),
-	"validation.cancel":  operationOf[ValidationCancel, ValidationView](SessionScope, NativeReceipt),
+	"host.status":          operationOf[HostStatus, HostStatusResult](HostScope, NoIdempotency),
+	"host.watch":           operationOf[HostWatch, HostStatusResult](HostScope, NoIdempotency),
+	"host.shutdown":        operationOf[HostShutdown, HostStatusResult](HostScope, HostIncarnation, "host"),
+	"session.list":         operationOf[SessionList, SessionListResult](HostScope, NoIdempotency),
+	"message.send":         operationOf[MessageSend, MutationResult](SessionScope, LauncherBind, "context"),
+	"turn.cancel":          operationOf[TurnCancel, MutationResult](SessionScope, LauncherBind, "continuation"),
+	"promotion.request":    operationOf[PromotionRequest, MutationResult](SessionScope, LauncherBind, "context"),
+	"turn.status":          operationOf[TurnStatus, TurnView](SessionScope, NoIdempotency),
+	"context.status":       operationOf[ContextStatus, ContextView](SessionScope, NoIdempotency),
+	"session.events":       operationOf[SessionEvents, EventPage](SessionScope, NoIdempotency),
+	"session.wait":         operationOf[SessionWait, EmptyResult](SessionScope, NoIdempotency),
+	"text.attach":          operationOf[TextAttach, TextSnapshotPart](SessionScope, NoIdempotency),
+	"text.close":           operationOf[TextClose, EmptyResult](SessionScope, NoIdempotency),
+	"text.final":           operationOf[TextFinal, TextPart](SessionScope, NoIdempotency),
+	"service.status":       operationOf[ServiceStatus, ServiceView](SessionScope, NoIdempotency),
+	"service.outages":      operationOf[ServiceOutages, ServiceOutagePage](SessionScope, NoIdempotency),
+	"validation.request":   operationOf[ValidationRequest, ValidationView](SessionScope, NativeReceipt),
+	"validation.status":    operationOf[ValidationStatus, ValidationView](SessionScope, NoIdempotency),
+	"validation.cancel":    operationOf[ValidationCancel, ValidationView](SessionScope, NativeReceipt),
+	"validation.reproduce": operationOf[ValidationReproduce, ValidationView](SessionScope, NativeReceipt),
 }
 
 func LookupOperation(name string) (OperationSpec, bool) {
@@ -346,7 +347,7 @@ func validateValue(value any) error {
 		return ErrProtocol
 	case ValidationView:
 		if !slices.Contains([]string{"sealed", "obsolete", "released"}, p.Visibility) ||
-			p.Visibility != "released" && (p.Reason != "" || p.Gate != "" || p.Checks != nil || p.NotLaunched != nil) {
+			p.Visibility != "released" && (p.Reason != "" || p.Gate != "" || p.Checks != nil || p.NotLaunched != nil || p.Incident != nil) {
 			return ErrProtocol
 		}
 	case SessionList:
@@ -563,7 +564,7 @@ func (v *ValidationView) UnmarshalJSON(raw []byte) error {
 		if err != nil {
 			return err
 		}
-		for _, key := range []string{"reason", "gate", "checks", "not_launched"} {
+		for _, key := range []string{"reason", "gate", "checks", "not_launched", "incident"} {
 			if n.members[key] != nil {
 				return ErrProtocol
 			}

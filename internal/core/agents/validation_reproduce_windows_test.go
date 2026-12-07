@@ -162,6 +162,18 @@ func TestValidationIncidentBudget(t *testing.T) {
 	if incident.charged != 3 || incident.version != 2 {
 		t.Fatalf("cancelled reservation was refunded or changed on reopen: %+v", incident)
 	}
+
+	// The earlier request warmed the definition; the promised ID has no native effect.
+	promise := launcherMessage(t, f.turnFixture)
+	if _, bound, err := f.service.bindLauncher(t.Context(), launcherPrincipal(), promise); err != nil || bound.State != "bound" {
+		t.Fatalf("promise unapplied launcher command: %+v, %v", bound, err)
+	}
+	before := f.store.Durable()
+	command := validationCommand(f.origin.ContextID, "validation.request", session.ValidationRequest{WorkspaceID: f.registered.ID, Subject: session.ValidationSubject{Kind: "canonical"}})
+	command.CommandID = promise.CommandID
+	if _, err := f.view.Do(t.Context(), command); !errors.Is(err, ErrCommandMismatch) || f.store.Durable() != before {
+		t.Fatalf("validation consumed a promised launcher ID: %v, ledger %d -> %d", err, before, f.store.Durable())
+	}
 }
 
 func TestValidationAdjacentEvidence(t *testing.T) {
