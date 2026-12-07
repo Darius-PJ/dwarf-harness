@@ -513,7 +513,7 @@ Capture/materialization/integration and disk costs must be recorded against the 
 - a promotion request surfaces unavailable validation, leaves canonical unchanged and is never reported as successful delivery;
 - the check is green on Windows, Linux and macOS in CI.
 
-**Status.** Done (2026-11-25; tickets 10–16, 89–91, 139–143, 145, 147 and 148; B31–B36). Ticket 91 completes C3 under D182, and its landing check 141 (run 45687027863) on e855e6e passed on Windows, Linux and macOS, C3's exit requirement (D153). Tickets 91, 147 and 148 closed on stand-in approvals under D160, and Fable audits them after its reset. Tickets 146 and 149 remain open On trigger (D182).
+**Status.** Done (2026-11-25; tickets 10–16, 89–91, 139–143, 145, 147 and 148; B31–B36). Ticket 91 completes C3 under D182, and its landing check 141 (run 45687027863) on e855e6e passed on Windows, Linux and macOS, C3's exit requirement (D153). Tickets 91, 147 and 148 closed on stand-in approvals under D160, and Fable audits them after its reset. Ticket 150 is resolved (2026-12-07): a colony can be set up, checked and inspected from the terminal, with `startup set` and `doctor`; its latest check, 168 (run 47762060519) on c0687ae, passed on Windows, Linux and macOS. Tickets 146 and 149 remain open On trigger (D182).
 
 ### C4. Validation runner and promotion gate
 
