@@ -79,6 +79,7 @@ type runner struct {
 	selected        lineIDs
 	turns           map[uuid.UUID]*turnState
 	origins         map[uuid.UUID]lineIDs
+	finalPrinted    map[uuid.UUID]bool // Retained across reconnects, released when Run ends.
 	cursors         map[cursorKey]eventCursor
 	paused          bool
 	finals          int
@@ -268,6 +269,7 @@ func Run(ctx context.Context, cfg Config) error {
 	cancel()
 	r.leave()
 	r.wg.Wait()
+	r.finalPrinted = nil
 	if r.written != nil {
 		return r.written
 	}
@@ -1273,6 +1275,9 @@ func (r *runner) event(e session.Event) {
 		r.say(ids, "event", fmt.Sprintf("%s outcome=%s reason=%s model_calls=%d tool_dispatches=%d", e.Type, v.Outcome, v.Reason, v.ModelCalls, v.ToolDispatches))
 		r.origins[ids.turn] = ids
 		t := r.turns[ids.turn]
+		if t == nil && r.finalPrinted[ids.turn] {
+			return
+		}
 		if t == nil {
 			t = &turnState{ids: ids, liveDone: true}
 			r.turns[ids.turn] = t
@@ -1423,8 +1428,12 @@ func (r *runner) settle(t *turnState) {
 		return
 	}
 	t.finalAsked = true
+	if r.finalPrinted == nil {
+		r.finalPrinted = make(map[uuid.UUID]bool)
+	}
 	if t.outcome != "finished" {
 		r.say(t.ids, "final (durable)", "none: the turn ended "+t.outcome)
+		r.finalPrinted[t.ids.turn] = true
 		delete(r.turns, t.ids.turn)
 		r.resumeInput()
 		return
@@ -1441,6 +1450,7 @@ func (r *runner) settle(t *turnState) {
 			} else {
 				r.say(ids, "final (durable):", text)
 			}
+			r.finalPrinted[ids.turn] = true
 			delete(r.turns, ids.turn)
 			r.finals--
 			r.resumeInput()

@@ -1,10 +1,12 @@
 package terminal
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 	"uuid"
 
+	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
 )
 
@@ -54,5 +56,29 @@ func TestValidationVisibilityLines(t *testing.T) {
 		if !strings.Contains(released, field) {
 			t.Fatalf("released validation omitted %s: %q", field, released)
 		}
+	}
+}
+
+func TestFinalOnceAfterStatus(t *testing.T) {
+	t.Parallel()
+	ids := lineIDs{agent: uuid.NewV7(), context: uuid.NewV7(), turn: uuid.NewV7()}
+	ending := ledger.RuntimeTurnResult{Outcome: "cancelled", Reason: "cancelled"}
+	var output bytes.Buffer
+	r := runner{
+		cfg:      Config{Output: &output},
+		turns:    map[uuid.UUID]*turnState{ids.turn: {ids: ids, liveDone: true}},
+		origins:  map[uuid.UUID]lineIDs{},
+		inflight: 1,
+	}
+	// A current status can settle the turn before the event cursor catches up.
+	r.result(job{ids: ids, command: session.Command{Operation: "turn.status"}},
+		session.CommandResult{Data: session.TurnView{TurnID: ids.turn, State: "cancelled", Result: &ending}}, nil)
+	r.event(session.Event{AgentID: ids.agent, ContextID: ids.context, TurnID: ids.turn, Type: "turn.finished", Data: ending})
+	got := output.String()
+	if count := strings.Count(got, ids.label()+" final (durable)"); count != 1 {
+		t.Fatalf("final lines = %d, want one after status then ending event:\n%s", count, got)
+	}
+	if !strings.Contains(got, ids.label()+" event turn.finished") {
+		t.Fatalf("settled turn lost its ending event:\n%s", got)
 	}
 }
