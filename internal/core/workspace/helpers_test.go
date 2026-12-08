@@ -266,11 +266,18 @@ func snapshotCaptureSideEffects(t *testing.T, f gitFixture, p Proposal) captureS
 		Refs:    string(gitCommand(t, f.env, f.root, nil, "--git-dir="+p.CommonDir, "for-each-ref", "--format=%(refname)%00%(objectname)%00", "--end-of-options", "refs/dwarf-harness/captures/", "refs/dwarf-harness/generations/")),
 		Tmp:     map[string]string{},
 	}
-	err := filepath.WalkDir(filepath.Join(f.colony, "workspaces"), func(path string, d fs.DirEntry, err error) error {
+	root := filepath.Join(f.colony, "workspaces")
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if filepath.Base(path) == "tmp" || strings.Contains(filepath.ToSlash(path), "/tmp/") {
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		// Only workspaces/<id>/tmp; the colony itself may live under /tmp.
+		_, within, _ := strings.Cut(filepath.ToSlash(rel), "/")
+		if within == "tmp" || strings.HasPrefix(within, "tmp/") {
 			if d.IsDir() {
 				s.Tmp[path] = "directory"
 			} else {
