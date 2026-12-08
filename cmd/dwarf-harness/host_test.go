@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
@@ -90,12 +91,26 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+const hostTestCleanupWait = 30 * time.Second
+
+func hostTestContext(t *testing.T) context.Context {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Minute)
+	if end, ok := t.Deadline(); ok && end.Add(-hostTestCleanupWait).Before(deadline) {
+		deadline = end.Add(-hostTestCleanupWait)
+	}
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 type testHostChild struct {
 	childNotice
 	line  net.Conn
 	ended <-chan struct{}
 }
 type hostLifeline struct {
+	ctx        context.Context
 	listener   net.Listener
 	notices    chan testHostChild
 	mu         sync.Mutex
@@ -105,11 +120,12 @@ type hostLifeline struct {
 
 func newHostLifeline(t *testing.T, barrier bool) *hostLifeline {
 	t.Helper()
+	ctx := hostTestContext(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	lifeline := &hostLifeline{listener: listener, notices: make(chan testHostChild, 8), acceptDone: make(chan struct{})}
+	lifeline := &hostLifeline{ctx: ctx, listener: listener, notices: make(chan testHostChild, 8), acceptDone: make(chan struct{})}
 	go func() {
 		defer close(lifeline.acceptDone)
 		for {
@@ -121,24 +137,38 @@ func newHostLifeline(t *testing.T, barrier bool) *hostLifeline {
 			lifeline.lines = append(lifeline.lines, line)
 			lifeline.mu.Unlock()
 			go func() {
+				defer line.Close()
+				if deadline, ok := ctx.Deadline(); ok {
+					_ = line.SetDeadline(deadline)
+				}
 				var notice childNotice
 				if json.NewDecoder(line).Decode(&notice) != nil {
-					_ = line.Close()
 					return
 				}
 				ended := make(chan struct{})
+				defer close(ended)
+				// Queue the notice before recovery can finish and the bootstrap exits.
+				select {
+				case lifeline.notices <- testHostChild{notice, line, ended}:
+				case <-ctx.Done():
+					return
+				}
 				if !barrier {
 					_, _ = line.Write([]byte{'g'})
 				}
-				lifeline.notices <- testHostChild{notice, line, ended}
 				_, _ = io.Copy(io.Discard, line)
-				close(ended)
 			}()
 		}
 	}()
 	t.Cleanup(func() {
 		_ = listener.Close()
-		<-lifeline.acceptDone
+		timer := time.NewTimer(hostTestCleanupWait)
+		defer timer.Stop()
+		select {
+		case <-lifeline.acceptDone:
+		case <-timer.C:
+			t.Error("host lifeline accept loop did not exit during cleanup")
+		}
 		lifeline.mu.Lock()
 		defer lifeline.mu.Unlock()
 		for _, line := range lifeline.lines {
@@ -147,13 +177,49 @@ func newHostLifeline(t *testing.T, barrier bool) *hostLifeline {
 	})
 	return lifeline
 }
+func (l *hostLifeline) awaitChild(t *testing.T, bootstrap *terminalProcess) testHostChild {
+	t.Helper()
+	var done <-chan struct{}
+	if bootstrap != nil {
+		done = bootstrap.done
+	}
+	select {
+	case child := <-l.notices:
+		return child
+	case <-done:
+		// The notice precedes bootstrap completion, but both may be ready here.
+		select {
+		case child := <-l.notices:
+			return child
+		default:
+		}
+		bootstrap.fail(t, "bootstrap ended before its host notice")
+	case <-l.ctx.Done():
+		if bootstrap != nil {
+			bootstrap.fail(t, "waiting for a host notice")
+		}
+		t.Fatal("waiting for a host notice:", l.ctx.Err())
+	}
+	return testHostChild{}
+}
+
+func (l *hostLifeline) awaitEnd(t *testing.T, child testHostChild) {
+	t.Helper()
+	select {
+	case <-child.ended:
+	case <-l.ctx.Done():
+		t.Fatalf("host %d did not close its lifeline: %v", child.PID, l.ctx.Err())
+	}
+}
+
 func (l *hostLifeline) command(t *testing.T, args ...string) *exec.Cmd {
 	t.Helper()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(executable, args...)
+	cmd := exec.CommandContext(l.ctx, executable, args...)
+	cmd.WaitDelay = hostTestCleanupWait
 	cmd.Env = append(os.Environ(), "DWARF_HOST_TEST_HELPER=command", "DWARF_HOST_TEST_LIFELINE="+l.listener.Addr().String())
 	return cmd
 }
@@ -185,7 +251,7 @@ func connectHost(t *testing.T, root string) *host.Control {
 func shutdownTestHost(t *testing.T, l *hostLifeline, root string, child testHostChild) string {
 	t.Helper()
 	output := requireCommand(t, l.command(t, "--shutdown", "--colony-dir", root))
-	<-child.ended
+	l.awaitEnd(t, child)
 	store, _, err := ledgerstore.Open(root, ledger.Defined())
 	if err != nil {
 		t.Fatal("shutdown retained writer lock", err)
@@ -210,11 +276,20 @@ func TestHostConcurrentStart(t *testing.T) {
 		go func() { <-start; output, err := cmd.CombinedOutput(); results <- result{output, err} }()
 	}
 	close(start)
-	first, second := <-results, <-results
+	received := make([]result, 0, 2)
+	for range 2 {
+		select {
+		case result := <-results:
+			received = append(received, result)
+		case <-line.ctx.Done():
+			t.Fatalf("simultaneous starts did not finish: %v; received: %+v", line.ctx.Err(), received)
+		}
+	}
+	first, second := received[0], received[1]
 	if first.err != nil || second.err != nil {
 		t.Fatalf("simultaneous starts: %v %v\n%s\n%s", first.err, second.err, first.output, second.output)
 	}
-	child := <-line.notices
+	child := line.awaitChild(t, nil)
 	control := connectHost(t, root)
 	id := control.Welcome.HostID
 	_ = control.Close()
@@ -244,7 +319,7 @@ func TestDetachedHostLifecycle(t *testing.T) {
 		_, before := h.snapshot(t)
 		line := newHostLifeline(t, false)
 		output := requireCommand(t, line.command(t, "--host", "--no-terminal", "--colony-dir", h.colony))
-		child := <-line.notices
+		child := line.awaitChild(t, nil)
 		if !strings.Contains(output, child.HostID.String()+" ready") || strings.Contains(output, name) || strings.Contains(output, "synthetic-managed-host-credential") {
 			t.Fatal("managed host did not reach ready with sanitized output", output)
 		}
@@ -263,8 +338,8 @@ func TestDetachedHostLifecycle(t *testing.T) {
 		if strings.Contains(string(refused), name) || !strings.Contains(string(refused), settings.CredentialScopeID.String()) {
 			t.Fatal("managed host refusal leaked locator or omitted credential scope", string(refused))
 		}
-		failed := <-line.notices
-		<-failed.ended
+		failed := line.awaitChild(t, nil)
+		line.awaitEnd(t, failed)
 		_, unchanged := h.snapshot(t)
 		if unchanged.ThroughSequence != after.ThroughSequence {
 			t.Fatal("refused managed host startup published a credential or turn")
@@ -273,14 +348,10 @@ func TestDetachedHostLifecycle(t *testing.T) {
 	root, settings := hostFixture(t)
 	line := newHostLifeline(t, true)
 	cmd := line.command(t, "--host", "--no-terminal", "--colony-dir", root, "--settings", settings)
-	var output bytes.Buffer
-	cmd.Stdout = &output
-	cmd.Stderr = &output
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	child := <-line.notices
+	bootstrap := startTerminalProcess(t, line.ctx, cmd)
+	child := line.awaitChild(t, bootstrap)
 	watcher := connectHost(t, root)
+	t.Cleanup(func() { _ = watcher.Close() })
 	states := []string{watcher.Welcome.State}
 	observed := make(chan error, 1)
 	go func() {
@@ -294,47 +365,35 @@ func TestDetachedHostLifecycle(t *testing.T) {
 	if _, err := child.line.Write([]byte{'g'}); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-observed; err != nil {
-		t.Fatal(err)
+	select {
+	case err := <-observed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-line.ctx.Done():
+		bootstrap.fail(t, "waiting for host readiness")
 	}
-	if err := cmd.Wait(); err != nil {
-		t.Fatalf("bootstrap: %v %s", err, output.String())
-	}
+	output := bootstrap.end(t, 0)
 	if !slices.Equal(states, []string{"booting", "recovering", "ready"}) {
 		t.Fatalf("lifecycle = %v", states)
 	}
-	if !strings.Contains(output.String(), child.HostID.String()+" ready") || !strings.Contains(output.String(), "colony opened") || !strings.Contains(output.String(), "credential") {
-		t.Fatal("ready bootstrap omitted startup summary", output.String())
+	if !strings.Contains(output, child.HostID.String()+" ready") || !strings.Contains(output, "colony opened") || !strings.Contains(output, "credential") {
+		t.Fatal("ready bootstrap omitted startup summary", output)
 	}
 	_ = watcher.Close()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	view := exec.Command(executable, root)
+	view := exec.CommandContext(line.ctx, executable, root)
+	view.WaitDelay = hostTestCleanupWait
 	view.Env = append(os.Environ(), "DWARF_HOST_TEST_HELPER=view")
-	input, err := view.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer input.Close()
-	stdout, err := view.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := view.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = view.Process.Kill() })
-	if text, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || text != "connected\n" {
-		t.Fatalf("view did not attach: %q %v", text, err)
-	}
+	viewProcess := startTerminalProcess(t, line.ctx, view)
+	viewProcess.until(t, "connected")
 	if err := view.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	if err := view.Wait(); err == nil {
-		t.Fatal("killed view reported success")
-	}
+	viewProcess.end(t, -1)
 	survivor := connectHost(t, root)
 	if survivor.Welcome.HostID != child.HostID {
 		t.Fatal("closing and killing views replaced the host")
@@ -351,40 +410,10 @@ func TestHostDiscoveryIsAdvisory(t *testing.T) {
 	line := newHostLifeline(t, false)
 	bootstrap := line.command(t, "--host", "--no-terminal", "--colony-dir", root, "--settings", settings)
 	bootstrap.Env = append(bootstrap.Env, "DWARF_HOST_TEST_REAPER=1")
-	input, err := bootstrap.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer input.Close()
-	outputPipe, err := bootstrap.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := bootstrap.Start(); err != nil {
-		t.Fatal(err)
-	}
-	waited := false
-	t.Cleanup(func() {
-		if !waited {
-			_ = bootstrap.Process.Kill()
-			_ = bootstrap.Wait()
-		}
-	})
-	first := <-line.notices
-	if _, err := fmt.Fprintln(input, first.PID); err != nil {
-		t.Fatal(err)
-	}
-	scanner := bufio.NewScanner(outputPipe)
-	waiting := false
-	for scanner.Scan() {
-		if scanner.Text() == "awaiting-host-exit" {
-			waiting = true
-			break
-		}
-	}
-	if !waiting {
-		t.Fatal("bootstrap did not retain the crash child's wait", scanner.Err())
-	}
+	parent := startTerminalProcess(t, line.ctx, bootstrap)
+	first := line.awaitChild(t, parent)
+	parent.send(t, fmt.Sprintf("%d\n", first.PID))
+	parent.until(t, "awaiting-host-exit")
 	process, err := os.FindProcess(first.PID)
 	if err != nil {
 		t.Fatal(err)
@@ -393,11 +422,8 @@ func TestHostDiscoveryIsAdvisory(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = process.Release()
-	if err := bootstrap.Wait(); err != nil {
-		t.Fatal("bootstrap did not positively wait the crash child", err)
-	}
-	waited = true
-	<-first.ended
+	parent.end(t, 0)
+	line.awaitEnd(t, first)
 	hintPath := filepath.Join(root, "run", "host.json")
 	hintBefore, err := os.ReadFile(hintPath)
 	if err != nil {
@@ -417,7 +443,7 @@ func TestHostDiscoveryIsAdvisory(t *testing.T) {
 	default:
 	}
 	output := requireCommand(t, line.command(t, "--host", "--no-terminal", "--colony-dir", root, "--settings", settings))
-	second := <-line.notices
+	second := line.awaitChild(t, nil)
 	if first.HostID == second.HostID || !strings.Contains(output, "previous_host_unclean") {
 		t.Fatal("unclean restart did not change incarnation and report recovery", output)
 	}
@@ -487,15 +513,16 @@ func TestStartRefusalLines(t *testing.T) {
 }
 
 type terminalProcess struct {
-	cmd    *exec.Cmd
-	input  io.WriteCloser
-	lines  chan string
-	done   chan error
-	output strings.Builder
-	waited bool
+	ctx     context.Context
+	cmd     *exec.Cmd
+	input   io.WriteCloser
+	lines   chan string
+	done    chan struct{}
+	exitErr error
+	output  strings.Builder
 }
 
-func startTerminalProcess(t *testing.T, cmd *exec.Cmd) *terminalProcess {
+func startTerminalProcess(t *testing.T, ctx context.Context, cmd *exec.Cmd) *terminalProcess {
 	t.Helper()
 	input, err := cmd.StdinPipe()
 	if err != nil {
@@ -506,61 +533,138 @@ func startTerminalProcess(t *testing.T, cmd *exec.Cmd) *terminalProcess {
 		t.Fatal(err)
 	}
 	cmd.Stderr = cmd.Stdout
-	p := &terminalProcess{cmd: cmd, input: input, lines: make(chan string, 1024), done: make(chan error, 1)}
+	p := &terminalProcess{ctx: ctx, cmd: cmd, input: input, lines: make(chan string, 1024), done: make(chan struct{})}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	go func() {
 		scanner := bufio.NewScanner(output)
 		scanner.Buffer(make([]byte, 4096), 4<<20)
+	scan:
 		for scanner.Scan() {
-			p.lines <- scanner.Text()
+			select {
+			case p.lines <- scanner.Text():
+			case <-ctx.Done():
+				break scan
+			}
 		}
 		close(p.lines)
-		p.done <- errors.Join(scanner.Err(), cmd.Wait())
+		p.exitErr = errors.Join(scanner.Err(), cmd.Wait())
+		close(p.done)
 	}()
 	t.Cleanup(func() {
+		select {
+		case <-p.done:
+			_ = input.Close()
+			p.collectOutput()
+			return
+		default:
+		}
+		_ = cmd.Process.Kill()
 		_ = input.Close()
-		if !p.waited {
-			_ = cmd.Process.Kill()
-			for range p.lines {
-			}
-			<-p.done
+		_ = output.Close()
+		timer := time.NewTimer(hostTestCleanupWait)
+		defer timer.Stop()
+		select {
+		case <-p.done:
+			p.collectOutput()
+		case <-timer.C:
+			p.collectOutput()
+			t.Errorf("terminal cleanup did not reap process %d:\n%s", cmd.Process.Pid, p.output.String())
 		}
 	})
 	return p
 }
-func (p *terminalProcess) until(t *testing.T, text string) string {
-	t.Helper()
-	for line := range p.lines {
-		p.output.WriteString(line + "\n")
-		if strings.Contains(line, text) {
-			return line
+func (p *terminalProcess) collectOutput() {
+	for {
+		select {
+		case line, ok := <-p.lines:
+			if !ok {
+				return
+			}
+			p.output.WriteString(line + "\n")
+		default:
+			return
 		}
 	}
-	t.Fatalf("terminal ended before %q:\n%s", text, p.output.String())
-	return ""
+}
+
+func (p *terminalProcess) fail(t *testing.T, reason string) {
+	t.Helper()
+	status := "still running"
+	select {
+	case <-p.done:
+		status = fmt.Sprint(p.exitErr)
+	default:
+	}
+	p.collectOutput()
+	t.Fatalf("%s: exit=%s context=%v\n%s", reason, status, p.ctx.Err(), p.output.String())
+}
+
+func (p *terminalProcess) until(t *testing.T, text string) string {
+	t.Helper()
+	for {
+		select {
+		case line, ok := <-p.lines:
+			if !ok {
+				select {
+				case <-p.done:
+				case <-p.ctx.Done():
+				}
+				p.fail(t, fmt.Sprintf("terminal ended before %q", text))
+			}
+			p.output.WriteString(line + "\n")
+			if strings.Contains(line, text) {
+				return line
+			}
+		case <-p.ctx.Done():
+			p.fail(t, fmt.Sprintf("waiting for terminal output %q", text))
+		}
+	}
 }
 func (p *terminalProcess) send(t *testing.T, line string) {
 	t.Helper()
-	if _, err := io.WriteString(p.input, line+"\n"); err != nil {
-		t.Fatal(err)
+	sent := make(chan error, 1)
+	go func() {
+		_, err := io.WriteString(p.input, line+"\n")
+		sent <- err
+	}()
+	select {
+	case err := <-sent:
+		if err != nil {
+			p.fail(t, fmt.Sprintf("terminal input: %v", err))
+		}
+	case <-p.ctx.Done():
+		p.fail(t, "writing terminal input")
 	}
 }
 func (p *terminalProcess) end(t *testing.T, want int) string {
 	t.Helper()
-	for line := range p.lines {
-		p.output.WriteString(line + "\n")
+	lines := p.lines
+	for lines != nil {
+		select {
+		case line, ok := <-lines:
+			if !ok {
+				lines = nil
+			} else {
+				p.output.WriteString(line + "\n")
+			}
+		case <-p.ctx.Done():
+			p.fail(t, "waiting for terminal output to close")
+		}
 	}
-	err := <-p.done
-	p.waited = true
-	if want == 0 && err != nil {
-		t.Fatalf("terminal exit: %v\n%s", err, p.output.String())
+	select {
+	case <-p.done:
+	case <-p.ctx.Done():
+		p.fail(t, "waiting for terminal exit")
+	}
+	if want == 0 && p.exitErr != nil {
+		t.Fatalf("terminal exit: %v\n%s", p.exitErr, p.output.String())
 	}
 	if want != 0 {
 		var exit *exec.ExitError
-		if !errors.As(err, &exit) || want > 0 && exit.ExitCode() != want {
-			t.Fatalf("terminal exit: %v, want %d\n%s", err, want, p.output.String())
+		if !errors.As(p.exitErr, &exit) || want > 0 && exit.ExitCode() != want {
+			t.Fatalf("terminal exit: %v, want %d\n%s", p.exitErr, want, p.output.String())
 		}
 	}
 	return p.output.String()
@@ -691,10 +795,10 @@ func TestTerminalIsAView(t *testing.T) {
 	sentinel := "synthetic-host-secret-not-a-provider-key"
 	t.Setenv("DWARF_INTEGRATED_SYNTHETIC_SOURCE", sentinel)
 	line := newHostLifeline(t, false)
-	first := startTerminalProcess(t, line.command(t, "--colony-dir", root, "--settings", settings))
+	first := startTerminalProcess(t, line.ctx, line.command(t, "--colony-dir", root, "--settings", settings))
 	first.until(t, " ready ")
-	child := <-line.notices
-	second := startTerminalProcess(t, line.command(t, "--attach", "--colony-dir", root))
+	child := line.awaitChild(t, first)
+	second := startTerminalProcess(t, line.ctx, line.command(t, "--attach", "--colony-dir", root))
 	second.until(t, " snapshot through_seq=")
 	second.until(t, " ready ")
 	first.send(t, "/quit")
@@ -725,7 +829,7 @@ func TestTerminalIsAView(t *testing.T) {
 	if len(after) != len(before) {
 		t.Fatal("unknown operations appended native, launcher or provider effects")
 	}
-	third := startTerminalProcess(t, line.command(t, "--attach", "--colony-dir", root))
+	third := startTerminalProcess(t, line.ctx, line.command(t, "--attach", "--colony-dir", root))
 	third.until(t, " snapshot through_seq=")
 	third.until(t, " ready ")
 	if !strings.Contains(third.output.String(), child.HostID.String()) || !strings.Contains(third.output.String(), "colony opened:") || !strings.Contains(third.output.String(), "credential scope=") {
@@ -736,7 +840,7 @@ func TestTerminalIsAView(t *testing.T) {
 	if q, s := strings.Index(thirdOutput, "host quiescing"), strings.Index(thirdOutput, "host stopped"); q < 0 || s <= q {
 		t.Fatal("view shutdown did not observe quiescing then stopped", thirdOutput)
 	}
-	<-child.ended
+	line.awaitEnd(t, child)
 	store, _, err := ledgerstore.Open(root, ledger.Defined())
 	if err != nil {
 		t.Fatal("view shutdown retained writer lock", err)
@@ -764,8 +868,8 @@ func TestLauncherRetryAcrossRestart(t *testing.T) {
 	line := newHostLifeline(t, false)
 	bootstrap := line.command(t, "--host", "--no-terminal", "--colony-dir", root)
 	bootstrap.Env = append(bootstrap.Env, "DWARF_HOST_TEST_REAPER=1")
-	parent := startTerminalProcess(t, bootstrap)
-	child := <-line.notices
+	parent := startTerminalProcess(t, line.ctx, bootstrap)
+	child := line.awaitChild(t, parent)
 	parent.send(t, fmt.Sprint(child.PID))
 	parent.until(t, "awaiting-host-exit")
 	first := connectTerminalWire(t, root)
@@ -794,11 +898,11 @@ func TestLauncherRetryAcrossRestart(t *testing.T) {
 	}
 	_ = kill.Release()
 	parent.end(t, 0)
-	<-child.ended
+	line.awaitEnd(t, child)
 	_ = first.conn.Close()
 	_ = second.conn.Close()
 	requireCommand(t, line.command(t, "--host", "--no-terminal", "--colony-dir", root))
-	restarted := <-line.notices
+	restarted := line.awaitChild(t, nil)
 	third := connectTerminalWire(t, root)
 	retry = third.call(t, request)
 	if retry.Code != answer.Code || retry.Result != answer.Result {
@@ -835,21 +939,21 @@ func TestViewRefusalLines(t *testing.T) {
 	}
 	bootstrap := line.command(t, "--host", "--no-terminal", "--colony-dir", root, "--settings", settings)
 	bootstrap.Env = append(bootstrap.Env, "DWARF_HOST_TEST_REAPER=1")
-	parent := startTerminalProcess(t, bootstrap)
-	child := <-line.notices
+	parent := startTerminalProcess(t, line.ctx, bootstrap)
+	child := line.awaitChild(t, parent)
 	parent.send(t, fmt.Sprint(child.PID))
 	parent.until(t, "awaiting-host-exit")
 	client, err := connectView(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := client.Sessions(context.Background())
+	rows, err := client.Sessions(line.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	client.Close()
 	row := rows[0]
-	view := startTerminalProcess(t, line.command(t, "--attach", "--colony-dir", root, "--settings", settings))
+	view := startTerminalProcess(t, line.ctx, line.command(t, "--attach", "--colony-dir", root, "--settings", settings))
 	view.until(t, " ready ")
 	if strings.Count(view.output.String(), "validation_disabled:") != 1 {
 		t.Fatal("validation-disabled startup notice missing or repeated", view.output.String())
@@ -876,7 +980,7 @@ func TestViewRefusalLines(t *testing.T) {
 	}
 	_ = kill.Release()
 	parent.end(t, 0)
-	<-child.ended
+	line.awaitEnd(t, child)
 	view.until(t, "host_connection_lost:")
 	view.send(t, "/reconnect")
 	view.until(t, "no_host:")
@@ -884,8 +988,8 @@ func TestViewRefusalLines(t *testing.T) {
 	view.until(t, "disconnected:")
 	restart := line.command(t, "--host", "--no-terminal", "--colony-dir", root, "--settings", settings)
 	restart.Env = append(restart.Env, "DWARF_HOST_TEST_REAPER=clean")
-	restarted := startTerminalProcess(t, restart)
-	next := <-line.notices
+	restarted := startTerminalProcess(t, line.ctx, restart)
+	next := line.awaitChild(t, restarted)
 	restarted.send(t, fmt.Sprint(next.PID))
 	restarted.until(t, "awaiting-host-exit")
 	view.send(t, "/reconnect")
