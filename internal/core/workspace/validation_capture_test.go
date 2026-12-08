@@ -57,9 +57,10 @@ func TestCaptureForValidation(t *testing.T) {
 	if before.Durable != after.Durable || before.Capture.Refs != after.Capture.Refs || !reflect.DeepEqual(state, f.svc.scratches[scratch.ID]) {
 		t.Fatal("capture changed durable state, refs or observation")
 	}
+	// Private tmp may be absent, empty, or contain only directories, never files.
 	for path, kind := range after.Capture.Tmp {
 		if kind != "directory" {
-			t.Fatalf("capture left a private temporary file: %s", path)
+			t.Fatalf("private capture tmp contains a file: %s", path)
 		}
 	}
 	lease, err := writer.Lease(ctx)
