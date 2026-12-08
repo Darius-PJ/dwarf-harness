@@ -2,7 +2,10 @@
 
 package winexec
 
-import "context"
+import (
+	"context"
+	"uuid"
+)
 
 // Executor has no native implementation on this platform.
 type Executor struct{}
@@ -15,3 +18,8 @@ func (*Executor) Run(context.Context, Request) (Receipt, error) { return Receipt
 
 // Close reports the absence of a supported native executor.
 func (*Executor) Close() error { return ErrUnsupported }
+
+func OpenExisting(context.Context, string, uuid.UUID) (Recovery, error) {
+	return Recovery{}, ErrUnsupported
+}
+func (*Executor) Identity() (uuid.UUID, error) { return uuid.UUID{}, ErrUnsupported }

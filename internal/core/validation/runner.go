@@ -40,8 +40,14 @@ func New(c Config) (*Runner, error) {
 func validID(id uuid.UUID) bool { return id[6]>>4 == 7 && id[8]&0xc0 == 0x80 }
 
 func (r *Runner) preflight(a Attempt) error {
-	q, c, e := a.Queued, a.Check, a.Environment
-	if r == nil || !validID(q.ValidationID) || !validID(q.AttemptID) || !validID(q.RunID) || q.BindingSHA256 == (ledger.Digest{}) || q.Subject != a.Subject.Descriptor() || c.ExecutableID != e.ExecutableID || c.EnvironmentID != e.EnvironmentID {
+	if r == nil || a.Queued.Subject != a.Subject.Descriptor() {
+		return ErrInvalid
+	}
+	return r.preflightPins(a.Queued, a.Check, a.Environment)
+}
+
+func (r *Runner) preflightPins(q ledger.ValidationAttemptQueued, c ledger.CheckSpec, e ledger.EnvironmentSpec) error {
+	if r == nil || !validID(q.ValidationID) || !validID(q.AttemptID) || !validID(q.RunID) || q.BindingSHA256 == (ledger.Digest{}) || c.ExecutableID != e.ExecutableID || c.EnvironmentID != e.EnvironmentID {
 		return ErrInvalid
 	}
 	check, err := c.CheckPreimage()
@@ -122,42 +128,15 @@ func (r *Runner) Run(ctx context.Context, a Attempt, n Notices) (Result, error) 
 		s.finish.Reason = "subject_unavailable"
 		return result, err
 	}
-	canary, binding, nonceHash, err := makeCanary(q, a.Check)
+	prepared, err := r.prepareAttempt(ctx, root, export.Directory(), a, dependencies, args)
 	if err != nil {
+		s.finish.Reason, s.finish.InputIntegrity = prepared.reason, prepared.integrity
 		return result, err
 	}
-	pins, overlay, err := r.overlay(ctx, export.Directory(), a.Check, canary)
-	if err != nil {
-		s.finish.Reason = "definition_unavailable"
-		return result, err
-	}
-	env, err := r.prepareEnvironment(ctx, root, export.Directory(), a, dependencies)
-	if err != nil {
-		return result, err
-	}
-	if err := r.materializationBudget(ctx, root); err != nil {
-		return result, err
-	}
-	_, integrity := verifyFiles(ctx, export.Directory(), pins, r.limits.MaterializedBytes)
+	canary, binding, nonceHash := prepared.canary, prepared.binding, prepared.nonceHash
+	pins, overlay, env := prepared.pins, prepared.overlay, prepared.env
+	integrity, manifest, metadata := prepared.integrity, prepared.manifest, prepared.metadata
 	s.finish.InputIntegrity = integrity
-	if integrity != "verified" {
-		return result, fmt.Errorf("validation: integrity_unavailable")
-	}
-	manifest, err := json.Marshal(struct {
-		Schema           int                `json:"schema"`
-		Argv             []string           `json:"argv"`
-		WorkingDirectory string             `json:"working_directory"`
-		Environment      []concreteVariable `json:"environment"`
-	}{1, append([]string{env.program}, args...), filepath.Join(export.Directory(), filepath.FromSlash(a.Check.WorkingDirectory)), env.variables})
-	if err != nil {
-		return result, err
-	}
-	// Reserve metadata before collection: integrity has the same bounded path
-	// set as overlay, with at most 19 decimal size digits per file.
-	metadata := int64(len(manifest) + len(overlay) + 19*len(pins))
-	if metadata >= a.Check.OutputBytes {
-		return result, ledger.ErrTooLarge
-	}
 	owner, _, err := gitprocess.Open(ctx, filepath.Join(root, "processes"), gitprocess.Options{RequireTree: true, MaxConcurrent: 1, MaxDescendants: int(a.Check.Processes)})
 	if err != nil {
 		return result, err
@@ -258,6 +237,55 @@ func cloneInputs(in Inputs) Inputs {
 	return in
 }
 
+type preparedAttempt struct {
+	canary, overlay, manifest []byte
+	binding                   canaryBinding
+	nonceHash                 ledger.Digest
+	pins                      []ledger.ValidationFile
+	env                       environment
+	integrity, reason         string
+	metadata                  int64
+}
+
+func (r *Runner) prepareAttempt(ctx context.Context, root, subject string, a Attempt, dependencies []ledger.ValidationFile, args []string) (p preparedAttempt, err error) {
+	p.reason, p.integrity = "environment_unavailable", "unavailable"
+	p.canary, p.binding, p.nonceHash, err = makeCanary(a.Queued, a.Check)
+	if err != nil {
+		return p, err
+	}
+	p.pins, p.overlay, err = r.overlay(ctx, subject, a.Check, p.canary)
+	if err != nil {
+		p.reason = "definition_unavailable"
+		return p, err
+	}
+	p.env, err = r.prepareEnvironment(ctx, root, subject, a, dependencies)
+	if err != nil {
+		return p, err
+	}
+	if err = r.materializationBudget(ctx, root); err != nil {
+		return p, err
+	}
+	_, p.integrity = verifyFiles(ctx, subject, p.pins, r.limits.MaterializedBytes)
+	if p.integrity != "verified" {
+		return p, fmt.Errorf("validation: integrity_unavailable")
+	}
+	p.manifest, err = json.Marshal(struct {
+		Schema           int                `json:"schema"`
+		Argv             []string           `json:"argv"`
+		WorkingDirectory string             `json:"working_directory"`
+		Environment      []concreteVariable `json:"environment"`
+	}{1, append([]string{p.env.program}, args...), filepath.Join(subject, filepath.FromSlash(a.Check.WorkingDirectory)), p.env.variables})
+	if err != nil {
+		return p, err
+	}
+	// Integrity has the overlay's bounded path set and at most 19 size digits.
+	p.metadata = int64(len(p.manifest) + len(p.overlay) + 19*len(p.pins))
+	if p.metadata >= a.Check.OutputBytes {
+		return p, ledger.ErrTooLarge
+	}
+	return p, nil
+}
+
 func (s *resultState) artifact(kind string, b []byte, complete bool) {
 	h := sha256.Sum256(b)
 	s.bodies[h] = bytes.Clone(b)
@@ -322,7 +350,9 @@ func (w collectionWriter) Write(p []byte) (int, error) {
 	}
 	if w.stdout {
 		_, _ = c.stdout.Write(p[:keep])
-		c.reducer.write(p[:keep])
+		if c.reducer != nil {
+			c.reducer.write(p[:keep])
+		}
 	} else {
 		_, _ = c.stderr.Write(p[:keep])
 	}

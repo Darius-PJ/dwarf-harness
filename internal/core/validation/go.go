@@ -71,20 +71,31 @@ func goArguments(c ledger.CheckSpec) ([]string, error) {
 	if c.WallMS > int64((1<<63-1)/time.Millisecond) {
 		return nil, ledger.ErrUnsupportedValidation
 	}
+	pattern, err := goTestPattern(c)
+	if err != nil {
+		return nil, err
+	}
+	return []string{"test", "-json", "-count=1", "-p=1", "-vet=off", "-timeout=" + (time.Duration(c.WallMS) * time.Millisecond).String(), "-run=" + pattern, c.Package}, nil
+}
+
+func goTestPattern(c ledger.CheckSpec) (string, error) {
+	if len(c.Inventory) == 0 {
+		return "", ledger.ErrUnsupportedValidation
+	}
 	pkg := c.Inventory[0].Package
 	var names []string
 	for _, node := range c.Inventory {
 		if node.Package != pkg {
-			return nil, ledger.ErrUnsupportedValidation
+			return "", ledger.ErrUnsupportedValidation
 		}
 		top, _, _ := strings.Cut(node.Name, "/")
 		if node.Parent == "" && node.Name != top {
-			return nil, ledger.ErrUnsupportedValidation
+			return "", ledger.ErrUnsupportedValidation
 		}
 		if node.Parent != "" {
 			at := strings.LastIndexByte(node.Name, '/')
 			if at < 0 || node.Parent != node.Name[:at] {
-				return nil, ledger.ErrUnsupportedValidation
+				return "", ledger.ErrUnsupportedValidation
 			}
 		}
 		names = append(names, top)
@@ -95,5 +106,5 @@ func goArguments(c ledger.CheckSpec) ([]string, error) {
 	for i := range names {
 		names[i] = regexp.QuoteMeta(names[i])
 	}
-	return []string{"test", "-json", "-count=1", "-p=1", "-vet=off", "-timeout=" + (time.Duration(c.WallMS) * time.Millisecond).String(), "-run=^(" + strings.Join(names, "|") + ")$", c.Package}, nil
+	return "^(" + strings.Join(names, "|") + ")$", nil
 }

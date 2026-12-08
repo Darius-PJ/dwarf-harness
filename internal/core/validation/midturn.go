@@ -1,0 +1,94 @@
+package validation
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"time"
+	"uuid"
+
+	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/workspace"
+)
+
+var ErrAdapterUnsupported = errors.New("validation: checks_adapter_unsupported")
+var ErrNativeCapacity = errors.New("validation: checks_native_capacity")
+
+// MidTurnAttempt contains only admitted, host-pinned inputs. Bind computes the
+// caller's binding after the native root identity and bounded wall are known.
+// Deadline is the run's original monotonic deadline; it is never restarted.
+type MidTurnAttempt struct {
+	Captured                                        *workspace.CapturedScratch
+	ValidationID, AttemptID, RunID                  uuid.UUID
+	Check                                           ledger.CheckSpec
+	Environment                                     ledger.EnvironmentSpec
+	CheckSHA256, EnvironmentSHA256, InventorySHA256 ledger.Digest
+	RunnerSHA256, AdapterSHA256                     ledger.Digest
+	DependencyRoot                                  string
+	Deadline                                        time.Time
+	StopGrace                                       time.Duration
+	Bind                                            func(context.Context, MidTurnBinding) (ledger.Digest, error)
+}
+
+type MidTurnBinding struct {
+	NativeRootID                                            uuid.UUID
+	RunnerSHA256, AdapterSHA256, MaterializedManifestSHA256 ledger.Digest
+	WallMS, StopGraceMS                                     int64
+}
+
+// MidTurnInputs is detached from the running attempt. Prepared durably records
+// intent before the host build; Started observes only the native test binary.
+type MidTurnInputs struct {
+	Inputs
+	MidTurnBinding
+	BindingSHA256   ledger.Digest
+	NativeDirectory string
+}
+
+type MidTurnNotices struct {
+	Prepared func(context.Context, MidTurnInputs) error
+	Started  func(int)
+}
+
+// MidTurnFacts is host-private evidence, not a frozen receipt codec or a verdict.
+// Receipt omits stdio, whose bounded bodies are returned by Result.Bodies.
+type MidTurnFacts struct {
+	State                                                                          string
+	RootID, RunID                                                                  uuid.UUID
+	Directory                                                                      string
+	Elapsed                                                                        time.Duration
+	StagedFiles                                                                    int
+	StagedBytes, InputBytes                                                        uint64
+	Receipt                                                                        []byte
+	ReceiptComplete                                                                bool
+	HostBuild, ConverterBuild, ConverterLookup, Setup, Execution, Stop, Conversion time.Duration
+	ConverterCacheHit                                                              bool
+	LongestStagedPath, WorkingDirectoryLength                                      int
+}
+
+func (r Result) MidTurn() (MidTurnFacts, bool) {
+	if r.state == nil || r.state.midturn == nil {
+		return MidTurnFacts{}, false
+	}
+	facts := *r.state.midturn
+	facts.Receipt = bytes.Clone(facts.Receipt)
+	return facts, true
+}
+
+// RunMidTurn builds on the host, runs only the compiled suite under containment,
+// then converts its output on the host. It records nothing and grants nothing.
+func (r *Runner) RunMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNotices) (Result, error) {
+	return r.runMidTurn(ctx, a, n)
+}
+
+// MidTurnRecovery states containment only. It never invents an adapter outcome.
+type MidTurnRecovery struct {
+	RootID            uuid.UUID
+	State             string // closed, cleanup_pending, or quarantined
+	Directory         string
+	ResourcesReusable bool
+}
+
+func RecoverMidTurn(ctx context.Context, root string, expectedRootID uuid.UUID) (MidTurnRecovery, error) {
+	return recoverMidTurn(ctx, root, expectedRootID)
+}

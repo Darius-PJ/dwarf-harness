@@ -12,12 +12,34 @@
 // may clean only validated closed fences; it never replays a request or clears
 // quarantine. Open bounds recovery cleanup to five seconds or its caller's
 // earlier deadline. Close forbids admission and releases the root lock last.
+// Identity reads the locked executor-root identity. OpenExisting is a recovery-
+// only entrance: it requires the existing root and expected identity before any
+// creation, performs the same bounded closed-fence cleanup, then closes. It
+// returns no Executor and cannot admit a process or clear an unconfirmed fence.
 //
 // Authorized input is copied into a sealed readable/executable tree. Work and
 // the identity-bound native profile are private writable low-integrity trees.
 // There is no scratch/profile hard disk quota and neither tree is exported.
 // Duplicate and ASCII-case-colliding input paths are rejected before admission;
 // native exclusive creation remains authoritative for other Windows aliases.
+// InputFile may instead stream through FileSource: staging checks the declared
+// length, EOF and SHA-256 while copying, without retaining the whole input in RAM.
+// WorkSeeds uses the same path checks and streaming rules, but stages writable
+// files before launch. Its explicit Directory entry creates an empty directory;
+// it carries neither bytes nor a source and is forbidden in the sealed tree.
+// No work seed or profile file is collected afterward.
+//
+// WorkSeeds and Variables are Core-assembled backend inputs, not model controls.
+// Directory and path-valued Variables are relative to the owned input/work tree.
+// Literals are explicit, never inherited. Existing calls retain their sealed-
+// input working directory and fixed environment. USERPROFILE can name owned
+// work; SystemRoot/WINDIR declarations must equal the native values. Reserved
+// native variables cannot be overridden. Started reports the suspended root PID
+// once, before resume. Receipt records the actual argv, directory and environment.
+// ChargedInput preserves argv, path, variable, stdin and file-content charging;
+// callers comparing materialized capacity must include that metadata overhead.
+// IOJoined and OutputComplete describe sealed pumps before cleanup, not resource
+// reusability or output-publication authority; CompleteSealed is unchanged.
 // Job memory limits native commitment, not physical RAM. Usage memory peaks are
 // the reported native counters, not a claim of physical RAM or commitment.
 // The time limit is aggregate user-mode CPU, separately from the hard CPU-rate
@@ -36,8 +58,9 @@
 // the token holds ALL APPLICATION PACKAGES (`S-1-15-2-1`); any object that grants it is reachable; Core's protected objects must never grant it.
 //
 // Windows may rewrite LocalAppData and TEMP/TMP into the owned profile. The
-// environment otherwise contains only native system paths and DWARF_WORK. No
-// ambient credentials, PATH, home, console, or caller-selected handles are passed.
+// environment otherwise contains native system paths, DWARF_WORK and explicitly
+// declared Variables. No ambient credentials, PATH, home, console or caller-
+// selected handles are inherited.
 // LPAC was rejected on the qualified host because its zero-capability Winsock
 // initialization failed with 10107 and broke the Go payload's ordinary file I/O.
 // There is no runtime LPAC fallback, capability expansion, or network exemption.
