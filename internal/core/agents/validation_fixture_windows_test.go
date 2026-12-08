@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -13,7 +12,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 	"uuid"
@@ -24,71 +22,6 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/internal/core/validation"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/workspace"
 )
-
-var validationToolchain struct {
-	sync.Once
-	root       string
-	manifest   []byte
-	executable ledger.Digest
-	err        error
-}
-
-func validationPinnedToolchain(t *testing.T) (string, []byte, ledger.Digest) {
-	t.Helper()
-	validationToolchain.Do(func() {
-		v := &validationToolchain
-		cmd := exec.CommandContext(t.Context(), "go", "env", "GOROOT")
-		cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOFLAGS=", "CGO_ENABLED=0")
-		output, err := cmd.Output()
-		if err != nil {
-			v.err = err
-			return
-		}
-		v.root, v.err = filepath.EvalSymlinks(strings.TrimSpace(string(output)))
-		if v.err != nil {
-			return
-		}
-		files := []ledger.ValidationFile{}
-		v.err = filepath.WalkDir(v.root, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if entry.IsDir() {
-				return nil
-			}
-			info, err := entry.Info()
-			if err != nil {
-				return err
-			}
-			if !info.Mode().IsRegular() {
-				return fs.ErrInvalid
-			}
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			relative, err := filepath.Rel(v.root, path)
-			if err != nil {
-				return err
-			}
-			digest := ledger.Digest(sha256.Sum256(raw))
-			files = append(files, ledger.ValidationFile{Path: filepath.ToSlash(relative), Mode: "100644", Bytes: int64(len(raw)), SHA256: digest})
-			if filepath.ToSlash(relative) == "bin/go.exe" {
-				v.executable = digest
-			}
-			return nil
-		})
-		if v.err != nil {
-			return
-		}
-		slices.SortFunc(files, func(a, b ledger.ValidationFile) int { return bytes.Compare([]byte(a.Path), []byte(b.Path)) })
-		v.manifest, v.err = (ledger.FileManifest{Format: ledger.FileManifestFormat, Schema: 1, Files: files}).Encode()
-	})
-	if validationToolchain.err != nil {
-		t.Fatal(validationToolchain.err)
-	}
-	return validationToolchain.root, validationToolchain.manifest, validationToolchain.executable
-}
 
 type validationFixture struct {
 	*turnFixture

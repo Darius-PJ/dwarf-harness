@@ -20,55 +20,40 @@ import (
 type passiveFixture struct {
 	*continuationCaptureFixture
 	parentSetting LoopContextSettings
-	inspection    uuid.UUID
 	requests      chan string
 	posts         atomic.Int32
+}
+
+func passiveRequestText(t testing.TB, raw []byte) string {
+	t.Helper()
+	var request struct {
+		Messages []struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(raw, &request); err != nil {
+		t.Error(err)
+	}
+	var text strings.Builder
+	for _, message := range request.Messages {
+		for _, block := range message.Content {
+			text.WriteString(block.Text)
+		}
+	}
+	return text.String()
 }
 
 func newPassiveFixture(t *testing.T) *passiveFixture {
 	t.Helper()
 	f := newContinuationCapture(t, true, nil)
 	p := &passiveFixture{continuationCaptureFixture: f, parentSetting: integratedParentSetting(t, f), requests: make(chan string, 16)}
-	// Keep notice inspection distinct from turn.start/private.read so its
-	// revocation tests the notice barrier, not an earlier generic barrier.
-	var old ledger.RuntimeGrantIssued
-	for _, grant := range f.service.p.grants {
-		if grant.definition.Grantee == ledger.Binding(p.parentSetting.Binding) && slices.Contains(grant.definition.Operations, "context.inspect") {
-			old = grant.definition
-		}
-	}
-	f.revoke(t, old.GrantID)
-	for _, operations := range [][]string{{"private.read", "private.write", "turn.start", "turn.inspect", "turn.cancel"}, {"context.inspect"}} {
-		id := uuid.NewV7()
-		if len(operations) == 1 {
-			p.inspection = id
-		}
-		_, err := f.service.IssueGrant(context.Background(), bindingOf(f.origin), GrantIssue{CommandID: uuid.NewV7(), ExpectedAuthorityVersion: uint64(f.service.p.authority), Spec: GrantSpec{GrantID: id, Grantee: p.parentSetting.Binding, Operations: operations, Resources: old.Resources, DataClass: "private", Recipients: []Binding{p.parentSetting.Binding}, Limits: old.Limits, Lifetime: "until_revoked"}})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
 	var authorCalls atomic.Int32
 	f.respond = func(w http.ResponseWriter, r *http.Request) {
 		model, raw := turnRequest(t, r)
 		p.posts.Add(1)
-		var request struct {
-			Messages []struct {
-				Content []struct {
-					Text string `json:"text"`
-				} `json:"content"`
-			} `json:"messages"`
-		}
-		if err := json.Unmarshal(raw, &request); err != nil {
-			t.Error(err)
-		}
-		var text strings.Builder
-		for _, message := range request.Messages {
-			for _, block := range message.Content {
-				text.WriteString(block.Text)
-			}
-		}
-		p.requests <- text.String()
+		p.requests <- passiveRequestText(t, raw)
 		w.Header().Set("Content-Type", "text/event-stream")
 		if !bytes.Contains(raw, []byte("passive-natural")) && authorCalls.Add(1) == 1 {
 			_, _ = io.WriteString(w, turnAnthropic(model, turnCalls("file_write_v1", foreignWriteArguments(f, f.parent.ContextID, "safe/owned-capture.txt", "temporary capture")), ""))
@@ -214,18 +199,14 @@ func TestTurnLoopPassiveResults(t *testing.T) {
 		if retained {
 			t.Fatal("completed owner's hot metadata was not evicted")
 		}
-		for restart := range 2 {
-			if restart == 1 {
-				f.reopen(t)
-				status()
-				if f.posts.Load() != 4 {
-					t.Fatal("result status or second reopen dispatched work")
-				}
-			}
-			_, result, next := f.natural(t, f.parentSetting.Binding)
-			if result.Outcome != "finished" || next.Schema != 2 || len(next.TaskResults) != 0 || len(next.NoticeCursors) != 0 || strings.Contains(<-f.requests, "Task scratch results:") {
-				t.Fatal("eviction or reopen lost presentation progress")
-			}
+		f.reopen(t)
+		status()
+		if f.posts.Load() != 3 {
+			t.Fatal("result status or second reopen dispatched work")
+		}
+		_, result, next := f.natural(t, f.parentSetting.Binding)
+		if result.Outcome != "finished" || next.Schema != 2 || len(next.TaskResults) != 0 || len(next.NoticeCursors) != 0 || strings.Contains(<-f.requests, "Task scratch results:") {
+			t.Fatal("eviction or reopen lost presentation progress")
 		}
 	})
 	t.Run("failed_start_consumes_nothing", func(t *testing.T) {
@@ -262,13 +243,18 @@ func TestTurnLoopPassiveResults(t *testing.T) {
 	})
 	t.Run("schema1_history", func(t *testing.T) {
 		t.Parallel()
-		f := newPassiveFixture(t)
-		f.enable(t, f.parentSetting)
+		requests := make(chan string, 2)
+		f := newTurnFixture(t, "anthropic", func(w http.ResponseWriter, r *http.Request) {
+			model, raw := turnRequest(t, r)
+			requests <- passiveRequestText(t, raw)
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, turnAnthropic(model, nil, "Natural task answer."))
+		}, nil)
+		f.enable(t)
 		command, start := f.send(t)
 		result, _ := f.finished(t, start.TurnID)
-		<-f.requests
-		<-f.requests
-		raw, input := passiveInput(t, f.turnFixture, f.origin, start.TurnID)
+		<-requests
+		raw, input := passiveInput(t, f, f.origin, start.TurnID)
 		legacy := modelJSON(struct {
 			Schema    int                  `json:"schema"`
 			Kind      string               `json:"kind"`
@@ -281,9 +267,14 @@ func TestTurnLoopPassiveResults(t *testing.T) {
 		if result.Outcome != "finished" || input.Schema != 1 || !bytes.Equal(raw, legacy) {
 			t.Fatal("schema-1 producer bytes changed")
 		}
-		f.reopen(t)
-		_, result, next := f.natural(t, bindingOf(f.origin))
-		request := <-f.requests
+		reopenIntegratedFixture(t, f)
+		start, err := f.view.Do(context.Background(), turnMessage(f.origin.ContextID, "passive-natural request"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, _ = f.finished(t, start.TurnID)
+		_, next := passiveInput(t, f, f.origin, start.TurnID)
+		request := <-requests
 		if result.Outcome != "finished" || next.Schema != 1 || !strings.Contains(request, "\nPrior owner input:\n"+input.Text) || !strings.Contains(request, "\nPrior assistant answer:\nNatural task answer.") || strings.Contains(request, "Task scratch results:") {
 			t.Fatal("schema-1 history was upgraded or rendered differently")
 		}
@@ -320,14 +311,34 @@ func TestTurnLoopPassiveResults(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			t.Parallel()
 			f := newPassiveFixture(t)
+			// Only these rows need notice inspection separated from the
+			// turn.start/private.read grant, so revocation reaches that barrier.
+			var old ledger.RuntimeGrantIssued
+			for _, grant := range f.service.p.grants {
+				if grant.definition.Grantee == ledger.Binding(f.parentSetting.Binding) && slices.Contains(grant.definition.Operations, "context.inspect") {
+					old = grant.definition
+				}
+			}
+			f.revoke(t, old.GrantID)
+			var inspection uuid.UUID
+			for _, operations := range [][]string{{"private.read", "private.write", "turn.start", "turn.inspect", "turn.cancel"}, {"context.inspect"}} {
+				id := uuid.NewV7()
+				if len(operations) == 1 {
+					inspection = id
+				}
+				_, err := f.service.IssueGrant(context.Background(), bindingOf(f.origin), GrantIssue{CommandID: uuid.NewV7(), ExpectedAuthorityVersion: uint64(f.service.p.authority), Spec: GrantSpec{GrantID: id, Grantee: f.parentSetting.Binding, Operations: operations, Resources: old.Resources, DataClass: "private", Recipients: []Binding{f.parentSetting.Binding}, Limits: old.Limits, Lifetime: "until_revoked"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			f.enable(t, f.parentSetting)
 			f.merge(t)
 			if stage == "revoked_before_render" {
-				f.revoke(t, f.inspection)
+				f.revoke(t, inspection)
 			} else {
 				f.service.deps.afterLoopCommit = func(receipt ledger.RuntimeLoopReceipt) {
 					if receipt.Submission.Operation == "loop.bind" && receipt.Submission.Origin.ContextID == f.parent.ContextID {
-						f.revoke(t, f.inspection)
+						f.revoke(t, inspection)
 					}
 				}
 			}

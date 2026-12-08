@@ -99,6 +99,24 @@ func (t *fixtureSeedTB) Fatalf(format string, args ...any) {
 	t.TB.Fatalf(format, args...)
 }
 
+func fixtureSeedRoot() (string, error) {
+	fixtureSeeds.rootOnce.Do(func() {
+		parent := os.TempDir()
+		if fixtureSeeds.fuzzWorker {
+			parent = fixtureSeeds.fuzzRoot
+		}
+		fixtureSeeds.root, fixtureSeeds.rootErr = os.MkdirTemp(parent, "dwarf-agents-seeds-")
+		if fixtureSeeds.rootErr == nil {
+			var resolved string
+			resolved, fixtureSeeds.rootErr = filepath.EvalSymlinks(fixtureSeeds.root)
+			if fixtureSeeds.rootErr == nil {
+				fixtureSeeds.root = resolved
+			}
+		}
+	})
+	return fixtureSeeds.root, fixtureSeeds.rootErr
+}
+
 func copyFixtureSeed(t testing.TB, destination, key string, build func(testing.TB, string) *paidFixtureSeed) *paidFixtureSeed {
 	t.Helper()
 	fixtureSeeds.mu.Lock()
@@ -111,25 +129,11 @@ func copyFixtureSeed(t testing.TB, destination, key string, build func(testing.T
 	seed.once.Do(func() {
 		seed.failure = "fixture seed build abandoned"
 		builder := &fixtureSeedTB{TB: t, seed: seed}
-		fixtureSeeds.rootOnce.Do(func() {
-			parent := os.TempDir()
-			if fixtureSeeds.fuzzWorker {
-				parent = fixtureSeeds.fuzzRoot
-			}
-			fixtureSeeds.root, fixtureSeeds.rootErr = os.MkdirTemp(parent, "dwarf-agents-seeds-")
-			if fixtureSeeds.rootErr == nil {
-				var resolved string
-				resolved, fixtureSeeds.rootErr = filepath.EvalSymlinks(fixtureSeeds.root)
-				if fixtureSeeds.rootErr == nil {
-					fixtureSeeds.root = resolved
-				}
-			}
-		})
-		if fixtureSeeds.rootErr != nil {
-			builder.Fatal(fixtureSeeds.rootErr)
+		root, err := fixtureSeedRoot()
+		if err != nil {
+			builder.Fatal(err)
 		}
-		var err error
-		seed.root, err = os.MkdirTemp(fixtureSeeds.root, "fixture-")
+		seed.root, err = os.MkdirTemp(root, "fixture-")
 		if err != nil {
 			builder.Fatal(err)
 		}
