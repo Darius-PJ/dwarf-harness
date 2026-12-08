@@ -27,7 +27,6 @@ type converterEntry struct {
 	done   chan struct{}
 	path   string
 	digest ledger.Digest
-	err    error
 }
 
 var converters = struct {
@@ -112,9 +111,13 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 	}
 	defer func() {
 		if err := executor.Close(); err != nil {
-			s.safe = false
-			if s.finish.Started {
-				s.finish.Outcome, s.finish.Reason, s.finish.ClosureProof = "incomplete", "recovery_pending", "unconfirmed"
+			cleanupPending := s.midturn.State == "closed" && errors.Is(err, winexec.ErrCleanupPending) &&
+				!errors.Is(err, winexec.ErrQuarantined) && !errors.Is(err, winexec.ErrCloseFailed)
+			if !cleanupPending {
+				s.safe = false
+				if s.finish.Started {
+					s.finish.Outcome, s.finish.Reason, s.finish.ClosureProof = "incomplete", "recovery_pending", "unconfirmed"
+				}
 			}
 			resultErr = errors.Join(resultErr, err)
 		}
@@ -226,12 +229,13 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 	converter, converterHash, hit, provision := r.converter(workCtx, a, p.env, host, &remaining)
 	facts.ConverterLookup, facts.ConverterCacheHit, facts.ConverterBuild = time.Since(converterStarted), hit, provision.elapsed
 	stdout, stderr = append(stdout, provision.stdout...), append(stderr, provision.stderr...)
-	if provision.pid != 0 {
-		s.safe = s.safe && provision.closed
-		outputComplete = outputComplete && provision.complete
-	}
+	s.safe = s.safe && provision.closed
+	outputComplete = outputComplete && provision.complete
 	if provision.err != nil {
 		s.finish.Outcome, s.finish.Reason = "incomplete", "invalid_output"
+		if !s.safe {
+			s.finish.Reason, s.finish.ClosureProof = "recovery_pending", "unconfirmed"
+		}
 		s.finish.RequiredResults = newGoReducer(a.Check, p.binding).results()
 		bindCanaryResult(&s.finish, a.Check, p)
 		return result, provision.err
@@ -251,7 +255,7 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 	request := winexec.Request{Program: "suite.exe", Files: []winexec.InputFile{{Path: "suite.exe", Source: nativeSource(binary, uint64(binaryBytes), binaryHash)}},
 		Args:      []string{"-test.v=test2json", "-test.run=" + pattern, "-test.timeout=" + nativeWall.String(), "-test.count=1", "-test.paniconexit0"},
 		Directory: winexec.TreePath{Tree: "work", Path: filepath.ToSlash(filepath.Join("s", a.Check.WorkingDirectory, a.Check.Package))}, Deadline: a.Deadline,
-		Limits: winexec.Limits{Wall: nativeWall, UserCPU: nativeWall * time.Duration(a.Environment.GOMAXPROCS), CPUPercent: uint32(min(int64(100), a.Environment.GOMAXPROCS*100/int64(runtime.NumCPU()))),
+		Limits: winexec.Limits{Wall: nativeWall, UserCPU: nativeWall * time.Duration(a.Environment.GOMAXPROCS), CPUPercent: uint32(max(int64(1), min(int64(100), a.Environment.GOMAXPROCS*100/int64(runtime.NumCPU())))),
 			JobCommitBytes: uint64(a.Environment.MemoryReservationBytes), Processes: uint32(a.Check.Processes), InputBytes: ^uint64(0), OutputBytes: uint64(max(remaining, 1)), StopGrace: a.StopGrace},
 		Started: n.Started}
 	for _, file := range files {
@@ -541,32 +545,48 @@ func recoverMidTurn(ctx context.Context, root string, id uuid.UUID) (MidTurnReco
 func (r *Runner) converter(ctx context.Context, a MidTurnAttempt, env environment, host string, remaining *int64) (string, ledger.Digest, bool, hostRun) {
 	key := a.Environment.ToolchainManifestSHA256
 	root := filepath.Join(r.runsRoot, "t"+key.String())
-	converters.Lock()
-	entry, hit := converters.entries[root]
-	if !hit {
-		entry = &converterEntry{done: make(chan struct{})}
-		converters.entries[root] = entry
-	}
-	converters.Unlock()
-	if hit {
+	var entry *converterEntry
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", ledger.Digest{}, false, hostRun{closed: true, complete: true, err: err}
+		}
+		converters.Lock()
+		var hit bool
+		entry, hit = converters.entries[root]
+		if !hit {
+			entry = &converterEntry{done: make(chan struct{})}
+			converters.entries[root] = entry
+		}
+		converters.Unlock()
+		if !hit {
+			break
+		}
 		select {
 		case <-ctx.Done():
-			return "", ledger.Digest{}, true, hostRun{err: ctx.Err()}
+			return "", ledger.Digest{}, true, hostRun{closed: true, complete: true, err: ctx.Err()}
 		case <-entry.done:
 		}
-		return entry.path, entry.digest, true, hostRun{err: entry.err}
-	}
-	defer close(entry.done)
-	path := filepath.Join(root, "test2json.exe")
-	var provision hostRun
-	defer func() { entry.path, entry.err = path, provision.err }()
-	if err := os.Mkdir(root, 0700); err != nil {
-		if !errors.Is(err, os.ErrExist) {
-			provision.err = err
-			return "", ledger.Digest{}, false, provision
+		if entry.path != "" {
+			return entry.path, entry.digest, true, hostRun{closed: true, complete: true}
 		}
-		info, readErr := os.Lstat(root)
-		if readErr != nil || !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		// A failed provision belongs only to its attempt. A live waiter takes
+		// its own turn with its own context, Owner, output budget and host area.
+	}
+	defer func() {
+		converters.Lock()
+		if entry.path == "" {
+			delete(converters.entries, root)
+		}
+		close(entry.done)
+		converters.Unlock()
+	}()
+	path := filepath.Join(root, "test2json.exe")
+	// No provision process owns resources until hostCommand is called. Its
+	// closure then matters even if it fails before the Started notice arrives.
+	provision := hostRun{closed: true, complete: true}
+	info, err := os.Lstat(root)
+	if err == nil {
+		if !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 			provision.err = ErrInvalid
 			return "", ledger.Digest{}, false, provision
 		}
@@ -588,19 +608,40 @@ func (r *Runner) converter(ctx context.Context, a MidTurnAttempt, env environmen
 			provision.err = errors.Join(ErrInvalid, hashErr)
 			return "", ledger.Digest{}, false, provision
 		}
-		entry.digest = hash
+		entry.path, entry.digest = path, hash
 		return path, hash, true, provision
 	}
-	provision = hostCommand(ctx, filepath.Join(host, "t"), env.program, []string{"build", "-trimpath", "-o", path, "cmd/test2json"}, a.Environment.ToolchainRoot, env.values, nil, *remaining, a.StopGrace, a.Check.Processes)
-	*remaining -= int64(len(provision.stdout) + len(provision.stderr))
-	if provision.err != nil || provision.result.ExitCode != 0 || !provision.closed {
+	if !errors.Is(err, os.ErrNotExist) {
+		provision.err = err
 		return "", ledger.Digest{}, false, provision
 	}
-	hash, _, err := fileDigest(ctx, path, r.limits.MaterializedBytes)
-	if err == nil {
-		err = os.WriteFile(filepath.Join(root, "sha256"), []byte(hash.String()), 0600)
+	// An interrupted build leaves only attempt-private files. The shared cache
+	// name does not exist until both the binary and its hash are complete.
+	staged, err := os.MkdirTemp(host, "tc")
+	if err != nil {
+		provision.err = err
+		return "", ledger.Digest{}, false, provision
 	}
-	provision.err = err
-	entry.digest = hash
+	stagedBinary := filepath.Join(staged, "test2json.exe")
+	provision = hostCommand(ctx, filepath.Join(host, "t"), env.program, []string{"build", "-trimpath", "-o", stagedBinary, "cmd/test2json"}, a.Environment.ToolchainRoot, env.values, nil, *remaining, a.StopGrace, a.Check.Processes)
+	*remaining -= int64(len(provision.stdout) + len(provision.stderr))
+	if provision.err != nil || provision.pid == 0 || provision.result.ExitCode != 0 || !provision.closed {
+		if provision.err == nil {
+			provision.err = ErrInvalid
+		}
+		return "", ledger.Digest{}, false, provision
+	}
+	hash, _, err := fileDigest(ctx, stagedBinary, r.limits.MaterializedBytes)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(staged, "sha256"), []byte(hash.String()), 0600)
+	}
+	if err == nil {
+		err = os.Rename(staged, root)
+	}
+	if err != nil {
+		provision.err = err
+		return "", ledger.Digest{}, false, provision
+	}
+	entry.path, entry.digest = path, hash
 	return path, hash, false, provision
 }

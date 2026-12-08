@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestValidationSeededWork(t *testing.T) {
@@ -78,5 +81,31 @@ func TestValidationSeededWork(t *testing.T) {
 	entries, err := os.ReadDir(filepath.Join(e.root, "runs"))
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("refused source left fence: %v %v", entries, err)
+	}
+}
+
+func TestExecutorCloseFailure(t *testing.T) {
+	t.Parallel()
+	e := testExecutor(t)
+	// Preserve the real handle for cleanup; a fixed invalid handle cannot be
+	// reused by another parallel fixture as a prematurely closed one could.
+	handle := e.runsHandle
+	t.Cleanup(func() {
+		if err := windows.CloseHandle(handle); err != nil {
+			t.Error(err)
+		}
+	})
+	// Set only the kernel-handle bit, not -1 (the current-process pseudohandle).
+	e.runsHandle = ^windows.Handle(0)/2 + 1
+	if err := e.Close(); !errors.Is(err, ErrCloseFailed) || !errors.Is(err, windows.ERROR_INVALID_HANDLE) {
+		t.Fatalf("new close failure lost its classification or cause: %v", err)
+	}
+	// A failed handle release must not strand the executor's admission lock.
+	reopened, err := Open(context.Background(), e.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

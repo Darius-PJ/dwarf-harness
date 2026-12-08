@@ -4,8 +4,12 @@ package winexec
 
 import (
 	"context"
+	"errors"
 	"uuid"
 )
+
+// ErrCloseFailed marks a new handle or lock release failure in Close.
+var ErrCloseFailed = errors.New("winexec: close failed")
 
 // Executor has no native implementation on this platform.
 type Executor struct{}

@@ -16,6 +16,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// ErrCloseFailed marks a new handle or lock release failure in Close.
+var ErrCloseFailed = errors.New("winexec: close failed")
+
 type Executor struct {
 	mu                     sync.Mutex
 	root, owner            string
@@ -320,14 +323,18 @@ func (e *Executor) Close() error {
 	e.mu.Lock()
 	err := e.unavailable
 	e.mu.Unlock()
+	var closeErr error
 	if e.runsHandle != 0 {
-		err = errors.Join(err, nativeError("CloseHandle.runs", windows.CloseHandle(e.runsHandle)))
+		closeErr = errors.Join(closeErr, nativeError("CloseHandle.runs", windows.CloseHandle(e.runsHandle)))
 	}
 	if e.rootHandle != 0 {
-		err = errors.Join(err, nativeError("CloseHandle.root", windows.CloseHandle(e.rootHandle)))
+		closeErr = errors.Join(closeErr, nativeError("CloseHandle.root", windows.CloseHandle(e.rootHandle)))
 	}
 	// The operating-system slot lock is the final released resource.
-	err = errors.Join(err, e.lock.Close())
+	closeErr = errors.Join(closeErr, e.lock.Close())
+	if closeErr != nil {
+		err = errors.Join(err, ErrCloseFailed, closeErr)
+	}
 	e.mu.Lock()
 	e.closeErr = err
 	close(e.closeDone)

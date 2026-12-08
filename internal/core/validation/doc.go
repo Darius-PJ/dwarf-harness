@@ -180,11 +180,13 @@
 // A fresh host source/dependency/state copy builds with the pinned cmd/go:
 // test -c -vet=off -json -p=1 -o <host>/suite.exe <package>.
 // Its ticket-17 Owner must close positively before the sandbox can launch.
-// A test2json binary is built once from that same pinned toolchain with a host
-// Owner, cached at RunsRoot/t<toolchain-manifest-digest>/test2json.exe beside its
-// sha256 sidecar. Cache publication follows positive build closure. A retained
-// cache entry must be regular and match its SHA-256 before every execution;
-// an invalid entry is refused, never repaired or silently replaced.
+// A test2json binary is built from that same pinned toolchain with a host Owner
+// in the attempt's private host area. After positive build closure and exit 0,
+// the binary is hashed and its sha256 sidecar written; only then is the complete
+// directory renamed to RunsRoot/t<toolchain-manifest-digest>. Failed provisioning
+// is not cached: a later caller or live waiter uses its own attempt to try again.
+// A retained cache entry must be regular and match its SHA-256 before every
+// execution; an invalid published entry is refused, never repaired or replaced.
 //
 // Only suite.exe is sealed input. The verified source copy, including defining
 // files, canary and testdata, streams into writable work/s. The child runs at its
@@ -199,7 +201,7 @@
 // The bound wall is recorded before the host build. Native wall is reduced again
 // at launch to leave StopGrace before the deadline, never exceeding that binding.
 // UserCPU is native wall times GOMAXPROCS; CPUPercent is the corresponding fraction
-// of NumCPU, floored and capped at 100. Job commitment is the declared memory
+// of NumCPU, rounded down and clamped to [1,100]. Job commitment is the declared memory
 // reservation; the process limit is the check's. ChargedInput includes the binary
 // and source bytes plus the executor's unchanged argv/path/environment overhead,
 // and must fit per_job.materialized_bytes. ErrNativeCapacity is a refusal before
@@ -229,11 +231,14 @@
 // Limits, with Stdout/Stderr omitted as bytes (null); the byte streams are retained
 // only as artifacts. ReceiptComplete says whether its entire encoding fit.
 // Exit facts describe the sandbox if launched, otherwise the host build. Closure
-// proof is the conjunction over build, sandbox and conversion: any unconfirmed
-// stage makes the attempt incomplete/recovery_pending with unconfirmed proof,
-// retaining its Owner fence and refusing Release. A closed sandbox with sealed
-// output may still pass while native cleanup is pending; live closure does not
-// mean reusable resources. Release retries only validated native cleanup.
+// proof is the conjunction over suite build, converter build, sandbox and conversion:
+// any unconfirmed stage makes the attempt incomplete/recovery_pending with
+// unconfirmed proof, retaining its Owner fence and refusing Release. A closed
+// sandbox with sealed output may still pass while native cleanup is pending;
+// live closure does not mean reusable resources. A retained cleanup failure does
+// not invalidate closure, but quarantine or a new executor Close failure does.
+// Release makes one native cleanup attempt per Result, under sync.Once; it does
+// not retry a failed Release. Later native cleanup retries use RecoverMidTurn.
 //
 // The caller creates a run root directly under RunsRoot for the shared capture.
 // Each check gets a<last-eight-run-id>/h for host files and /n for its executor.
@@ -241,9 +246,9 @@
 // Native layout remains n/runs/<full-native-uuid>/{input,work}; shortening happens
 // only above it. RecoverMidTurn opens the existing native root with its expected
 // identity and reports closed, cleanup_pending or quarantined without admission.
-// Gate recovery still visits only RunsRoot/<last-eight-run-id>/processes. S3 must
-// discover and reconcile these mid-turn host Owner roots as well as /n; S2 does
-// not wire restart bookkeeping or permit native recovery to discard host fences.
+// Gate recovery still visits only RunsRoot/<last-eight-run-id>/processes. Restart
+// bookkeeping must discover and reconcile these host Owner roots as well as /n;
+// native recovery alone cannot discard host fences.
 //
 // This backend is windows-host-build-appcontainer-run-v1. The build runs under
 // the host account, as hook and landing builds do; only compiled tests are
