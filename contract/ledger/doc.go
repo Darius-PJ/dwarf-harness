@@ -4437,17 +4437,12 @@
 //	validation_disabled | unavailable | capacity absent | configure capacity
 //	unsupported_platform | unavailable | native proof unavailable | use supported host
 //	unsupported_adapter | unavailable | adapter version unsupported | install support
-//	lock_changed | infra_failure | a pinned dependency or version file in the candidate differs from the approved environment | resolve the changed requirements outside validation, then approve and adopt a matching environment
-//	runtime_mismatch | infra_failure | the interpreter or pytest reports an identity or version other than the declared one | correct the declaration or restore the approved interpreter and seed
-//	pytest_profile_unsupported | refused/infra_failure | a pytest version, plugin source or run mode outside adapter version 1 | use a supported pytest and pinned plugins, or ask for a new adapter version
-//	pytest_conftest_unpinned | infra_failure | the candidate has a conftest.py on a required test's path that the check does not pin | review it and adopt a check revision that pins it, or remove it
-//	pytest_collection_error | infra_failure/incomplete | an import, syntax or hook error, or a skip, during collection | repair what the named check imports or collects
-//	pytest_collection_mismatch | no_status/incomplete | the collected tests differ from the pinned inventory | repair what changed the collection, or adopt a new inventory
-//	pytest_usage_error | infra_failure/incomplete | pytest refused its configuration or arguments | fix the pinned pytest configuration
-//	pytest_internal_error | infra_failure/incomplete | pytest or a plugin failed internally | inspect the retained output; repair the plugin or approve compatible pins
-//	junit_missing | no_status/incomplete | the JUnit file was not written | inspect the retained stream and output
-//	junit_invalid | no_status/incomplete | the JUnit file is malformed, unbound or disagrees with the observed phases | inspect the retained stream and JUnit file
-//	output_truncated | no_status/incomplete | output or the JUnit file exceeded the check's output limit | reduce the output or raise the limit within capacity
+//	lock_changed | infra_failure | a file the environment lists in lock_files differs in the candidate | adopt an environment that matches the changed file, or take the file off the list
+//	runtime_mismatch | infra_failure | the interpreter reports an implementation, version or start mode other than the declared one | correct the declaration or restore the approved interpreter
+//	unittest_load_error | infra_failure | a required test could not be imported from its pinned file, or is not that file's own TestCase method; this includes a test that needs pytest or any package outside the standard library | repair the import or the inventory; a suite that needs pytest is unsupported in this release
+//	unittest_fixture_error | no_status/incomplete | a class or module fixture raised or skipped outside any test, so some required tests did not run or their teardown failed | inspect the retained output and repair the fixture
+//	unittest_runner_error | infra_failure/incomplete | the harness's test driver stopped outside a test | inspect the retained output; report a harness defect if the suite is ordinary
+//	output_truncated | no_status/incomplete | output exceeded the check's output limit | reduce the output or raise the limit within capacity
 //	incident_executions_unset | unavailable | incident cap absent | configure cap
 //	budget_exhausted | refused | whole plan exceeds incident cap | review cap/plan
 //	nothing_to_reproduce | refused | recorded failures already meet the required count | inspect the incident's evidence
@@ -4679,45 +4674,57 @@
 // testdata/f4/152 is generated only by TestGoldenF4_152 -update and accepted
 // by real Core Open; earlier goldens stay byte-identical.
 //
-// # F4-18: pytest validation configuration
+// # F4-18: Python unittest validation configuration
 //
 // F4-18 is proposed for freeze (D125). It adds configuration variants to
-// F4-17, not a record type or record member. F4-17's strict JSON, exact
-// accepted-byte digests, limits and existing Go encodings remain unchanged.
+// F4-17, not a record type, record member or submission schema. F4-17's strict
+// JSON, exact accepted-byte digests, limits and existing Go encodings remain
+// unchanged.
 // An unknown adapter pair, protocol or template kind is unsupported; a
 // malformed supported shape is invalid. Encoders also refuse mixed variants.
 //
-// WorkspaceChecks remains schema 1 and gains adapter pytest-junit version 1.
-// This adapter's closed CheckSpec order is check_id, adapter, adapter_version,
-// executable_id, package, working_directory, pytest_config?, import_roots?,
-// defining_files, inventory, canary, environment_id, network_grant_refs,
-// secret_grant_refs, wall_ms, output_bytes, processes. Both optional members
-// are refused on go-test-json/1, whose closed set is unchanged.
+// WorkspaceChecks remains schema 1 and gains adapter python-unittest version
+// 1. The adapter pair is the closed runner discriminator; no other member
+// selects the runner. The pytest-junit pair is not defined and is unsupported.
+// The python-unittest CheckSpec order is check_id, adapter, adapter_version,
+// executable_id, package, working_directory, import_roots, defining_files,
+// inventory, canary, environment_id, network_grant_refs, secret_grant_refs,
+// wall_ms, output_bytes, processes. There is no pytest_config member.
+// Import_roots is refused on go-test-json/1, whose closed set is unchanged.
 //
-// Pytest_config, when present, is nonempty and equals the path of one
-// defining_files entry, without a filename-extension rule. Absence selects
-// the host's own empty configuration. Import_roots, when present, is a
-// nonempty ordered list of byte-distinct directories relative to
-// working_directory. Each follows the working-directory path rule, including
-// ".". The list is not sorted: its order places the subject import roots after
-// the interpreter's and the seed's paths. An explicitly empty list is invalid.
-// Package keeps the "." or safe "./dir" rule and names the directory that
-// receives the canary. Adapter version 1 has no network or secret grant
-// references; nonempty references remain unsupported. Identifiers, defining
-// files and positive finite limits retain their F4-17 rules.
+// Import_roots is required: a nonempty ordered list of directories relative
+// to working_directory, each following the working-directory path rule,
+// including ".". Entries are distinct under the same strings.ToLower folding
+// used by the defining-file collision rule. The list is not sorted.
+// Package keeps the "." or safe "./dir" rule and contains every inventory
+// file; it does not receive a canary. Adapter version 1 has no network or
+// secret grant references; nonempty references remain unsupported.
+// Identifiers, defining files and positive finite limits retain their
+// F4-17 rules.
 //
-// A pytest inventory node's package equals its CheckSpec's package. Its name
-// is the full pytest node ID relative to working_directory: a safe relative
-// path ending ".py" under package, followed by "::" and a nonempty opaque
-// suffix. Split only at the first "::"; never split the suffix on slashes or
-// brackets or normalize it. Any safe file path is under package "."; for
-// "./dir", the path must begin "dir/". Parent is refused, expected is passed,
-// and the existing nonempty inventory, strict raw (package,name) ordering,
-// uniqueness and validationText rules apply.
+// A unittest inventory node's package equals its CheckSpec's package. Its
+// name is <file>::<Class>.<method>. File is a safe relative path ending ".py"
+// under package, with a basename other than "__init__.py". Split at the first
+// "::"; the suffix is two or more ASCII identifiers joined by dots, with the
+// last identifier naming the method and the rest the class's qualified name.
+// An ASCII identifier starts with a letter or underscore and continues with
+// letters, digits or underscores. Any safe file path is under package ".";
+// for "./dir", the path must begin "dir/".
 //
-// The pytest canary has protocol pytest-fail-v1, package_name exactly pytest,
-// file dwarf_canary_v1.py, test_name test_dwarf_canary_v1 and template_kind
-// pytest-assert-v1, with a nonzero template_sha256. No defining-file basename
+// Three lexical rules bind each node. First, working_directory joined with
+// file equals the path of a defining_files entry; with working_directory ".",
+// that path is file itself. Second, file lies under at least one import root:
+// "." contains every file, and any other root contains file only if file
+// begins root + "/". Third, below the longest containing root, every directory
+// name and the file's stem is an ASCII identifier. The module name is that
+// relative path without ".py", with slashes replaced by dots.
+// Parent is refused, expected is passed, and the existing nonempty inventory,
+// strict raw (package,name) ordering, uniqueness and validationText rules apply.
+//
+// The unittest canary has protocol unittest-fail-v1, package_name exactly
+// unittest, file dwarf_canary_v1.py, test_name test_dwarf_canary_v1 and
+// template_kind testcase-fail-v1, with a nonzero template_sha256. The file
+// names a module the host keeps outside the subject. No defining-file basename
 // and no inventory file basename (before "::") may begin dwarf_canary_ under
 // ASCII case folding; the existing defining-file validation is retained.
 // A protocol or template kind belonging to the other adapter is unsupported;
@@ -4731,44 +4738,53 @@
 //
 // A Python EnvironmentSpec is selected by its python member. Its order is the
 // common environment members through variables, then python, then
-// memory_reservation_bytes. The closed python object contains pytest_version,
-// cpu_units, in that order. Gomaxprocs is absent, not zero on the wire, and is
-// refused beside python. Go objects have gomaxprocs and no python member.
-// Toolchain_version and pytest_version are the exact texts reported by the
-// interpreter and pytest; the codec applies validationText, not a version
-// parser. Cpu_units is a positive finite int64 admission reservation.
+// memory_reservation_bytes. The closed python object contains only cpu_units.
+// Gomaxprocs is absent, not zero on the wire, and is refused beside python.
+// Go objects have gomaxprocs and no python member. Toolchain_version is the
+// exact text reported by the interpreter; the codec applies validationText,
+// not a version parser. Cpu_units is a positive finite int64 admission
+// reservation. There is no pytest_version member.
 // EnvironmentSpec.ValidationCPUUnits returns gomaxprocs for Go and
 // python.cpu_units for Python.
 //
-// Python lock_files is nonempty, with safe, sorted, case-distinct paths under
-// the existing file rules, but no filename rule. Go's go.mod/go.sum rules
-// remain Go-only. Python variable run_path is home or temp. Reserved under
+// Python lock_files may be an explicit empty array, but not nil. Any entries
+// have safe, sorted, case-distinct paths under the existing file rules, with
+// no filename rule. Go's go.mod/go.sum rules remain Go-only.
+// Python variable run_path is home or temp. Reserved under
 // ASCII case folding are every PYTHON*, PYTEST* and PIP* name, VIRTUAL_ENV,
 // PATH, TMP, TEMP, TMPDIR, HOME and USERPROFILE. The GO* and CGO_* reservation
 // applies only to Go; the Python-specific reservation only to Python.
 // SystemRoot and WINDIR keep their existing literal Windows loader rules.
 // Other common environment and public-variable rules are unchanged.
 //
-// For both adapters, defining_files paths are relative to the subject root,
-// and lock_files paths are relative to working_directory. These are the
-// engine's path bases; the codecs do not resolve paths or read files.
+// Dependency_manifest_sha256 remains a common environment member. In this
+// release it must name a file manifest with no rows. That is a producer rule
+// enforced by setup and the engine; the codec cannot inspect the named body.
+//
+// For both adapters, defining_files paths are relative to the subject root
+// and lock_files paths to working_directory. Import_roots and inventory file
+// paths are also relative to working_directory. The codecs neither resolve
+// paths nor read files. UnittestNode is the shared codec/engine helper for
+// splitting a name into file, module, class path and method under the check's
+// import roots. It validates the lexical name and roots; the CheckSpec
+// validator also enforces package containment and the defining-file pin.
 //
 // Check, environment and inventory preimages retain their outer schema 1 and
 // key order, embedding the complete selected variant. Optional members are
 // omitted only when absent; there is no map hashing. All Go preimages,
 // including F4-17's five golden preimages, retain their exact bytes.
 //
-// The existing artifact kinds map pytest-junit/1 output without a new body
-// wrapper: stdout is the exact bytes of the child's stdout pipe, which carries
-// only the frame stream; events is the exact bytes of the JUnit file as the
-// host read it after closure, absent when no file exists. Stderr, manifest and
-// integrity are as for Go. Each artifact has its own complete flag. The
-// manifest artifact also records the plan and the argument list given to
-// pytest. No body wraps another, and no kind, record or member is added.
-// The eleven added writer reasons are in the F4-17 table above; reused
-// environment, canary, exit, terminal, integrity, stop and required rows
-// remain unchanged.
+// The existing artifact kinds map python-unittest/1 output without a new
+// record member: events is the exact bytes of the child's stdout pipe, which
+// carries only the driver's frame stream, as Go's events is its event stream.
+// Stderr is the exact bytes of the stderr pipe: ordinary output from tests and
+// libraries, and the tracebacks the driver writes for failures and errors.
+// Manifest holds the rendered arguments, working directory, child environment
+// and the driver's plan. Integrity is as for Go. The stdout kind is unused,
+// and there is no report file. Each artifact keeps its own complete flag.
+// The six added writer reasons are in the F4-17 table above; reused
+// environment, adapter, canary, exit, terminal, integrity, stop and required
+// rows remain unchanged.
 //
-// Not frozen and not built: pin_sources, a seed metadata format, a plugins
-// member, grants, any record member.
+// The driver, its plan and its frames are not frozen.
 package ledger

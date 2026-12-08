@@ -51,7 +51,6 @@ type CheckSpec struct {
 	ExecutableID     string                    `json:"executable_id"`
 	Package          string                    `json:"package"`
 	WorkingDirectory string                    `json:"working_directory"`
-	PytestConfig     string                    `json:"pytest_config,omitempty"`
 	ImportRoots      []string                  `json:"import_roots,omitempty"`
 	DefiningFiles    []ValidationFile          `json:"defining_files"`
 	Inventory        []ValidationInventoryNode `json:"inventory"`
@@ -392,12 +391,9 @@ func readCheckSpec(m *members) CheckSpec {
 	switch p.Adapter {
 	case "go-test-json":
 		validationClosed(m, "check_id", "adapter", "adapter_version", "executable_id", "package", "working_directory", "defining_files", "inventory", "canary", "environment_id", "network_grant_refs", "secret_grant_refs", "wall_ms", "output_bytes", "processes")
-	case "pytest-junit":
-		validationClosed(m, "check_id", "adapter", "adapter_version", "executable_id", "package", "working_directory", "pytest_config", "import_roots", "defining_files", "inventory", "canary", "environment_id", "network_grant_refs", "secret_grant_refs", "wall_ms", "output_bytes", "processes")
-		p.PytestConfig, _ = m.optionalText("pytest_config")
-		if _, ok := m.get("import_roots", false); ok {
-			p.ImportRoots = readScopedStrings(m, "import_roots")
-		}
+	case "python-unittest":
+		validationClosed(m, "check_id", "adapter", "adapter_version", "executable_id", "package", "working_directory", "import_roots", "defining_files", "inventory", "canary", "environment_id", "network_grant_refs", "secret_grant_refs", "wall_ms", "output_bytes", "processes")
+		p.ImportRoots = readScopedStrings(m, "import_roots")
 	default:
 		m.err = ErrUnsupportedValidation
 		return p
@@ -445,8 +441,8 @@ func readEnvironmentSpec(m *members, schema int64) EnvironmentSpec {
 	}
 	if python {
 		value := graphObject(m, "python", func(b *members) PythonEnvironmentSpec {
-			validationClosed(b, "pytest_version", "cpu_units")
-			return PythonEnvironmentSpec{PytestVersion: b.text("pytest_version"), CPUUnits: b.nat("cpu_units", true)}
+			validationClosed(b, "cpu_units")
+			return PythonEnvironmentSpec{CPUUnits: b.nat("cpu_units", true)}
 		})
 		p.Python = &value
 	} else {
@@ -609,10 +605,10 @@ func (p CheckSpec) check() error {
 	var validMembers bool
 	switch p.Adapter {
 	case "go-test-json":
-		validMembers = p.PytestConfig == "" && p.ImportRoots == nil && validationInventory(p.Inventory)
-	case "pytest-junit":
-		invalid = "invalid pytest check specification"
-		validMembers = validationPytestOptions(p) && validationPytestInventory(p.Inventory, p.Package)
+		validMembers = p.ImportRoots == nil && validationInventory(p.Inventory)
+	case "python-unittest":
+		invalid = "invalid unittest check specification"
+		validMembers = validationUnittestOptions(p) && validationUnittestInventory(p)
 	default:
 		return ErrUnsupportedValidation
 	}
@@ -661,7 +657,7 @@ func (p EnvironmentSpec) check() error {
 		return errors.New("invalid validation environment")
 	}
 	if p.Python != nil {
-		if p.GOMAXPROCS != 0 || !validationText(p.Python.PytestVersion) || len(p.LockFiles) == 0 {
+		if p.GOMAXPROCS != 0 {
 			return errors.New("invalid Python validation environment")
 		}
 		return p.checkVariables()
@@ -692,13 +688,13 @@ func validationIdentifier(s string) bool {
 }
 
 func (p ValidationCanarySpec) check(adapter string) error {
-	if adapter == "pytest-junit" {
-		if p.Protocol != "pytest-fail-v1" || p.TemplateKind != "pytest-assert-v1" {
+	if adapter == "python-unittest" {
+		if p.Protocol != "unittest-fail-v1" || p.TemplateKind != "testcase-fail-v1" {
 			return ErrUnsupportedValidation
 		}
-		if p.PackageName != "pytest" || p.File != "dwarf_canary_v1.py" ||
+		if p.PackageName != "unittest" || p.File != "dwarf_canary_v1.py" ||
 			p.TestName != "test_dwarf_canary_v1" || p.TemplateSHA256 == (Digest{}) {
-			return errors.New("invalid pytest canary specification")
+			return errors.New("invalid unittest canary specification")
 		}
 		return nil
 	}
