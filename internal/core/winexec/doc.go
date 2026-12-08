@@ -12,6 +12,8 @@
 // may clean only validated closed fences; it never replays a request or clears
 // quarantine. Open bounds recovery cleanup to five seconds or its caller's
 // earlier deadline. Close forbids admission and releases the root lock last.
+// Close adds ErrCloseFailed for a new handle or lock release failure, not for a
+// retained Run error such as cleanup pending or quarantine.
 // Identity reads the locked executor-root identity. OpenExisting is a recovery-
 // only entrance: it requires the existing root and expected identity before any
 // creation, performs the same bounded closed-fence cleanup, then closes. It

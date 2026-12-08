@@ -170,6 +170,22 @@ func TestMidTurnChecksContained(t *testing.T) {
 	f.attempt.Environment.Variables = []ledger.ValidationVariable{f.attempt.Environment.Variables[1], f.attempt.Environment.Variables[2], f.attempt.Environment.Variables[0]}
 	a := captureMidTurnFixture(t, ctx, f, suite)
 	a.Deadline = deadline
+	// Failed cold provisioning must not strand the toolchain cache. The real
+	// check below must provision it again and execute with its own environment.
+	failedHost, err := os.MkdirTemp(f.runner.runsRoot, "failed-converter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failedBudget := a.Check.OutputBytes
+	_, _, _, failedProvision := f.runner.converter(ctx, a, environment{program: filepath.Join(f.runner.runsRoot, "missing-go.exe")}, failedHost, &failedBudget)
+	if failedProvision.err == nil || failedProvision.pid != 0 {
+		t.Fatalf("missing compiler provisioning: %+v", failedProvision)
+	}
+	cacheRoot := filepath.Join(f.runner.runsRoot, "t"+a.Environment.ToolchainManifestSHA256.String())
+	if _, err := os.Lstat(cacheRoot); !os.IsNotExist(err) {
+		t.Fatalf("failed provision published a cache directory: %v", err)
+	}
+	t.Logf("failed_converter_provision=%s", failedProvision.elapsed)
 	before := map[string][]byte{}
 	for _, path := range targets {
 		b, err := os.ReadFile(path)
