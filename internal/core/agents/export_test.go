@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 	"uuid"
@@ -109,9 +110,8 @@ func TerminalNoPersistedValue(t *testing.T, root, value string) {
 	loopNoPersistedValue(t, root, value)
 }
 
-// TerminalObserveLiveOverflow only reads subscribers captured before the test
-// stalls a view. Closed subscribers have left live.subs but remain observable.
-func TerminalObserveLiveOverflow(s *Service, turn uuid.UUID) func() (int, int) {
+// CaptureTerminalLiveGate records the subscribers before the second view attaches.
+func CaptureTerminalLiveGate(ctx context.Context, s *Service, turn uuid.UUID) (*TerminalLiveGate, error) {
 	s.mu.Lock()
 	runtime := s.loop
 	s.mu.Unlock()
@@ -119,25 +119,91 @@ func TerminalObserveLiveOverflow(s *Service, turn uuid.UUID) func() (int, int) {
 	active := runtime.turns[turn]
 	runtime.mu.Unlock()
 	if active == nil {
-		return nil
+		return nil, errors.New("no live turn to gate")
 	}
 	live := active.live
 	live.mu.Lock()
-	subs := make([]*loopTextSubscriber, 0, len(live.subs))
+	before := make(map[*loopTextSubscriber]bool, len(live.subs))
 	for sub := range live.subs {
-		subs = append(subs, sub)
+		before[sub] = true
 	}
 	live.mu.Unlock()
-	return func() (int, int) {
-		live.mu.Lock()
-		defer live.mu.Unlock()
-		overflowed := 0
-		for _, sub := range subs {
-			if sub.closed && sub.err == session.ErrReattachRequired {
-				overflowed++
+	return &TerminalLiveGate{ctx: ctx, live: live, before: before, release: make(chan struct{})}, nil
+}
+
+type TerminalLiveGate struct {
+	ctx     context.Context
+	live    *loopLive
+	before  map[*loopTextSubscriber]bool
+	sub     *loopTextSubscriber
+	release chan struct{}
+	done    chan struct{}
+	once    sync.Once
+}
+
+// Hold gates only the new subscriber's native delivery, never its socket reader.
+func (g *TerminalLiveGate) Hold() error {
+	g.live.mu.Lock()
+	defer g.live.mu.Unlock()
+	if g.sub != nil {
+		return errors.New("native gate already held")
+	}
+	var target *loopTextSubscriber
+	for sub := range g.live.subs {
+		if !g.before[sub] {
+			if target != nil {
+				return errors.New("more than one new native subscriber")
+			}
+			target = sub
+		}
+	}
+	if target == nil || len(target.channel) != 0 {
+		return errors.New("new native subscriber missing or not caught up")
+	}
+	delivery := target.channel
+	queued := make(chan session.TextDelta, cap(delivery))
+	target.channel = queued
+	g.sub, g.done = target, make(chan struct{})
+	go func() {
+		defer close(g.done)
+		defer close(delivery)
+		select {
+		case <-g.release:
+		case <-g.ctx.Done():
+			return
+		}
+		for {
+			select {
+			case delta, ok := <-queued:
+				if !ok {
+					return
+				}
+				select {
+				case delivery <- delta:
+				case <-g.ctx.Done():
+					return
+				}
+			case <-g.ctx.Done():
+				return
 			}
 		}
-		return len(subs), overflowed
+	}()
+	return nil
+}
+
+func (g *TerminalLiveGate) State() (subscribers, overflowed int) {
+	g.live.mu.Lock()
+	defer g.live.mu.Unlock()
+	if g.sub != nil && g.sub.closed && g.sub.err == session.ErrReattachRequired {
+		overflowed = 1
+	}
+	return len(g.live.subs), overflowed
+}
+
+func (g *TerminalLiveGate) Release() {
+	g.once.Do(func() { close(g.release) })
+	if g.done != nil {
+		<-g.done
 	}
 }
 

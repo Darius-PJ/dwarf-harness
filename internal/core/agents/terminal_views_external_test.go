@@ -64,20 +64,33 @@ func TestTerminalHostChild(t *testing.T) {
 		t.Fatal(failure)
 	}
 	fmt.Fprintln(os.Stdout, "terminal-host-ready")
-	var observe func() (int, int)
+	var gate *agents.TerminalLiveGate
 	input := bufio.NewScanner(os.Stdin)
 	for input.Scan() {
-		turn, err := uuid.Parse(input.Text())
-		if err != nil {
-			t.Fatal(err)
+		if gate == nil {
+			turn, err := uuid.Parse(input.Text())
+			if err != nil {
+				t.Fatal(err)
+			}
+			gate, err = agents.CaptureTerminalLiveGate(t.Context(), service, turn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(gate.Release)
+		} else {
+			switch input.Text() {
+			case "hold":
+				if err := gate.Hold(); err != nil {
+					t.Fatal(err)
+				}
+			case "state":
+			case "release":
+				gate.Release()
+			default:
+				t.Fatal("unknown native gate command", input.Text())
+			}
 		}
-		if turn != (uuid.UUID{}) {
-			observe = agents.TerminalObserveLiveOverflow(service, turn)
-		}
-		if observe == nil {
-			t.Fatal("no live turn to observe")
-		}
-		subscribers, overflowed := observe()
+		subscribers, overflowed := gate.State()
 		fmt.Fprintf(os.Stdout, "terminal-live-state %d %d\n", subscribers, overflowed)
 	}
 	if err := input.Err(); err != nil {
@@ -85,8 +98,13 @@ func TestTerminalHostChild(t *testing.T) {
 	}
 }
 
+var terminalHostFixtureMu sync.Mutex
+
 func terminalTestContext(t *testing.T) context.Context {
 	t.Helper()
+	// These fixtures share the golden-13 colony UUID; Unix endpoints key by colony.
+	terminalHostFixtureMu.Lock()
+	t.Cleanup(terminalHostFixtureMu.Unlock)
 	deadline := time.Now().Add(5 * time.Minute)
 	if end, ok := t.Deadline(); ok && end.Add(-30*time.Second).Before(deadline) {
 		deadline = end.Add(-30 * time.Second)
@@ -96,7 +114,7 @@ func terminalTestContext(t *testing.T) context.Context {
 	return ctx
 }
 
-func startTerminalHost(t *testing.T, ctx context.Context, fixture agents.TerminalHostFixture) (func(), func(uuid.UUID) (int, int), func()) {
+func startTerminalHost(t *testing.T, ctx context.Context, fixture agents.TerminalHostFixture) (func(), func(string) (int, int), func(), <-chan struct{}) {
 	t.Helper()
 	raw, err := json.Marshal(fixture)
 	if err != nil {
@@ -125,90 +143,118 @@ func startTerminalHost(t *testing.T, ctx context.Context, fixture agents.Termina
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	waited := false
-	t.Cleanup(func() {
-		_ = stdin.Close()
-		if !waited {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-		}
-	})
-	reader := bufio.NewReader(stdout)
-	line, err := reader.ReadString('\n')
-	if err != nil || line != "terminal-host-ready\n" {
-		_ = cmd.Process.Kill()
-		detail, _ := io.ReadAll(reader)
-		_ = cmd.Wait()
-		waited = true
-		t.Fatalf("helper startup: %q %v; %s%s", line, err, detail, stderr.String())
-	}
-	drained := make(chan struct{})
-	states := make(chan string)
+	drained, done := make(chan struct{}), make(chan struct{})
+	ready, states := make(chan string, 1), make(chan string, 1)
 	finished := make(chan struct{})
+	var finishOnce sync.Once
+	endInput := func() {
+		finishOnce.Do(func() {
+			close(finished)
+			_ = stdin.Close()
+		})
+	}
+	var detail bytes.Buffer
 	go func() {
 		defer close(drained)
 		defer close(states)
-		scanner := bufio.NewScanner(reader)
+		defer close(ready)
+		scanner := bufio.NewScanner(stdout)
+		first := true
 		for scanner.Scan() {
-			if state, ok := strings.CutPrefix(scanner.Text(), "terminal-live-state "); ok {
+			if first {
+				ready <- scanner.Text()
+				first = false
+			} else if state, ok := strings.CutPrefix(scanner.Text(), "terminal-live-state "); ok {
 				select {
 				case states <- state:
 				case <-finished:
 				case <-ctx.Done():
 				}
+			} else {
+				fmt.Fprintln(&detail, scanner.Text())
 			}
 		}
+		if err := scanner.Err(); err != nil {
+			fmt.Fprintln(&detail, "helper output:", err)
+		}
 	}()
-	stop := func() {
-		close(finished)
-		_ = stdin.Close()
+	var exitErr error
+	go func() {
 		<-drained
-		err := cmd.Wait()
-		waited = true
-		if err != nil {
-			t.Fatalf("helper exit: %v; %s", err, stderr.String())
+		exitErr = cmd.Wait()
+		close(done)
+	}()
+	t.Cleanup(func() {
+		endInput()
+		select {
+		case <-done:
+		default:
+			_ = cmd.Process.Kill()
+			<-done
+		}
+	})
+	select {
+	case line := <-ready:
+		if line != "terminal-host-ready" {
+			endInput()
+			_ = cmd.Process.Kill()
+			<-done
+			t.Fatalf("helper startup: %q %v; %s%s", line, exitErr, detail.String(), stderr.String())
+		}
+	case <-ctx.Done():
+		t.Fatal("helper startup timed out:", ctx.Err())
+	}
+	stop := func() {
+		endInput()
+		<-done
+		if exitErr != nil {
+			t.Fatalf("helper exit: %v; %s%s", exitErr, detail.String(), stderr.String())
 		}
 	}
 	kill := func() {
 		if err := cmd.Process.Kill(); err != nil {
 			t.Fatal("kill helper:", err)
 		}
-		close(finished)
-		_ = stdin.Close()
+		endInput()
 		select {
-		case <-drained:
+		case <-done:
 		case <-ctx.Done():
 			t.Fatal("killed helper did not exit:", ctx.Err())
 		}
-		err := cmd.Wait()
-		waited = true
-		if err == nil || cmd.ProcessState == nil || cmd.ProcessState.Success() {
-			t.Fatal("helper kill was not positively reaped:", err)
+		if exitErr == nil || cmd.ProcessState == nil || cmd.ProcessState.Success() {
+			t.Fatal("helper kill was not positively reaped:", exitErr)
 		}
 	}
-	observe := func(turn uuid.UUID) (int, int) {
+	control := func(command string) (int, int) {
 		t.Helper()
-		if _, err := fmt.Fprintln(stdin, turn.String()); err != nil {
-			t.Fatal("native observation request:", err)
+		if _, err := fmt.Fprintln(stdin, command); err != nil {
+			t.Fatal("native gate request:", err)
 		}
 		select {
 		case state, ok := <-states:
+			if !ok {
+				<-done
+				t.Fatalf("native gate helper exited: %v; %s%s", exitErr, detail.String(), stderr.String())
+			}
 			var subscribers, overflowed int
-			if n, err := fmt.Sscanf(state, "%d %d", &subscribers, &overflowed); !ok || err != nil || n != 2 {
-				t.Fatal("native observation ended:", state, err)
+			if n, err := fmt.Sscanf(state, "%d %d", &subscribers, &overflowed); err != nil || n != 2 {
+				t.Fatal("native gate observation:", state, err)
 			}
 			return subscribers, overflowed
+		case <-done:
+			t.Fatalf("native gate helper exited: %v; %s%s", exitErr, detail.String(), stderr.String())
 		case <-ctx.Done():
-			t.Fatal("native observation timed out:", ctx.Err())
-			return 0, 0
+			t.Fatal("native gate timed out:", ctx.Err())
 		}
+		return 0, 0
 	}
-	return stop, observe, kill
+	return stop, control, kill, done
 }
 
 type terminalStream struct {
 	chunks chan string
 	finish chan struct{}
+	done   <-chan struct{}
 }
 
 type terminalProvider struct {
@@ -226,7 +272,7 @@ func (p *terminalProvider) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	fmt.Fprintf(w, "data: {\"type\":\"message_start\",\"message\":{\"id\":\"terminal-answer\",\"type\":\"message\",\"role\":\"assistant\",\"model\":%q,\"content\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":1}}}\n\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n", request.Model)
 	w.(http.Flusher).Flush()
-	stream := &terminalStream{chunks: make(chan string), finish: make(chan struct{})}
+	stream := &terminalStream{chunks: make(chan string), finish: make(chan struct{}), done: r.Context().Done()}
 	select {
 	case p.calls <- stream:
 	case <-r.Context().Done():
@@ -537,7 +583,7 @@ func (h *terminalView) text() string {
 	defer h.mu.Unlock()
 	return strings.Join(h.lines, "\n")
 }
-func (h *terminalView) waitLive(t *testing.T, label string, bytes int) {
+func (h *terminalView) waitLive(t *testing.T, label string, bytes int, hostDone <-chan struct{}) {
 	t.Helper()
 	for {
 		h.mu.Lock()
@@ -558,6 +604,8 @@ func (h *terminalView) waitLive(t *testing.T, label string, bytes int) {
 			t.Fatal("live view ended", h.err)
 		case <-connectionDone:
 			t.Fatal("live connection ended", client.Err())
+		case <-hostDone:
+			t.Fatal("helper host exited before live bytes")
 		case <-h.ctx.Done():
 			t.Fatal("live bytes missing", h.ctx.Err())
 		}
@@ -654,7 +702,7 @@ func TestTerminalReconnectAndRestart(t *testing.T) {
 	ctx := terminalTestContext(t)
 	provider := &terminalProvider{calls: make(chan *terminalStream)}
 	fixture := agents.NewTerminalHostFixture(t, provider.serve, 4<<20)
-	_, _, killHost := startTerminalHost(t, ctx, fixture)
+	_, _, killHost, _ := startTerminalHost(t, ctx, fixture)
 	first, second := fixture.Settings.Contexts[0], fixture.Settings.Contexts[1]
 	h := openTerminalView(t, ctx, fixture, false, false)
 	h.ready(t)
@@ -765,7 +813,7 @@ func TestTerminalReconnectAndRestart(t *testing.T) {
 	// As in the executable's restart fixture, let the host bind the new
 	// credential without trying to revoke the already-revoked first version.
 	fixture.Settings.CredentialBindings[0].RevokePreviousVersion = uuid.UUID{}
-	stopHost, _, _ := startTerminalHost(t, ctx, fixture)
+	stopHost, _, _, _ := startTerminalHost(t, ctx, fixture)
 	h.send(t, "/reconnect")
 	restarted := h.wait(t, lost, "reconnected")
 	if strings.Contains(h.line(restarted), oldHost.String()) {
@@ -818,7 +866,7 @@ func TestTerminalViewsCatchUp(t *testing.T) {
 	ctx := terminalTestContext(t)
 	provider := &terminalProvider{calls: make(chan *terminalStream)}
 	fixture := agents.NewTerminalHostFixture(t, provider.serve, 4<<20)
-	stopHost, _, _ := startTerminalHost(t, ctx, fixture)
+	stopHost, _, _, _ := startTerminalHost(t, ctx, fixture)
 	first, second := fixture.Settings.Contexts[0], fixture.Settings.Contexts[1]
 	a, b := openTerminalView(t, ctx, fixture, false, false), openTerminalView(t, ctx, fixture, false, false)
 	a.ready(t)
@@ -908,7 +956,7 @@ func TestTerminalLiveReattach(t *testing.T) {
 	ctx := terminalTestContext(t)
 	provider := &terminalProvider{calls: make(chan *terminalStream)}
 	fixture := agents.NewTerminalHostFixture(t, provider.serve, 4<<20)
-	stopHost, observe, _ := startTerminalHost(t, ctx, fixture)
+	stopHost, control, _, hostDone := startTerminalHost(t, ctx, fixture)
 	client, _, rows := terminalClient(t, ctx, fixture)
 	view := client.Open(rows)
 	first := fixture.Settings.Contexts[0]
@@ -924,6 +972,10 @@ func TestTerminalLiveReattach(t *testing.T) {
 	var stream *terminalStream
 	select {
 	case stream = <-provider.calls:
+	case <-hostDone:
+		t.Fatal("helper host exited before provider call")
+	case <-client.Done():
+		t.Fatal("connection lost before provider call:", client.Err())
 	case <-ctx.Done():
 		t.Fatal("provider call missing:", ctx.Err())
 	}
@@ -931,79 +983,89 @@ func TestTerminalLiveReattach(t *testing.T) {
 	if err != nil || sub == nil {
 		t.Fatal("initial live attach", err)
 	}
+	var aDone, bDone <-chan struct{}
+	sendChunk := func(text string) {
+		t.Helper()
+		select {
+		case stream.chunks <- text:
+		case <-stream.done:
+			t.Fatal("provider stream ended before chunk")
+		case <-hostDone:
+			t.Fatal("helper host exited before provider chunk")
+		case <-client.Done():
+			t.Fatal("connection lost before provider chunk:", client.Err())
+		case <-aDone:
+			t.Fatal("view A ended before provider chunk")
+		case <-bDone:
+			t.Fatal("view B ended before provider chunk")
+		case <-ctx.Done():
+			t.Fatal("provider chunk blocked:", ctx.Err())
+		}
+	}
 	var want strings.Builder
-	chunk := func(i int) string {
+	chunk := func(i, size int) string {
 		prefix := fmt.Sprintf("%06d-é漢", i)
-		return prefix + strings.Repeat("x", 1000-len(prefix))
+		return prefix + strings.Repeat("x", size-len(prefix))
 	}
 	// Eighty chunks force a multipart snapshot. This temporary observer proves
 	// Core consumed them before either terminal attaches.
 	for i := range 80 {
-		text := chunk(i)
+		text := chunk(i, 1000)
 		want.WriteString(text)
-		select {
-		case stream.chunks <- text:
-		case <-ctx.Done():
-			t.Fatal("provider chunk blocked:", ctx.Err())
-		}
+		sendChunk(text)
 		select {
 		case delta, ok := <-sub.Deltas:
 			if !ok || delta.Text != text {
 				t.Fatal("initial provider chunk missing")
 			}
+		case <-hostDone:
+			t.Fatal("helper host exited before initial provider chunk")
+		case <-client.Done():
+			t.Fatal("connection lost before initial provider chunk:", client.Err())
+		case <-stream.done:
+			t.Fatal("provider stream ended before initial chunk")
 		case <-ctx.Done():
 			t.Fatal("initial provider chunk timed out:", ctx.Err())
 		}
 	}
 	sub.Close()
-	a, b := openTerminalView(t, ctx, fixture, false, false), openTerminalView(t, ctx, fixture, false, false)
+	a := openTerminalView(t, ctx, fixture, false, false)
+	aDone = a.done
 	a.ready(t)
-	b.ready(t)
 	label := viewLabel(first.AgentID, first.ContextID, turn)
-	a.waitLive(t, label, want.Len()-160)
-	b.waitLive(t, label, want.Len()-160)
-	b.transport.hold()
-	// Capture A and B only, after the temporary observer's async close has
-	// reached Core. The helper reads real native subscriber state, not wire data.
-	subscribers, overflowed := observe(turn)
-	for subscribers > 2 {
-		subscribers, overflowed = observe(turn)
+	a.waitLive(t, label, want.Len()-160, hostDone)
+	subscribers, _ := control(turn.String())
+	for subscribers > 1 {
+		subscribers, _ = control("state")
 	}
-	if subscribers != 2 || overflowed != 0 {
-		t.Fatal("unexpected initial native subscribers", subscribers, overflowed)
+	if subscribers != 1 {
+		t.Fatal("initial native subscriber missing:", subscribers)
 	}
-	// A acknowledges each chunk. B stays gated until Core has closed its
-	// subscriber for overflow, regardless of transport-buffer capacity or load.
-	// Keep the whole answer below the private replay object's 1 MiB bound.
-	for i := 80; overflowed == 0; i++ {
-		if i >= 848 {
-			t.Fatal("native subscriber did not overflow within the bounded answer")
-		}
-		text := chunk(i)
+	b := openTerminalView(t, ctx, fixture, false, false)
+	bDone = b.done
+	b.ready(t)
+	b.waitLive(t, label, want.Len()-160, hostDone)
+	control("hold")
+	// B's socket keeps draining. Five 64-KiB batches overflow its gated native
+	// 64-entry queue with real 4-KiB deltas; A acknowledges each batch.
+	for i := 80; i < 85; i++ {
+		text := chunk(i, 64<<10)
 		want.WriteString(text)
-		select {
-		case stream.chunks <- text:
-		case <-ctx.Done():
-			t.Fatal("provider chunk blocked:", ctx.Err())
-		}
-		a.waitLive(t, label, want.Len()-160)
-		_, overflowed = observe(uuid.UUID{})
+		sendChunk(text)
+		a.waitLive(t, label, want.Len()-160, hostDone)
 	}
-	if overflowed != 1 {
-		t.Fatal("overflow affected more than the held view:", overflowed)
+	subscribers, overflowed := control("state")
+	if subscribers != 1 || overflowed != 1 {
+		t.Fatal("expected B overflow with A still attached:", subscribers, overflowed)
 	}
 	sentinel := "provisional-only-terminal-sentinel-é漢"
 	text := sentinel + strings.Repeat("z", 1000-len(sentinel))
 	want.WriteString(text)
-	select {
-	case stream.chunks <- text:
-	case <-ctx.Done():
-		t.Fatal("provider sentinel blocked:", ctx.Err())
-	}
-	a.waitLive(t, label, want.Len()-160)
-	b.transport.release()
+	sendChunk(text)
+	a.waitLive(t, label, want.Len()-160, hostDone)
+	control("release")
 	b.transport.waitEnd(t, ctx, "reattach_required", b.client)
-	b.waitLive(t, label, want.Len()-160)
+	b.waitLive(t, label, want.Len()-160, hostDone)
 	if a.transport.count("text.attach") != 1 || b.transport.count("text.attach") != 2 {
 		t.Fatal("expected exactly one B reattach and no A reattach", a.transport.count("text.attach"), b.transport.count("text.attach"))
 	}
