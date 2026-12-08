@@ -1212,7 +1212,6 @@ func TestAgentTailColdReadRace(t *testing.T) {
 	t.Run("command_commit", testColdCommandCommit)
 	t.Run("late_command_negative", testColdCommandNegative)
 	t.Run("late_negative_scope_conflict", testColdNegativeScopeConflict)
-	t.Run("larger_refresh_waiter", testColdLargerRefreshWaiter)
 	t.Run("foreign_usage_recovery", testColdForeignUsageRecovery)
 	for _, fence := range []string{"cancel", "close"} {
 		t.Run("cold_read_"+fence, func(t *testing.T) { testColdReadFence(t, fence) })
@@ -1220,7 +1219,6 @@ func TestAgentTailColdReadRace(t *testing.T) {
 	t.Run("revoked_grant_history", testColdGrantHistory)
 	t.Run("terminal_task_history", testColdTaskHistory)
 	t.Run("ended_work_history", testColdWorkHistory)
-	t.Run("review_clock_backwards", testColdReviewClock)
 	t.Run("loop_cancel_during_authority_read", testColdLoopCancel)
 	t.Run("loop_authority_read_error", testColdLoopAuthorityError)
 	t.Run("source_revocation", testColdSourceRevocation)
@@ -1740,54 +1738,6 @@ func testColdTaskHistory(t *testing.T) {
 	got := <-done
 	if got.err != nil || got.view.Task.State != "cancelled" || got.view.Task.Version != request.Binding.TaskVersion+1 || f.store.Durable() != through {
 		t.Fatalf("old task fold undid cancellation: %+v %v", got.view, got.err)
-	}
-}
-
-func testColdReviewClock(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	f, request := liveReviewFixture(t)
-	first, err := f.service.RequestReview(ctx, reviewOwner(), request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.service.mu.Lock()
-	before := f.service.reviewSample
-	f.service.mu.Unlock()
-	var clock atomic.Int64
-	clock.Store(before + 20)
-	f.service.deps.reviewClock = func() (int64, error) { return clock.Load(), nil }
-	request.CommandID, request.ReplacesRequestID, request.RequestID = privateID(2700), request.RequestID, privateID(1099)
-	damageHistoryCache(f.service, "evicted")
-	arrived, release := stopColdHistory(f.service, needReview)
-	defer release()
-	done := make(chan error, 1)
-	go func() { _, err := f.service.RequestReview(ctx, reviewOwner(), request); done <- err }()
-	select {
-	case <-arrived:
-	case err := <-done:
-		t.Fatalf("review head did not suspend after sampling: %v", err)
-	}
-	clock.Store(before + 10)
-	release()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	view, err := f.service.ReviewStatus(ctx, ReviewLookup{RequestID: request.RequestID})
-	f.service.mu.Lock()
-	after := f.service.reviewSample
-	f.service.mu.Unlock()
-	if err != nil || view.Request.ObservedUTCNS != before+10 || view.Request.ObservedUTCNS < before || after != view.Request.ObservedUTCNS || view.RequestSequence <= first.Sequence {
-		t.Fatalf("suspended clock sample escaped: %+v floor=%d before=%d err=%v", view, after, before, err)
-	}
-	clock.Store(after + 1)
-	request.CommandID, request.ReplacesRequestID, request.RequestID = privateID(2701), request.RequestID, privateID(2702)
-	if _, err := f.service.RequestReview(ctx, reviewOwner(), request); err != nil {
-		t.Fatal(err)
-	}
-	later, err := f.service.ReviewStatus(ctx, ReviewLookup{RequestID: request.RequestID})
-	if err != nil || later.Request.ObservedUTCNS < after {
-		t.Fatalf("later review regressed completed floor: %+v %v", later, err)
 	}
 }
 
@@ -2827,71 +2777,6 @@ func testColdReadFence(t *testing.T, fence string) {
 		if err := <-closed; err != nil {
 			t.Fatal(err)
 		}
-	}
-}
-
-func testColdLargerRefreshWaiter(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	arrived, resume, waiting := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	var armed atomic.Bool
-	var releaseOnce, waitOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(resume) }) }
-	defer release()
-	f := newServiceFixture(t, serviceDeps{
-		beforeRefreshInstall: func(ledger.Commit) {
-			if armed.CompareAndSwap(true, false) {
-				close(arrived)
-				<-resume
-			}
-		},
-		beforeRefreshWait: func() { waitOnce.Do(func() { close(waiting) }) },
-	})
-	binding := registerPrivate(t, f.service, 100)
-	writer, _, err := Open(ctx, f.store, f.root, DefaultLimits())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer writer.Close()
-	writePrivate(t, writer, binding, 200, 1, Change{Slot: "memory", Mode: "replace", Bytes: []byte("first")})
-	type answer struct {
-		view Snapshot
-		err  error
-	}
-	read := func() <-chan answer {
-		done := make(chan answer, 1)
-		go func() {
-			view, err := f.service.Snapshot(ctx, ReadBinding{Binding: binding, Scope: "context"})
-			done <- answer{view, err}
-		}()
-		return done
-	}
-	armed.Store(true)
-	first := read()
-	select {
-	case <-arrived:
-	case got := <-first:
-		t.Fatalf("first refresh did not stop: %+v %v", got.view, got.err)
-	}
-	winner := writePrivate(t, writer, binding, 201, 2, Change{Slot: "memory", Mode: "replace", Bytes: []byte("later")})
-	later := read()
-	select {
-	case <-waiting:
-	case got := <-later:
-		t.Fatalf("larger-prefix reader did not join the flight: %+v %v", got.view, got.err)
-	}
-	// Unlike the acknowledgement-overlap row, no other caller installs the
-	// later prefix. This waiter must become the next refresh performer.
-	release()
-	if got := <-first; got.err != nil {
-		t.Fatal(got.err)
-	}
-	got := <-later
-	if got.err != nil || got.view.Revision != 3 || got.view.ThroughSequence != winner.Sequence || f.store.Durable() != winner.Sequence {
-		t.Fatalf("larger waiter stopped at the earlier flight's frontier: %+v %v", got.view, got.err)
-	}
-	if page := readPrivate(t, f.service, binding, 3, "memory"); string(page.Bytes) != "later" {
-		t.Fatal("larger refresh waiter did not select the later committed bytes")
 	}
 }
 

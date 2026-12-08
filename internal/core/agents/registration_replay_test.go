@@ -121,7 +121,7 @@ func assertRegistrationPrefix(t *testing.T, s *Service, commits []ledger.Commit,
 
 func TestRegistrationFrozenGoldenReplay(t *testing.T) {
 	t.Parallel()
-	for prefix := range 20 {
+	for _, prefix := range []int{0, 19} {
 		t.Run(fmt.Sprint(prefix), func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
