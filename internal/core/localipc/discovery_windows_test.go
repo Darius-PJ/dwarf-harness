@@ -1,11 +1,15 @@
 package localipc_test
 
 import (
+	"bytes"
+	"io"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"unsafe"
+	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/host"
@@ -201,5 +205,81 @@ func TestRunDirectoryLogonRenewal(t *testing.T) {
 	}
 	if security(run) != before {
 		t.Fatal("refused directory DACL changed")
+	}
+}
+
+func TestDiscoveryReplacementWithOpenReader(t *testing.T) {
+	t.Parallel()
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(parent, "colony")
+	store, err := ledgerstore.Create(root, ledger.Defined())
+	if err != nil {
+		t.Fatal(err)
+	}
+	colony := store.Colony()
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	candidate, failure := host.NewCandidate(root)
+	if failure != nil {
+		t.Fatal(failure)
+	}
+	t.Cleanup(func() {
+		if err := candidate.Abort(); err != nil {
+			t.Error(err)
+		}
+	})
+	owner, err := localipc.CurrentOwner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "run", "host.json")
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := windows.CreateFile(name, windows.GENERIC_READ|windows.READ_CONTROL, windows.FILE_SHARE_READ|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := os.NewFile(uintptr(handle), path)
+	defer reader.Close()
+	before, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	nextID := uuid.NewV7()
+	next, err := owner.Listen(colony, nextID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	if err := owner.Publish(root, colony, nextID, next.Endpoint()); err != nil {
+		t.Fatal("publication with an open discovery reader:", err)
+	}
+	retained, err := io.ReadAll(reader)
+	if err != nil || !bytes.Equal(retained, before) {
+		t.Fatalf("old discovery reader changed: %v\nbefore: %s\nafter: %s", err, before, retained)
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "run"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		names[i] = entry.Name()
+	}
+	if len(names) != 1 || names[0] != "host.json" {
+		t.Fatalf("discovery publication left unexpected names: %q", names)
+	}
+	discovery, err := owner.ReadDiscovery(root, colony)
+	if err != nil || discovery.HostID != nextID {
+		t.Fatalf("fresh discovery did not observe the replacement: %+v %v", discovery, err)
 	}
 }

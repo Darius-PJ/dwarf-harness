@@ -337,9 +337,39 @@ func replaceDiscovery(from, to string) error {
 	if err != nil {
 		return err
 	}
-	b, err := windows.UTF16PtrFromString(to)
+	name, err := windows.UTF16FromString(to)
 	if err != nil {
 		return err
 	}
-	return windows.MoveFileEx(a, b, windows.MOVEFILE_REPLACE_EXISTING)
+	h, err := windows.CreateFile(a, windows.DELETE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return err
+	}
+	// Legacy replacement refuses a destination held by a discovery reader.
+	// POSIX replacement keeps that reader's complete old file alive.
+	type renameInfo struct {
+		flags          uint32
+		rootDirectory  windows.Handle
+		fileNameLength uint32
+		fileName       [1]uint16
+	}
+	var header renameInfo
+	offset := int(unsafe.Offsetof(header.fileName))
+	nameBytes := (len(name) - 1) * 2
+	size := max(int(unsafe.Sizeof(header)), offset+nameBytes)
+	// Win32 needs the terminator in memory, but not in FileNameLength.
+	buffer := make([]byte, max(size, offset+len(name)*2))
+	info := (*renameInfo)(unsafe.Pointer(&buffer[0]))
+	info.flags = windows.FILE_RENAME_REPLACE_IF_EXISTS | windows.FILE_RENAME_POSIX_SEMANTICS
+	info.fileNameLength = uint32(nameBytes)
+	copy(unsafe.Slice((*uint16)(unsafe.Pointer(&buffer[offset])), len(name)), name)
+	err = windows.SetFileInformationByHandle(h, windows.FileRenameInfoEx, &buffer[0], uint32(size))
+	closeErr := windows.CloseHandle(h)
+	if closeErr != nil {
+		return errors.Join(err, closeErr)
+	}
+	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_NOT_SUPPORTED) {
+		return windows.MoveFileEx(a, &name[0], windows.MOVEFILE_REPLACE_EXISTING)
+	}
+	return err
 }
