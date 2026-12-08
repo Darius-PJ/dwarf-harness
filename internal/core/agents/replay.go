@@ -478,7 +478,11 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 	if err != nil {
 		return commandMatch{}, nil, err
 	}
-	match := commandMatch{group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation}
+	midturn, err := decodeMidTurnFamily(d, c.First)
+	if err != nil {
+		return commandMatch{}, nil, err
+	}
+	match := commandMatch{group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation, midturn: midturn}
 	switch {
 	case g != nil:
 		match.command, match.found = g.command, true
@@ -502,6 +506,8 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 		match.command, match.found = launcher.command, true
 	case validation != nil:
 		match.command, match.found = validation.command, true
+	case midturn != nil:
+		match.command, match.found = midturn.command, true
 	}
 	if expected != nil {
 		if !match.found || match.command.CommandID != expected.id || match.scoped == nil {
@@ -551,6 +557,17 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 		validationNext, err = s.planValidation(ctx, reads, validation)
 		if err != nil {
 			return commandMatch{}, nil, err
+		}
+	}
+	var midturnNext *midTurnRun
+	if midturn != nil {
+		midturnNext, err = s.planMidTurn(ctx, reads, midturn)
+		if err != nil {
+			var need *historyNeed
+			if errors.As(err, &need) {
+				return commandMatch{}, nil, err
+			}
+			return commandMatch{}, nil, inconsistent(c.First, "invalid mid-turn transition")
 		}
 	}
 	if g != nil {
@@ -690,6 +707,9 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 		if validation != nil {
 			s.p.validation = validationNext
 		}
+		if midturnNext != nil {
+			s.p.midturn[midturnNext.request.RunID] = midturnNext
+		}
 		if service != nil {
 			s.p.service = serviceNext
 			if service.observed != nil {
@@ -778,6 +798,7 @@ type commandMatch struct {
 	service      *serviceGroup
 	launcher     *launcherGroup
 	validation   *validationGroup
+	midturn      *midTurnGroup
 }
 
 func (s *Service) findCommand(ctx context.Context, reads *historyReadSet, id uuid.UUID, after, through uint64) (commandMatch, error) {
@@ -882,7 +903,11 @@ func (s *Service) commandFromCommit(ctx context.Context, reads *historyReadSet, 
 		if err != nil {
 			return commandMatch{}, err
 		}
-		match := commandMatch{found: true, command: cmd, group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation}
+		midturn, err := decodeMidTurnFamily(draftsOf(c), c.First)
+		if err != nil {
+			return commandMatch{}, err
+		}
+		match := commandMatch{found: true, command: cmd, group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation, midturn: midturn}
 		if s.deps.beforeHistoryFill != nil {
 			s.deps.beforeHistoryFill(historyKey{kind: historyCommand, id: id})
 		}

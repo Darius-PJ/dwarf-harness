@@ -1,0 +1,1 @@
+{"schema":1,"max_model_calls":2,"max_tool_calls":8,"deadline_utc_ns":1793087200000000000,"max_argument_bytes":65536,"max_result_bytes":65536,"max_discovery_entries":8,"max_search_entries":4096,"max_search_matches":100,"max_live_bytes":65536}

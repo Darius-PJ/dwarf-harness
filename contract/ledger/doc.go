@@ -184,8 +184,8 @@
 // F3-10 types, the ten F3-11 types, the three F3-12 types, the eight
 // F3-13 types, the four F3-139 types, the six F3-15 types, the two
 // F3-16 types, the two F3-90 types, the five F3-91 types, the two F3-150
-// types, the two F7-30 types and the eleven additive F4-17 types below, each
-// at version 1.
+// types, the two F7-30 types, the eleven additive F4-17 types and the six
+// F4-152 types below, each at version 1; F4-152 is proposed for freeze (D125).
 // F2-05 joined by the owner's additive freeze (D115); it does not change F0
 // or format version 1. F2-06 is ticket 06's part of F2, frozen (D118),
 // also by addition to format version 1.
@@ -228,6 +228,9 @@
 // F4-17 is ticket 17's part of F4, C4's first producer family, frozen
 // (D189), also by addition to format version 1; record availability does
 // not imply a running validation runner, an executed check or a promotion gate.
+// F4-152 is ticket 152's part of F4, proposed for freeze (D125), by addition
+// to format version 1; record availability implies no writer, tool, runner
+// or landing input.
 // The type namespace "ledger." is reserved for F0
 // record types: no other record family may use it. The namespace "fixture."
 // is reserved for this contract's golden fixtures and tests: no record
@@ -4462,4 +4465,208 @@
 //	runner_unavailable | unavailable | runner identity or host setup unavailable | repair host setup
 //	closure_unconfirmed | stopping/recovery_pending/unavailable | terminal, closure proof or root cleanup unavailable | inspect recovery and restart Core
 //	process_recovery_pending | recovery_pending/unavailable/refused | a recorded root may retain old resources | restart Core to retry recovery
+//
+// # F4-152: mid-turn declared checks
+//
+// C4 owns these six version-1 payloads; the designated producer is
+// internal/core/agents through Core Submit, but this contract slice adds no
+// writer, model tool, runner or runtime entrance, proposed for freeze (D125).
+//
+// The member orders below are wire and preimage orders, proposed for freeze (D125):
+//
+//	validation.midturn_requested
+//	  run_id, tool_id, tool_started_sequence, request_sha256,
+//	  root_scratch_id, workspace_id, read_grant_id, read_grant_sequence,
+//	  turn_bound_sequence, turn_policy_sha256, activation_record_hash,
+//	  check_policy_hash, environment_policy_hash, checks, bounds,
+//	  run_ordinal, spent_ms, budget_ms, pin_id
+//	validation.midturn_captured
+//	  run_id, capture_id, scratch_id, parent_scratch_id?, object_format,
+//	  tree, capture_inputs_revision, capture_inputs_sha256,
+//	  raw_manifest_sha256, materialized_manifest_sha256, pin_id
+//	validation.midturn_check_started
+//	  run_id, attempt_id, execution_id, ordinal, check_id, runner_sha256,
+//	  adapter_sha256, binding_sha256, backend, native_root_id?,
+//	  wall_ms, stop_grace_ms
+//	validation.midturn_check_finished
+//	  run_id, ordinal, check_id, outcome, reason, attempt?, native_state,
+//	  native_root_id?, native_run_id?, elapsed_ns?, artifacts, pin_id?
+//	validation.midturn_ended
+//	  run_id, expected_version, outcome, reason, captured_sequence?,
+//	  finished_sequences, not_run_check_ids, resource_state,
+//	  charged_ms, elapsed_ns?
+//	validation.midturn_receipt
+//	  command_id, submission_sha256, submission, run_id,
+//	  effect_sequence, outcome
+//
+// Ledger identities are canonical UUIDv7; native_root_id and native_run_id
+// are nonzero canonical UUIDs without a version restriction; digests are
+// nonzero SHA-256 values and sequences are positive, proposed for freeze (D125).
+// Git tree and object_format follow the F4-17 subject rules; revisions and
+// ordinals are positive int64s, proposed for freeze (D125).
+// checks is nonempty, distinct by check_id and in declaration order, with
+// elements {check_id,check_sha256,environment_sha256,inventory_sha256};
+// check_id follows F4-17's grammar, proposed for freeze (D125).
+// bounds is {max_runs_per_turn,total_ms,stop_grace_ms}, all positive int64s
+// with stop_grace_ms below total_ms; run_ordinal is 1 through the maximum,
+// spent_ms is nonnegative, and budget_ms exceeds stop_grace_ms but does not
+// exceed total_ms minus spent_ms, proposed for freeze (D125).
+// A start's wall_ms and stop_grace_ms are positive, proposed for freeze (D125).
+// backend alone is an open token matching [a-z][a-z0-9_-]*, at most 64 bytes;
+// its one defined value is windows-host-build-appcontainer-run-v1, proposed
+// for freeze (D125).
+// Every reason and artifacts.kind is an open token matching
+// [a-z][a-z0-9_]*, at most 64 bytes; no producer reason table is frozen here,
+// proposed for freeze (D125).
+// Artifacts are sorted by kind with each kind at most once; native_receipt
+// is the one defined kind and readers ignore unknown kinds, proposed for
+// freeze (D125).
+// The native receipt body layout, model tool definition, model result
+// encoding and launcher draft are not frozen, proposed for freeze (D125).
+//
+// attempt reuses ValidationAttemptFinished under its own F4-17 rules, with
+// ValidationID equal to run_id and its AttemptID and RunID equal to the
+// start's attempt_id and execution_id; outcome and reason equal the nested
+// values, proposed for freeze (D125).
+// Without attempt, outcome and reason are interrupted, native_run_id and
+// elapsed_ns are absent, and no process fact is invented, proposed for
+// freeze (D125).
+// native_state is closed to not_started, closed and quarantined, proposed
+// for freeze (D125).
+// closed and quarantined require native_root_id; any finish root equals
+// the start's root, proposed for freeze (D125).
+// not_started forbids native_run_id and native_receipt, and nothing more:
+// it may follow a start with a started attempt when the host build ran but
+// the sandbox did not; only a finish without a start must have an observed
+// attempt with Started=false and no native identities, proposed for freeze (D125).
+// For the defined backend, the golden's host build failure has Started=true,
+// outcome infra_failure, reason build_failed, canary not_run and native_state
+// not_started, following the existing build-failure path rather than treating
+// amendment 17's phrase "failed attempt" as the F4-17 outcome failed,
+// proposed for freeze (D125).
+// That captured and started run's resource_state is released or
+// cleanup_pending, never not_started, proposed for freeze (D125).
+// Native proof for a pass is a replay rule keyed on the start's backend,
+// not a finish-codec rule: beside the nested attempt's own proof, the
+// defined backend requires native_state closed, the start's native_root_id,
+// native_run_id and a complete native_receipt; replay refuses an unknown
+// start backend, proposed for freeze (D125).
+//
+// Ending outcome is closed to finished, cancelled, interrupted and unavailable;
+// resource_state is closed to released, not_started, cleanup_pending and
+// quarantined, proposed for freeze (D125).
+// resource_state is a run-level fact including snapshot and host directories:
+// not_started holds exactly when there was neither capture nor start;
+// quarantined holds exactly when a finish is natively quarantined or a
+// nested attempt has unconfirmed closure; otherwise either released or
+// cleanup_pending is accepted, proposed for freeze (D125).
+// cleanup_pending means every process tree is positively closed and a
+// run-owned directory remains; native_state describes the sandbox root's
+// closure, not its cleanup, proposed for freeze (D125).
+// captured_sequence is present exactly when captured; finished_sequences
+// is ascending and exact, while not_run_check_ids is the declaration-ordered
+// unrun suffix, proposed for freeze (D125).
+// charged_ms is nonnegative observed elapsed time rounded up; a recovery
+// ending charges budget_ms and does not invent elapsed_ns, proposed for
+// freeze (D125).
+//
+// The typed schema-1 binding preimage has this order, omitting the native
+// root member when absent, proposed for freeze (D125):
+//
+//	schema, colony_id, origin, turn_id, tool_id, run_id, capture_id,
+//	materialized_manifest_sha256, attempt_id, execution_id, ordinal,
+//	check_sha256, environment_sha256, inventory_sha256,
+//	activation_record_hash, check_policy_hash, environment_policy_hash,
+//	runner_sha256, adapter_sha256, native_root_id?, wall_ms,
+//	stop_grace_ms, backend
+//
+// Schema 14 submissions have order schema, actor, origin, turn_id, operation,
+// expected_version, arguments; actor is core and origin uses the existing
+// agent_id, session_id, context_id shape, proposed for freeze (D125).
+// Operations and groups are closed to this table (C = ledger.command,
+// R = validation.midturn_receipt), proposed for freeze (D125):
+//
+//	checks.run      C, midturn_requested, body_pin, R
+//	checks.capture  C, midturn_captured, body_pin, R
+//	checks.start    C, midturn_check_started, R
+//	checks.finish   C, midturn_check_finished, body_pin?, R
+//	checks.end      C, midturn_ended, R
+//
+// Arguments are the effect payload in its member order, with the version
+// omitted (checks.end omits expected_version); unlisted members, even null,
+// are refused, proposed for freeze (D125).
+// checks.run has expected_version 0 and command_id equal to run_id; subsequent
+// commands have fresh IDs, name the current run version and increment it once,
+// proposed for freeze (D125).
+// Every envelope has actor core, the origin's agent/session/context, the
+// turn_id and command_id as operation_id, proposed for freeze (D125).
+// The receipt embeds the compact submission and its SHA-256, names the
+// group's effect_sequence and run_id, and has outcome recorded, proposed
+// for freeze (D125).
+// Finish pin_id and body_pin occur together exactly when body_refs is
+// nonempty; effect and pin refs are equal sorted sets covering the
+// payload-visible minimum, proposed for freeze (D125).
+// The minimum is the request's check and environment policy bodies, the
+// capture's capture-inputs document and raw/materialized manifests, or every
+// finish artifact (including nested attempt artifacts); derived preimage
+// digests, record hashes and Git IDs are not body references, proposed for
+// freeze (D125).
+// Producers additionally include transitive collected-data references in
+// the native receipt body, whose format replay cannot open here, proposed
+// for freeze (D125).
+// Every payload, submission and entire receipt has a 65,536-byte input and
+// compact-output cap; strict JSON rejects duplicate keys, unknown members
+// and explicit null optional members, proposed for freeze (D125).
+//
+// Replay admits one request per tool and effect ID; the request joins the
+// exact same-origin/turn checks.run start, effect command, own full-root
+// workspace target and request digest, plus the exact turn-bound sequence
+// and policy digest and the current full-root file.read grant, proposed
+// for freeze (D125).
+// Captures name that origin's actual writer scratch and logical root;
+// there is one capture before any start, declaration order, one active
+// check, a finish after its start except an observed not-started finish
+// which stops the suffix, and exactly one finish or unrun entry per selected
+// check, proposed for freeze (D125).
+// Bounds are equal across a turn, ordinals consecutive from 1, spent_ms
+// equals prior charges and no request follows an unended predecessor;
+// nothing follows an ending except same-command lookup, proposed for
+// freeze (D125).
+// Global command lookup includes schema 14 and assumes no group contiguity
+// beyond each atomic commit, proposed for freeze (D125).
+//
+// The following additive readings of earlier open grammars are proposed for freeze (D125):
+// (a) F3-15: a tool start with operation checks.run is native.
+// effect_command_id is the run ID, there is no grant_id, and the target is
+// the own full-root workspace resource.
+// Its result's effect_receipt_sequence is that run's checks.end receipt,
+// or zero for a refusal before admission, and such an effect ID can never
+// gain a run later.
+// (b) F3-16: the pending child kind is midturn_checks, with id and command_id
+// both the run ID; the wait reason is checks_run.
+// checks.run, checks.capture and checks.start are dispatch-class: they need
+// the live owner phase, the exact pending identity, no persisted stop and
+// F3-90 eligibility.
+// checks.finish and checks.end are endings and stay allowed.
+// (c) Turn-child completion: a checks.run tool with an admitted run ends
+// only after that run's midturn_ended.
+// The ending's resource_state does not hold the tool, the turn or the context.
+// (d) No agent route reads an F4-152 body: not artifact tools, status injection
+// or notices, the origin included.
+// (e) No member, closed set, version or golden of F3-11, F3-15, F3-16 or F4-17 changes.
+//
+// For reading (b), a source-zero pending promise is allowed only before its
+// run's admission; checks.run matches it with ID=command ID=run ID and
+// ExpectedVersion=1, proposed for freeze (D125).
+// From checks.capture and checks.start on, pending SourceSequence equals
+// the request sequence and ExpectedVersion remains 1; a still-source-zero
+// promise is refused, proposed for freeze (D125).
+// The child stays pending until its ending; in this contract-only slice an
+// unended child stays held, with no recovery, resume or dispatch action,
+// proposed for freeze (D125).
+// No required_gate, evidence ID, incident, generation, acceptance or grant
+// can be expressed by this family, so no landing gate reads it, proposed
+// for freeze (D125).
+// testdata/f4/152 is generated only by TestGoldenF4_152 -update and accepted
+// by real Core Open; earlier goldens stay byte-identical, proposed for freeze (D125).
 package ledger

@@ -340,6 +340,9 @@ func loopSupportedTool(start ledger.RuntimeToolStarted) bool {
 	if start.ToolSchema != 1 {
 		return false
 	}
+	if start.Operation == "checks.run" {
+		return start.EffectCommandID != (uuid.UUID{}) && start.GrantID == (uuid.UUID{}) && start.Target != nil && start.Target.Kind == "workspace" && start.Target.PathPrefix == ""
+	}
 	if start.Operation == "unrecognized" {
 		return start.ToolName == "unrecognized"
 	}

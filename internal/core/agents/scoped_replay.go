@@ -41,7 +41,7 @@ func isScopedType(typ string) bool {
 // Dispatch complete groups before any family validator. Shared F0 records do
 // not select a family; no group may embed two F3 families.
 func decodeFamily(drafts []ledger.Draft, first uint64) (*privateGroup, *scopedGroup, *reviewGroup, *paidGroup, *registrationGroup, *loopGroup, *continuationGroup, *eligibilityGroup, error) {
-	var private, scoped, review, paid, registration, loop, continuation, eligibility, service, launcher, validation bool
+	var private, scoped, review, paid, registration, loop, continuation, eligibility, service, launcher, validation, midturn bool
 	for _, draft := range drafts {
 		private = private || isPrivateType(draft.Type)
 		scoped = scoped || isScopedType(draft.Type)
@@ -54,9 +54,17 @@ func decodeFamily(drafts []ledger.Draft, first uint64) (*privateGroup, *scopedGr
 		service = service || isServiceType(draft.Type)
 		launcher = launcher || isLauncherType(draft.Type)
 		validation = validation || isValidationType(draft.Type)
+		midturn = midturn || isMidTurnType(draft.Type)
 	}
 	if private && scoped || review && (private || scoped) || paid && (private || scoped || review) || registration && (private || scoped || review || paid) || loop && (private || scoped || review || paid || registration) || continuation && (private || scoped || review || paid || registration || loop) || eligibility && (private || scoped || review || paid || registration || loop || continuation) || service && (private || scoped || review || paid || registration || loop || continuation || eligibility) || validation && (private || scoped || review || paid || registration || loop || continuation || eligibility || service) {
 		return nil, nil, nil, nil, nil, nil, nil, nil, inconsistent(first, "mixed record families")
+	}
+	if midturn {
+		if private || scoped || review || paid || registration || loop || continuation || eligibility || service || launcher || validation {
+			return nil, nil, nil, nil, nil, nil, nil, nil, inconsistent(first, "mixed record families")
+		}
+		_, err := decodeMidTurnFamily(drafts, first)
+		return nil, nil, nil, nil, nil, nil, nil, nil, err
 	}
 	if launcher {
 		if private || scoped || review || paid || registration || loop || continuation || eligibility || service || validation {

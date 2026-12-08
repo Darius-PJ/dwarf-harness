@@ -9,6 +9,12 @@ import (
 
 func (s *Service) checkContinuationPending(ctx context.Context, reads *historyReadSet, origin ledger.Origin, c ledger.RuntimeContinuationChanged, through uint64) error {
 	for _, p := range c.Pending {
+		if p.Kind == "midturn_checks" {
+			run := s.p.midturn[p.ID]
+			if p.ID != p.CommandID || p.ExpectedVersion != 1 || p.SourceSequence == 0 && run != nil {
+				return ErrInvalid
+			}
+		}
 		if p.SourceSequence == 0 {
 			continue
 		}
@@ -32,6 +38,11 @@ func (s *Service) checkContinuationPending(ctx context.Context, reads *historyRe
 		case "tool":
 			v, err := ledger.DecodeRuntimeToolStarted(r.Payload)
 			if r.Type != ledger.TypeRuntimeToolStarted || err != nil || v.ToolID != p.ID || v.ParentTurnID != c.TurnID || v.EffectCommandID != p.CommandID || p.ExpectedVersion != 1 {
+				return ErrInvalid
+			}
+		case "midturn_checks":
+			run := s.p.midturn[p.ID]
+			if r.Type != ledger.TypeValidationMidTurnRequested || run == nil || run.origin != origin || run.turn != c.TurnID || int64(run.sequence) != p.SourceSequence || r.OperationID != p.CommandID {
 				return ErrInvalid
 			}
 		case "local_work":
@@ -83,7 +94,7 @@ func (s *Service) matchContinuationPending(ctx context.Context, reads *historyRe
 		if p.Kind != kind || p.ID != id || p.CommandID != command {
 			continue
 		}
-		if kind != "tool" && p.SourceSequence == 0 {
+		if kind != "tool" && kind != "midturn_checks" && p.SourceSequence == 0 || kind == "midturn_checks" && p.SourceSequence == 0 && s.p.midturn[id] != nil {
 			return ErrContinuationStale
 		}
 		type operationIdentity struct {
@@ -252,6 +263,11 @@ func (s *Service) continuationProgress(ctx context.Context, reads *historyReadSe
 				return err
 			}
 			if !found {
+				return ErrInvalid
+			}
+		case "midturn_checks":
+			run := s.p.midturn[prior.ID]
+			if run != nil && (run.ending == nil || run.origin != old.Origin || run.turn != old.Snapshot.TurnID) || run == nil && prior.SourceSequence != 0 {
 				return ErrInvalid
 			}
 		case "scratch_observation", "merge_back":

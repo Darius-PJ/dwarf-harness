@@ -136,7 +136,7 @@ func continuationKnownState(state string) bool {
 
 func continuationKnownWait(reason string) bool {
 	switch reason {
-	case "none", "paid_exchange", "paid_prepare", "local_slot", "local_buffer", "workspace_capture", "workspace_merge_back", "child_quiescence", "effect_reconciliation":
+	case "none", "paid_exchange", "paid_prepare", "local_slot", "local_buffer", "workspace_capture", "workspace_merge_back", "child_quiescence", "effect_reconciliation", "checks_run":
 		return true
 	}
 	return false
@@ -156,7 +156,7 @@ func continuationSupported(c ledger.RuntimeContinuationChanged) bool {
 	}
 	for _, p := range c.Pending {
 		switch p.Kind {
-		case "paid_attempt", "tool", "local_work", "scratch_observation", "merge_back":
+		case "paid_attempt", "tool", "local_work", "scratch_observation", "merge_back", "midturn_checks":
 		default:
 			return false
 		}
@@ -192,6 +192,9 @@ func (p *projection) remainingContinuationPending(saved []ledger.ContinuationPen
 				_, remaining = p.loopTools[pending.ID]
 			case "scratch_observation", "merge_back":
 				remaining = false // the referenced F2 record is already applied
+			case "midturn_checks":
+				child := p.midturn[pending.ID]
+				remaining = child != nil && child.ending == nil
 			}
 		}
 		if remaining {

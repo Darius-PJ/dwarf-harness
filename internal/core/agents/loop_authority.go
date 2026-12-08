@@ -100,6 +100,13 @@ func (s *Service) loopEffectReceipt(ctx context.Context, reads *historyReadSet, 
 		}
 		return nil
 	}
+	if start.Operation == "checks.run" {
+		run := s.p.midturn[start.EffectCommandID]
+		if m.midturn == nil || run == nil || run.origin != tool.origin || run.turn != start.ParentTurnID || run.request.ToolID != start.ToolID || run.ending == nil || run.endingReceipt != result.EffectReceiptSequence {
+			return ErrInvalid
+		}
+		return nil
+	}
 	if m.scoped == nil || m.scoped.receipt.Submission.Origin != tool.origin {
 		return ErrInvalid
 	}

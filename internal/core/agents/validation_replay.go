@@ -11,7 +11,9 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 )
 
-func isValidationType(typ string) bool { return strings.HasPrefix(typ, "validation.") }
+func isValidationType(typ string) bool {
+	return strings.HasPrefix(typ, "validation.") && !isMidTurnType(typ)
+}
 
 func decodeValidationFamily(d []ledger.Draft, first uint64) (*validationGroup, error) {
 	found := false

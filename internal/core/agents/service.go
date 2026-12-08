@@ -124,6 +124,7 @@ type projection struct {
 	service              serviceProjection
 	launcherSeen         bool
 	validation           validationProjection
+	midturn              map[uuid.UUID]*midTurnRun
 }
 
 func newProjection() projection {
@@ -146,6 +147,7 @@ func newProjection() projection {
 		paidCapabilities: map[string]ledger.Digest{}, paidTariffs: map[string]ledger.Digest{}, retiredProfiles: map[ledger.Digest]bool{},
 		service:    newServiceProjection(),
 		validation: newValidationProjection(),
+		midturn:    map[uuid.UUID]*midTurnRun{},
 	}
 }
 

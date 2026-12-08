@@ -111,6 +111,9 @@ func (s *Service) canInspectTask(ctx context.Context, reads *historyReadSet, ori
 // first task resource the caller may inspect, and only a resource naming that
 // task loads the task.
 func (s *Service) artifactAuthority(ctx context.Context, reads *historyReadSet, origin ledger.Origin, artifact ledger.ArtifactRef, selected uuid.UUID, through uint64, sources map[int64]ledger.Record) ([]grantRules, error) {
+	if err := s.midTurnArtifactAuthority(ctx, reads, artifact, through); err != nil {
+		return nil, err
+	}
 	if err := s.validationArtifactAuthority(ctx, reads, origin, artifact, through); err != nil {
 		return nil, err
 	}
