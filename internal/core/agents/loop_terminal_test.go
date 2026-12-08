@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -58,9 +59,15 @@ func terminalDescribe(err error) string {
 
 func runTerminal(t *testing.T, views []terminal.Agent, interactive bool) *terminalHarness {
 	t.Helper()
+	return runTerminalConfig(t, terminal.Config{Connection: terminal.Connection{Agents: views}, Interactive: interactive})
+}
+
+func runTerminalConfig(t *testing.T, config terminal.Config) *terminalHarness {
+	t.Helper()
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	h := &terminalHarness{in: inW, interrupts: make(chan os.Signal, 1), done: make(chan error, 1), more: make(chan struct{}, 1), ended: make(chan struct{})}
+	config.Input, config.Output, config.Interrupts, config.Describe = inR, outW, h.interrupts, terminalDescribe
 	go func() {
 		defer close(h.ended)
 		scanner := bufio.NewScanner(outR)
@@ -76,7 +83,7 @@ func runTerminal(t *testing.T, views []terminal.Agent, interactive bool) *termin
 		}
 	}()
 	go func() {
-		err := terminal.Run(context.Background(), terminal.Config{Agents: views, Input: inR, Output: outW, Interactive: interactive, Interrupts: h.interrupts, Describe: terminalDescribe})
+		err := terminal.Run(t.Context(), config)
 		_ = outW.Close()
 		h.done <- err
 	}()
@@ -432,5 +439,133 @@ func TestTurnLoopTerminalSmoke(t *testing.T) {
 	}
 	if err := f.store.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTerminalInputBoundaries(t *testing.T) {
+	// NO_COLOR is process state; this row deliberately does not run in parallel.
+	t.Setenv("NO_COLOR", "")
+	ctx := t.Context()
+	const hostile = "hostile \x1b[31m\x1b]0;title\x07\u202e reversed"
+	requests := make(chan []byte, 4)
+	var posts atomic.Int64
+	f := newTurnFixture(t, "anthropic", func(w http.ResponseWriter, r *http.Request) {
+		posts.Add(1)
+		model, raw := turnRequest(t, r)
+		select {
+		case requests <- raw:
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		if bytes.Contains(raw, []byte("disconnect-held")) {
+			<-r.Context().Done()
+			return
+		}
+		// The shared fixture uses Go quoting; controls require JSON quoting.
+		text, _ := json.Marshal(hostile)
+		answer := strings.Replace(turnAnthropic(model, nil, hostile), fmt.Sprintf("%q", hostile), string(text), 1)
+		_, _ = io.WriteString(w, answer)
+	}, nil)
+	f.enable(t)
+	lost := make(chan struct{})
+	connectionErr := errors.New("test-owned lost connection")
+	connection := terminal.Connection{Agents: []terminal.Agent{{AgentID: f.origin.AgentID, Session: f.terminalView(t, bindingOf(f.origin)), Contexts: []terminal.Context{{ContextID: f.origin.ContextID, Title: "General work"}}}}, Done: lost, Err: func() error {
+		select {
+		case <-lost:
+			return connectionErr
+		default:
+			return nil
+		}
+	}, Code: func(error) string { return "host_connection_lost" }}
+	h := runTerminalConfig(t, terminal.Config{Connection: connection})
+	from := h.wait(t, 0, "ready")
+	readRequest := func(quotedText string) {
+		t.Helper()
+		select {
+		case raw := <-requests:
+			if !bytes.Contains(raw, []byte(quotedText)) {
+				t.Fatalf("message boundary changed: want %s in %s", quotedText, raw)
+			}
+		case <-ctx.Done():
+			t.Fatal("message did not reach the provider:", ctx.Err())
+		}
+	}
+	checkEscaped := func(start int) int {
+		t.Helper()
+		ended := h.wait(t, start, "event turn.finished")
+		if !strings.Contains(h.line(ended), "outcome=finished") {
+			t.Fatal("synthetic text did not finish:", h.line(ended))
+		}
+		end := h.wait(t, start, "final (durable): hostile")
+		line := h.line(end)
+		if strings.ContainsAny(line, "\x1b\x07\u202e") || !containsAll(line, []string{`\u001b[31m`, `\u001b]0;title\u0007`, `\u202e`}) {
+			t.Fatal("terminal control text was not escaped:", line)
+		}
+		return end + 1
+	}
+	// Real pipe lines, not a batch/paste wrapper, each admit a separate turn.
+	h.send(t, "piped line one")
+	readRequest(`piped line one`)
+	first := turnFrom(t, h.line(h.wait(t, from, "event turn.started")))
+	from = checkEscaped(from)
+	h.send(t, "piped line two")
+	readRequest(`piped line two`)
+	second := turnFrom(t, h.line(h.wait(t, from, "event turn.started")))
+	from = checkEscaped(from)
+	t.Setenv("NO_COLOR", "1")
+	multiline := uuid.NewV7()
+	h.send(t, fmt.Sprintf(`/send {"schema":1,"command_id":%q,"context_id":%q,"operation":"message.send","arguments":{"turn_id":%q,"text":"one escaped\nnewline"}}`, uuid.NewV7(), f.origin.ContextID, multiline))
+	readRequest(`one escaped\nnewline`)
+	from = checkEscaped(from)
+	if first == second || first == multiline || second == multiline || posts.Load() != 3 {
+		t.Fatal("pipe or escaped-newline messages were split or combined:", posts.Load())
+	}
+	h.send(t, "disconnect-held")
+	active := turnFrom(t, h.line(h.wait(t, from, "event turn.started")))
+	readRequest("disconnect-held")
+	close(lost)
+	h.wait(t, from, "host_connection_lost:")
+	h.interrupts <- os.Interrupt
+	select {
+	case err := <-h.done:
+		if !errors.Is(err, connectionErr) {
+			t.Fatal("disconnected interrupt lost its exit error:", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("disconnected interrupt did not detach:", ctx.Err())
+	}
+	for _, line := range h.all() {
+		if strings.ContainsAny(line, "\x1b\x07\u202e") {
+			t.Fatal("raw terminal control escaped the renderer:", line)
+		}
+	}
+	reader, err := ledger.OpenReader(filepath.Join(f.root, "log"), ledger.ReadOptions{Colony: f.store.Colony(), Through: ledger.ToEnd, AllTypes: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	for {
+		commit, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, record := range commit.Records {
+			if record.Type != ledger.TypeRuntimeContinuationChanged || record.TurnID != active {
+				continue
+			}
+			owner, err := ledger.DecodeRuntimeContinuationChanged(record.Payload)
+			if err != nil || owner.CancelCommandID != (uuid.UUID{}) {
+				t.Fatal("disconnected interrupt wrote a cancellation:", owner, err)
+			}
+		}
+	}
+	if posts.Load() != 4 {
+		t.Fatal("disconnected interrupt started provider work:", posts.Load())
 	}
 }

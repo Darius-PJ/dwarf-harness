@@ -22,7 +22,7 @@
 // Run serves the given Sessions. Plain text sends message.send to the
 // selected context with fresh command and turn IDs; /context <agent>
 // <context>, /status <turn>, /final <turn>, /cancel <turn>, /service [agent],
-// /outages, /send <command JSON>, /shutdown and /quit are the commands, and any
+// /outages, /send <command JSON>, /reconnect, /shutdown and /quit are the commands; any
 // other /command refuses locally. /send decodes one strict schema-1 command
 // (DecodeCommand) whose JSON escapes carry multiline text and artifact
 // references; nothing is shell-evaluated. It accepts expected only on
@@ -40,6 +40,22 @@
 // wrong origin is refused, never relabelled; unfinished turns have no answer.
 // These reads start no model call.
 //
+// Run owns one Connection at a time: its Sessions, transport, HostID, rendered
+// startup lines and typed error mapping. Native callers can omit the transport
+// callbacks and Reconnect. One worker survives connection replacements. Each
+// connection's readers and final fetches carry a RAM-only epoch and context;
+// old-epoch output is discarded. Leaving cancels that context, closes its
+// Sessions and then closes its Client, without waiting for those readers.
+//
+// A lost connection prints host_connection_lost once and stays disconnected.
+// Queued commands become not_sent; an in-flight mutation becomes outcome_unknown
+// with its original command, turn and expected revision. Neither is replayed.
+// Only /reconnect, /context, /quit and an interrupt act while disconnected;
+// other input prints disconnected. /reconnect makes one dial-only attempt:
+// failure keeps the current connection, success replaces it. The exact selection
+// survives only if still enabled; otherwise selection_unavailable asks for an
+// explicit /context. Recorded turn origins never follow selection changes.
+//
 // Attach takes one authorized Snapshot per agent before ready. Each row prints
 // its context, eligibility, service, active turns, latest result and validations.
 // Last-result lines carry the full turn ID and source sequence, offer /final,
@@ -49,10 +65,16 @@
 // Code maps wire failures before Describe, including client conversion failures.
 // Cursors belong to the output runner, keyed by agent and execution session,
 // and advance only after a page's events are applied, including empty pages.
-// Only cursor_gap clears the position and takes one recovery snapshot in the
-// pump. A failed snapshot or a second gap before any page stops that stream;
-// other stream errors stop without recovery. Restart the view to attach again.
-// A recovery snapshot settles tracked turns present as its latest results.
+// Only cursor_gap takes one recovery snapshot in the pump; a failed snapshot
+// retains the last applied cursor. A failed snapshot, another error or a second
+// gap before any page stops that stream; /reconnect attaches it again.
+// Reconnect re-lists enabled sessions and resumes retained cursors, even under
+// a new HostID; only a new agent/session key needs a snapshot. It prints the host
+// ID, the new host's startup summary when changed, and resumed or snapshot lines.
+// A passive status sweep covers tracked unfinished turns after reconnect and
+// turns missing from recovery snapshots. A result settles the turn; a
+// recovery_pending status removes it from the active set as unresumable without
+// a final answer. These reads neither advance event cursors nor start model work.
 //
 // Refused mutations carrying MutationView print their request ID, state,
 // binding and available native sequences and turn ID under the request's
@@ -90,23 +112,26 @@
 // selection. Provisional text prints as "live (provisional):" and is never the
 // answer; after the recorded ending and the end of provisional text, a
 // finished turn's durable answer prints as "final (durable):" from
-// Session.FinalText. Each turnState counts accepted live bytes, including a
-// pending partial line. Only ErrReattachRequired takes a new live snapshot,
-// printing its suffix beyond that count. A shorter still-live snapshot prints
-// live_reset and replaces the provisional segment; an ended turn's empty
-// snapshot is not a reset. Other typed ends stop with their cause, except
-// ErrFinished and ErrClosed, which stay silent. Turns recovered from an earlier
-// run show as unresumable; no resume is offered.
+// Session.FinalText. Each turnState counts live bytes by host incarnation,
+// including a partial line that is flushed on loss or replacement. Reattach and
+// same-host reconnect print only the suffix beyond that count. A shorter
+// provisional snapshot prints live_reset; an ended turn's empty snapshot does
+// not. A new HostID prints live_stream_lost for each tracked turn with live text
+// and discards its buffer and count. Lost live text is never reconstructed from
+// FinalText. A binding no longer enabled also loses its provisional buffer.
+// Other typed ends stop with their cause, except ErrFinished and ErrClosed,
+// which stay silent. Earlier-run turns remain unresumable; no resume is offered.
 //
 // An interrupt while the selected context has an active turn requests its
 // cancellation; at an idle prompt it detaches. /quit, end of input or an idle
 // interrupt first finishes the commands already read and the durable answers
-// already being fetched (another interrupt skips that), then detaches every
-// view. No exit path drains Core. Only /shutdown requests host shutdown and
-// reports its quiescing and stopped states. On interactive input an end-of-input
-// key read while the selected
-// turn is active pauses reading until that turn ends, because a console
-// interrupt can also end a pending read.
+// already being fetched (another interrupt skips that), then closes the current
+// connection before waiting for readers and the worker. No exit path drains
+// Core. Only /shutdown requests host shutdown and reports quiescing and stopped.
+// Interactive end of input while a selected turn is active pauses reading until
+// that turn ends. While disconnected, EOF and interrupts detach immediately and
+// send no cancellation. Ending disconnected returns the connection error;
+// successful reconnect clears it. A clean host stop ends the view.
 //
 // /send also accepts validation.request with arguments.workspace_id and a
 // subject: {"kind":"observation","observation_id":...},

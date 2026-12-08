@@ -30,15 +30,15 @@ type childNotice struct {
 	HostID uuid.UUID
 }
 
-var waitDetachedTestChild = func(pid int, waiting func()) error {
+var waitDetachedTestChild = func(pid int, crash bool, waiting func()) error {
 	process, err := os.FindProcess(pid)
 	if err != nil {
 		return err
 	}
 	waiting()
 	state, err := process.Wait()
-	if err == nil && state.Success() {
-		return errors.New("crash child succeeded")
+	if err == nil && state.Success() == crash {
+		return errors.New("host exit did not match its crash expectation")
 	}
 	return err
 }
@@ -73,15 +73,15 @@ func TestMain(m *testing.M) {
 				go func() { _, _ = io.Copy(io.Discard, line); os.Exit(1) }()
 			}
 		}
-		reaper := os.Getenv("DWARF_HOST_TEST_REAPER") == "1"
+		reaper := os.Getenv("DWARF_HOST_TEST_REAPER")
 		_ = os.Unsetenv("DWARF_HOST_TEST_REAPER")
 		code := run(os.Args[1:], os.Stdin, os.Stdout, nil)
-		if code == 0 && reaper {
+		if code == 0 && reaper != "" {
 			var pid int
 			if _, err := fmt.Fscan(os.Stdin, &pid); err != nil {
 				os.Exit(2)
 			}
-			if err := waitDetachedTestChild(pid, func() { fmt.Fprintln(os.Stdout, "awaiting-host-exit") }); err != nil {
+			if err := waitDetachedTestChild(pid, reaper != "clean", func() { fmt.Fprintln(os.Stdout, "awaiting-host-exit") }); err != nil {
 				os.Exit(2)
 			}
 		}
@@ -699,6 +699,9 @@ func TestTerminalIsAView(t *testing.T) {
 	second.until(t, " ready ")
 	first.send(t, "/quit")
 	firstOutput := first.end(t, 0)
+	if strings.Count(firstOutput, "host "+child.HostID.String()+" ready") != 1 {
+		t.Fatal("default invocation repeated the ready host state", firstOutput)
+	}
 	if err := second.cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
@@ -858,6 +861,12 @@ func TestViewRefusalLines(t *testing.T) {
 	if !strings.Contains(refused, "validation_disabled") || !strings.Contains(refused, "validation_capacity") {
 		t.Fatal("validation refusal lost its own class/reason", refused)
 	}
+	view.send(t, fmt.Sprintf(`/send {"schema":1,"command_id":%q,"context_id":%q,"operation":"promotion.request","expected":{"kind":"context","id":%q,"revision":%d},"arguments":{"workspace_id":%q,"head":%q}}`, uuid.NewV7(), row.ContextID, row.ContextID, row.ContextRevision, uuid.NewV7(), uuid.NewV7()))
+	promotion := view.until(t, "refused: promotion.request")
+	binding := view.until(t, "state=bound")
+	if !strings.Contains(promotion, "unavailable") || strings.Contains(promotion+binding, "applied") || strings.Contains(promotion+binding, "accepted") {
+		t.Fatal("unavailable promotion was described as applied", promotion, binding)
+	}
 	kill, err := os.FindProcess(child.PID)
 	if err != nil {
 		t.Fatal(err)
@@ -868,8 +877,29 @@ func TestViewRefusalLines(t *testing.T) {
 	_ = kill.Release()
 	parent.end(t, 0)
 	<-child.ended
-	view.until(t, "host connection lost")
-	output := view.end(t, 1)
+	view.until(t, "host_connection_lost:")
+	view.send(t, "/reconnect")
+	view.until(t, "no_host:")
+	view.send(t, "not connected")
+	view.until(t, "disconnected:")
+	restart := line.command(t, "--host", "--no-terminal", "--colony-dir", root, "--settings", settings)
+	restart.Env = append(restart.Env, "DWARF_HOST_TEST_REAPER=clean")
+	restarted := startTerminalProcess(t, restart)
+	next := <-line.notices
+	restarted.send(t, fmt.Sprint(next.PID))
+	restarted.until(t, "awaiting-host-exit")
+	view.send(t, "/reconnect")
+	view.until(t, next.HostID.String())
+	view.until(t, "resumed after_seq=")
+	view.send(t, "/quit")
+	output := view.end(t, 0)
+	wire := connectTerminalWire(t, root)
+	if wire.welcome.HostID != next.HostID || wire.welcome.State != "ready" {
+		t.Fatal("reconnected view exit changed the host")
+	}
+	wire.conn.Close()
+	shutdownTestHost(t, line, root, next)
+	restarted.end(t, 0)
 	if strings.Count(output, "refused: validation.request") != 1 {
 		t.Fatal("validation refusal duplicated", output)
 	}

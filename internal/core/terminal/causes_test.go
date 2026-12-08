@@ -7,7 +7,7 @@ import (
 
 func TestCatchUpCauses(t *testing.T) {
 	t.Parallel()
-	for _, code := range []string{"cursor_gap", "snapshot_failed", "recovery_unavailable", "live_reset"} {
+	for _, code := range []string{"cursor_gap", "snapshot_failed", "recovery_unavailable", "live_reset", "live_stream_lost", "disconnected", "outcome_unknown", "not_sent", "selection_unavailable"} {
 		cause := HostCauseFor(code)
 		var out strings.Builder
 		if err := WriteHostCause(&out, code); err != nil {

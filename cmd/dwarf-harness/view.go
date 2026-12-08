@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -92,23 +93,47 @@ func runView(inv invocation, stdin *os.File, output io.Writer, interrupts <-chan
 		_ = terminal.WriteHostCause(output, connectionCode(err))
 		return 1
 	}
-	defer client.Close()
 	ctx := context.Background()
+	connection, err := viewConnection(ctx, client)
+	if err != nil {
+		_ = terminal.WriteHostCause(output, viewCode(err))
+		return 1
+	}
+	info, statErr := stdin.Stat()
+	interactive := statErr == nil && info.Mode()&os.ModeCharDevice != 0
+	err = terminal.Run(ctx, terminal.Config{Connection: connection, Input: stdin, Output: output, Interactive: interactive, Interrupts: interrupts, Describe: describe, Reconnect: func(ctx context.Context) (terminal.Connection, error) {
+		client, err := connectView(inv.colony)
+		if err != nil {
+			return terminal.Connection{}, err
+		}
+		return viewConnection(ctx, client)
+	}})
+	if err != nil {
+		return 1
+	}
+	return 0
+}
+
+func viewConnection(ctx context.Context, client *launcherclient.Client) (connection terminal.Connection, err error) {
+	defer func() {
+		if err != nil {
+			client.Close()
+		}
+	}()
 	status, err := client.AwaitReady(ctx)
 	if err != nil {
 		code := "host_connection_lost"
 		if status.State == "quiescing" || status.State == "stopped" {
 			code = "host_stopping"
 		}
-		_ = terminal.WriteHostCause(output, code)
-		return 1
+		return terminal.Connection{}, &host.ConnectionFailure{Code: code}
 	}
-	stateObserver(output)(status)
-	printSummary(output, status.Startup)
+	var lines bytes.Buffer
+	stateObserver(&lines)(status)
+	printSummary(&lines, status.Startup)
 	rows, err := client.Sessions(ctx)
 	if err != nil {
-		_ = terminal.WriteHostCause(output, "unavailable")
-		return 1
+		return terminal.Connection{}, err
 	}
 	var views []terminal.Agent
 	indices := map[uuid.UUID]int{}
@@ -124,29 +149,29 @@ func runView(inv invocation, stdin *os.File, output io.Writer, interrupts <-chan
 		grouped[row.AgentID] = append(grouped[row.AgentID], row)
 	}
 	if len(views) == 0 {
-		_ = terminal.WriteHostCause(output, "invalid_binding")
-		return 1
+		return terminal.Connection{}, &host.ConnectionFailure{Code: "invalid_binding"}
 	}
 	for i := range views {
 		views[i].Session = client.Open(grouped[views[i].AgentID])
 	}
-	info, statErr := stdin.Stat()
-	interactive := statErr == nil && info.Mode()&os.ModeCharDevice != 0
-	err = terminal.Run(ctx, terminal.Config{Agents: views, Input: stdin, Output: output, Interactive: interactive, Interrupts: interrupts, Describe: describe, Code: func(err error) string {
-		var refusal *launcherclient.Refusal
-		switch {
-		case errors.As(err, &refusal):
-			return string(refusal.Code)
-		case errors.Is(err, launcher.ErrProtocol):
-			return "protocol_error"
-		case errors.Is(err, launcherclient.ErrConnectionLost):
-			return "host_connection_lost"
-		default:
-			return ""
-		}
-	}, Shutdown: client.Shutdown, ConnectionDone: client.Done(), ConnectionError: client.Err})
-	if err != nil {
-		return 1
+	return terminal.Connection{HostID: client.Welcome.HostID, Agents: views, Done: client.Done(), Err: client.Err, Shutdown: client.Shutdown, Close: client.Close, Code: viewCode, HostLines: lines.String()}, nil
+}
+
+func viewCode(err error) string {
+	var refusal *launcherclient.Refusal
+	var failure *host.ConnectionFailure
+	switch {
+	case errors.As(err, &refusal):
+		return string(refusal.Code)
+	case errors.As(err, &failure):
+		return failure.Code
+	case errors.Is(err, launcher.ErrProtocol):
+		return "protocol_error"
+	case errors.Is(err, launcher.ErrIncompatible):
+		return "incompatible"
+	case errors.Is(err, launcherclient.ErrConnectionLost):
+		return "host_connection_lost"
+	default:
+		return "unavailable"
 	}
-	return 0
 }

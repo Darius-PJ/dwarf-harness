@@ -23,7 +23,9 @@
 // arguments, with protocol_error. Unknown operations and binding/command/expected
 // presence errors are per-request refusals and keep the connection usable.
 // Each view has at most 128 combined RPC, wait, subscription and output entries.
-// Event pages and text parts use back-pressure; text snapshot parts precede
+// Stream output waits at the 64-slot allowance, reserving the rest for replies;
+// standing waits and subscriptions can occupy that allowance and stall output.
+// Reaching the 128-entry cap detaches the view. Text snapshot parts precede
 // deltas. Native text overflow and index holes end with reattach_required;
 // oversized deltas and other failures retain their own codes. Future and
 // mid-commit event cursors answer cursor_gap after limit validation.

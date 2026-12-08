@@ -291,19 +291,24 @@ func (c *Client) Status(ctx context.Context) (launcher.HostStatusResult, error) 
 }
 
 func (c *Client) Sessions(ctx context.Context) ([]launcher.SessionRow, error) {
-	var rows []launcher.SessionRow
-	args := launcher.SessionList{Limit: launcher.MaxPageRows}
-	for {
-		call, err := c.call(ctx, launcher.Request{Operation: "session.list", Arguments: args}, nil)
-		if err != nil {
-			return nil, err
+	for attempt := 0; ; attempt++ {
+		var rows []launcher.SessionRow
+		args := launcher.SessionList{Limit: launcher.MaxPageRows}
+		for {
+			call, err := c.call(ctx, launcher.Request{Operation: "session.list", Arguments: args}, nil)
+			if errors.Is(err, session.ErrServicePageStale) && attempt < 2 {
+				break
+			}
+			if err != nil {
+				return nil, err
+			}
+			page := call.parts[0].Result.(launcher.SessionListResult)
+			rows = append(rows, page.Rows...)
+			if page.NextAgentID == (uuid.UUID{}) {
+				return rows, nil
+			}
+			args.AfterAgentID, args.AfterContextID, args.ThroughSeq = page.NextAgentID, page.NextContextID, &page.ThroughSeq
 		}
-		page := call.parts[0].Result.(launcher.SessionListResult)
-		rows = append(rows, page.Rows...)
-		if page.NextAgentID == (uuid.UUID{}) {
-			return rows, nil
-		}
-		args.AfterAgentID, args.AfterContextID, args.ThroughSeq = page.NextAgentID, page.NextContextID, &page.ThroughSeq
 	}
 }
 

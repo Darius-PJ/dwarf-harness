@@ -96,7 +96,7 @@ func terminalTestContext(t *testing.T) context.Context {
 	return ctx
 }
 
-func startTerminalHost(t *testing.T, ctx context.Context, fixture agents.TerminalHostFixture) (func(), func(uuid.UUID) (int, int)) {
+func startTerminalHost(t *testing.T, ctx context.Context, fixture agents.TerminalHostFixture) (func(), func(uuid.UUID) (int, int), func()) {
 	t.Helper()
 	raw, err := json.Marshal(fixture)
 	if err != nil {
@@ -137,9 +137,10 @@ func startTerminalHost(t *testing.T, ctx context.Context, fixture agents.Termina
 	line, err := reader.ReadString('\n')
 	if err != nil || line != "terminal-host-ready\n" {
 		_ = cmd.Process.Kill()
+		detail, _ := io.ReadAll(reader)
 		_ = cmd.Wait()
 		waited = true
-		t.Fatalf("helper startup: %q %v; %s", line, err, stderr.String())
+		t.Fatalf("helper startup: %q %v; %s%s", line, err, detail, stderr.String())
 	}
 	drained := make(chan struct{})
 	states := make(chan string)
@@ -168,6 +169,23 @@ func startTerminalHost(t *testing.T, ctx context.Context, fixture agents.Termina
 			t.Fatalf("helper exit: %v; %s", err, stderr.String())
 		}
 	}
+	kill := func() {
+		if err := cmd.Process.Kill(); err != nil {
+			t.Fatal("kill helper:", err)
+		}
+		close(finished)
+		_ = stdin.Close()
+		select {
+		case <-drained:
+		case <-ctx.Done():
+			t.Fatal("killed helper did not exit:", ctx.Err())
+		}
+		err := cmd.Wait()
+		waited = true
+		if err == nil || cmd.ProcessState == nil || cmd.ProcessState.Success() {
+			t.Fatal("helper kill was not positively reaped:", err)
+		}
+	}
 	observe := func(turn uuid.UUID) (int, int) {
 		t.Helper()
 		if _, err := fmt.Fprintln(stdin, turn.String()); err != nil {
@@ -185,7 +203,7 @@ func startTerminalHost(t *testing.T, ctx context.Context, fixture agents.Termina
 			return 0, 0
 		}
 	}
-	return stop, observe
+	return stop, observe, kill
 }
 
 type terminalStream struct {
@@ -232,21 +250,26 @@ type gatedTerminalTransport struct {
 	conn     *localipc.Conn
 	mu       sync.Mutex
 	gate     chan struct{}
+	parked   chan struct{}
 	ends     []string
 	more     chan struct{}
 	requests map[string]int
 }
 
 func (g *gatedTerminalTransport) ReadFrame(handshake bool) ([]byte, error) {
-	raw, err := localipc.ReadFrame(g.conn, handshake)
-	if err != nil {
-		return nil, err
-	}
 	g.mu.Lock()
 	gate := g.gate
+	if gate != nil && g.parked != nil {
+		close(g.parked)
+		g.parked = nil
+	}
 	g.mu.Unlock()
 	if gate != nil {
 		<-gate
+	}
+	raw, err := localipc.ReadFrame(g.conn, handshake)
+	if err != nil {
+		return nil, err
 	}
 	var frame struct{ Kind, Code string }
 	if json.Unmarshal(raw, &frame) == nil && frame.Kind == "text_end" {
@@ -267,8 +290,17 @@ func (g *gatedTerminalTransport) WriteFrame(raw []byte) error {
 	}
 	return localipc.WriteFrame(g.conn, raw)
 }
-func (g *gatedTerminalTransport) Close() error { g.release(); return g.conn.Close() }
-func (g *gatedTerminalTransport) hold()        { g.mu.Lock(); g.gate = make(chan struct{}); g.mu.Unlock() }
+func (g *gatedTerminalTransport) Close() error {
+	err := g.conn.Close()
+	g.release()
+	return err
+}
+func (g *gatedTerminalTransport) hold() <-chan struct{} {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.gate, g.parked = make(chan struct{}), make(chan struct{})
+	return g.parked
+}
 func (g *gatedTerminalTransport) release() {
 	g.mu.Lock()
 	if g.gate != nil {
@@ -311,35 +343,45 @@ func (g *gatedTerminalTransport) waitEnd(t *testing.T, ctx context.Context, code
 
 func terminalClient(t *testing.T, ctx context.Context, fixture agents.TerminalHostFixture) (*launcherclient.Client, *gatedTerminalTransport, []launcher.SessionRow) {
 	t.Helper()
-	owner, err := localipc.CurrentOwner()
-	if err != nil {
-		t.Fatal(err)
-	}
-	discovery, err := owner.ReadDiscovery(fixture.Root, fixture.ColonyID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn, err := owner.Dial(discovery)
-	if err != nil {
-		t.Fatal(err)
-	}
-	transport := &gatedTerminalTransport{conn: conn, more: make(chan struct{}), requests: map[string]int{}}
-	client, err := launcherclient.New(transport, fixture.ColonyID)
+	client, transport, rows, err := dialTerminalClient(ctx, fixture)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Close)
-	if _, err := client.AwaitReady(ctx); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := client.Sessions(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if len(rows) != 2 || rows[0].AgentID != rows[1].AgentID || rows[0].SessionID != rows[1].SessionID {
 		t.Fatal("fixture lacks two contexts of one execution session", rows)
 	}
 	return client, transport, rows
+}
+
+func dialTerminalClient(ctx context.Context, fixture agents.TerminalHostFixture) (*launcherclient.Client, *gatedTerminalTransport, []launcher.SessionRow, error) {
+	owner, err := localipc.CurrentOwner()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	discovery, err := owner.ReadDiscovery(fixture.Root, fixture.ColonyID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	conn, err := owner.Dial(discovery)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	transport := &gatedTerminalTransport{conn: conn, more: make(chan struct{}), requests: map[string]int{}}
+	client, err := launcherclient.New(transport, fixture.ColonyID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if _, err := client.AwaitReady(ctx); err != nil {
+		client.Close()
+		return nil, nil, nil, err
+	}
+	rows, err := client.Sessions(ctx)
+	if err != nil {
+		client.Close()
+		return nil, nil, nil, err
+	}
+	return client, transport, rows, nil
 }
 
 func terminalCode(err error) string {
@@ -349,6 +391,8 @@ func terminalCode(err error) string {
 		return string(refusal.Code)
 	case errors.Is(err, launcher.ErrProtocol):
 		return "protocol_error"
+	case errors.Is(err, launcher.ErrIncompatible):
+		return "incompatible"
 	case errors.Is(err, launcherclient.ErrConnectionLost):
 		return "host_connection_lost"
 	default:
@@ -365,16 +409,18 @@ func describeTerminal(err error) string {
 }
 
 type terminalView struct {
-	ctx       context.Context
-	input     *io.PipeWriter
-	client    *launcherclient.Client
-	transport *gatedTerminalTransport
-	mu        sync.Mutex
-	lines     []string
-	live      map[string]*strings.Builder
-	more      chan struct{}
-	done      chan struct{}
-	err       error
+	ctx          context.Context
+	input        *io.PipeWriter
+	client       *launcherclient.Client
+	transport    *gatedTerminalTransport
+	mu           sync.Mutex
+	lines        []string
+	live         map[string]*strings.Builder
+	more         chan struct{}
+	done         chan struct{}
+	err          error
+	expectedDrop bool
+	interrupts   chan os.Signal
 }
 
 func openTerminalView(t *testing.T, ctx context.Context, fixture agents.TerminalHostFixture, gap, invalid bool) *terminalView {
@@ -395,7 +441,7 @@ func openTerminalView(t *testing.T, ctx context.Context, fixture agents.Terminal
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	ctx, cancel := context.WithCancel(ctx)
-	h := &terminalView{ctx: ctx, input: inW, client: client, transport: transport, live: map[string]*strings.Builder{}, more: make(chan struct{}), done: make(chan struct{})}
+	h := &terminalView{ctx: ctx, input: inW, client: client, transport: transport, live: map[string]*strings.Builder{}, more: make(chan struct{}), done: make(chan struct{}), interrupts: make(chan os.Signal, 1)}
 	scanned := make(chan struct{})
 	go func() {
 		defer close(scanned)
@@ -419,8 +465,22 @@ func openTerminalView(t *testing.T, ctx context.Context, fixture agents.Terminal
 			t.Error(err)
 		}
 	}()
+	reconnect := func(ctx context.Context) (terminal.Connection, error) {
+		next, transport, rows, err := dialTerminalClient(ctx, fixture)
+		if err != nil {
+			return terminal.Connection{}, err
+		}
+		a := terminal.Agent{AgentID: rows[0].AgentID, SessionID: rows[0].SessionID, Session: next.Open(rows)}
+		for _, row := range rows {
+			a.Contexts = append(a.Contexts, terminal.Context{ContextID: row.ContextID, Title: row.Title})
+		}
+		h.mu.Lock()
+		h.client, h.transport, h.expectedDrop = next, transport, false
+		h.mu.Unlock()
+		return terminal.Connection{HostID: next.Welcome.HostID, Agents: []terminal.Agent{a}, Code: terminalCode, Done: next.Done(), Err: next.Err, Close: next.Close}, nil
+	}
 	go func() {
-		h.err = terminal.Run(ctx, terminal.Config{Agents: []terminal.Agent{a}, Input: inR, Output: outW, Describe: describeTerminal, Code: terminalCode, ConnectionDone: client.Done(), ConnectionError: client.Err})
+		h.err = terminal.Run(ctx, terminal.Config{Connection: terminal.Connection{HostID: client.Welcome.HostID, Agents: []terminal.Agent{a}, Code: terminalCode, Done: client.Done(), Err: client.Err, Close: client.Close}, Reconnect: reconnect, Input: inR, Output: outW, Interrupts: h.interrupts, Describe: describeTerminal})
 		_ = outW.Close()
 		_ = inR.Close()
 		<-scanned
@@ -454,13 +514,18 @@ func (h *terminalView) wait(t *testing.T, from int, parts ...string) int {
 			}
 		}
 		more := h.more
+		client := h.client
+		connectionDone := client.Done()
+		if h.expectedDrop {
+			connectionDone = nil
+		}
 		h.mu.Unlock()
 		select {
 		case <-more:
 		case <-h.done:
 			t.Fatal("view ended without", parts, h.err)
-		case <-h.client.Done():
-			t.Fatal("connection ended without", parts, h.client.Err())
+		case <-connectionDone:
+			t.Fatal("connection ended without", parts, client.Err())
 		case <-h.ctx.Done():
 			t.Fatal("missing line", parts, h.ctx.Err())
 		}
@@ -481,13 +546,18 @@ func (h *terminalView) waitLive(t *testing.T, label string, bytes int) {
 			return
 		}
 		more := h.more
+		client := h.client
+		connectionDone := client.Done()
+		if h.expectedDrop {
+			connectionDone = nil
+		}
 		h.mu.Unlock()
 		select {
 		case <-more:
 		case <-h.done:
 			t.Fatal("live view ended", h.err)
-		case <-h.client.Done():
-			t.Fatal("live connection ended", h.client.Err())
+		case <-connectionDone:
+			t.Fatal("live connection ended", client.Err())
 		case <-h.ctx.Done():
 			t.Fatal("live bytes missing", h.ctx.Err())
 		}
@@ -496,8 +566,11 @@ func (h *terminalView) waitLive(t *testing.T, label string, bytes int) {
 func (h *terminalView) stop(t *testing.T) {
 	t.Helper()
 	h.send(t, "/quit")
-	<-h.done
-	h.client.Close()
+	select {
+	case <-h.done:
+	case <-h.ctx.Done():
+		t.Fatal("view did not detach:", h.ctx.Err())
+	}
 	if h.err != nil {
 		t.Fatal(h.err)
 	}
@@ -539,12 +612,213 @@ func startedTurn(t *testing.T, h *terminalView, from int) uuid.UUID {
 	return id
 }
 
+func (h *terminalView) connectionDone() <-chan struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.expectedDrop {
+		return nil
+	}
+	return h.client.Done()
+}
+
+func terminalNextStream(t *testing.T, ctx context.Context, provider *terminalProvider, h *terminalView) *terminalStream {
+	t.Helper()
+	select {
+	case stream := <-provider.calls:
+		return stream
+	case <-h.connectionDone():
+		t.Fatal("connection lost before provider request")
+	case <-h.done:
+		t.Fatal("view ended before provider request")
+	case <-ctx.Done():
+		t.Fatal("provider request missing:", ctx.Err())
+	}
+	return nil
+}
+
+func terminalChunk(t *testing.T, ctx context.Context, stream *terminalStream, h *terminalView, text string) {
+	t.Helper()
+	select {
+	case stream.chunks <- text:
+	case <-h.connectionDone():
+		t.Fatal("connection lost before provider chunk")
+	case <-h.done:
+		t.Fatal("view ended before provider chunk")
+	case <-ctx.Done():
+		t.Fatal("provider chunk blocked:", ctx.Err())
+	}
+}
+
+func TestTerminalReconnectAndRestart(t *testing.T) {
+	t.Parallel()
+	ctx := terminalTestContext(t)
+	provider := &terminalProvider{calls: make(chan *terminalStream)}
+	fixture := agents.NewTerminalHostFixture(t, provider.serve, 4<<20)
+	_, _, killHost := startTerminalHost(t, ctx, fixture)
+	first, second := fixture.Settings.Contexts[0], fixture.Settings.Contexts[1]
+	h := openTerminalView(t, ctx, fixture, false, false)
+	h.ready(t)
+	oldHost := h.client.Welcome.HostID
+	h.send(t, "/context "+first.AgentID.String()+" "+first.ContextID.String())
+	h.send(t, "finished answer A")
+	turnA := startedTurn(t, h, 0)
+	streamA := terminalNextStream(t, ctx, provider, h)
+	labelA := viewLabel(first.AgentID, first.ContextID, turnA)
+	terminalChunk(t, ctx, streamA, h, "A before drop\n")
+	from := h.wait(t, 0, labelA, "live (provisional): A before drop")
+
+	rows, err := h.client.Sessions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var revision int64
+	for _, row := range rows {
+		if row.ContextID == second.ContextID {
+			revision = row.ContextRevision
+		}
+	}
+	command, turnC, queued := uuid.NewV7(), uuid.NewV7(), uuid.NewV7()
+	fixed := fmt.Sprintf(`/send {"schema":1,"command_id":%q,"context_id":%q,"operation":"message.send","expected":{"kind":"context","id":%q,"revision":%d},"arguments":{"turn_id":%q,"text":"held retry C"}}`, command, second.ContextID, second.ContextID, revision, turnC)
+	labelC := viewLabel(second.AgentID, second.ContextID, turnC)
+	parked := h.transport.hold()
+	// Wake a possibly already blocked ReadFrame with a real passive request.
+	// Once parked closes, the mutation's reply cannot have been read.
+	marker := make(chan struct{})
+	go func() { _, _ = h.client.Status(ctx); close(marker) }()
+	select {
+	case <-parked:
+	case <-h.client.Done():
+		t.Fatal("connection ended before the unread-reply gate")
+	case <-ctx.Done():
+		t.Fatal("unread-reply gate did not engage:", ctx.Err())
+	}
+	h.send(t, fixed)
+	_ = terminalNextStream(t, ctx, provider, h)
+	h.send(t, "/context "+second.AgentID.String()+" "+second.ContextID.String())
+	h.send(t, fmt.Sprintf(`/send {"schema":1,"command_id":%q,"context_id":%q,"operation":"message.send","expected":{"kind":"context","id":%q,"revision":%d},"arguments":{"turn_id":%q,"text":"must never be replayed"}}`, queued, first.ContextID, first.ContextID, 0, uuid.NewV7()))
+	h.send(t, "/context "+first.AgentID.String()+" "+first.ContextID.String())
+	h.wait(t, from+1, "selected General work")
+	h.mu.Lock()
+	h.expectedDrop = true
+	h.mu.Unlock()
+	if err := h.transport.Close(); err != nil {
+		t.Fatal("drop actual connection:", err)
+	}
+	select {
+	case <-marker:
+	case <-ctx.Done():
+		t.Fatal("passive gate marker retained old connection")
+	}
+	lost := h.wait(t, from, "host_connection_lost:")
+	unknown := h.wait(t, lost, labelC, "outcome_unknown:", command.String(), turnC.String(), "expected.kind=context", fmt.Sprintf("expected.revision=%d", revision))
+	if strings.Contains(h.line(unknown), "refused:") || strings.Contains(h.line(unknown), "applied") {
+		t.Fatal("uncertain mutation was described as settled:", h.line(unknown))
+	}
+	h.wait(t, lost, "not_sent:", queued.String())
+	h.send(t, "disconnected work")
+	h.wait(t, lost, "disconnected:")
+	terminalChunk(t, ctx, streamA, h, "A after drop\n")
+	h.send(t, "/reconnect")
+	reconnected := h.wait(t, lost, oldHost.String(), "reconnected")
+	h.wait(t, reconnected, "resumed after_seq=")
+	h.wait(t, reconnected, labelA, "live (provisional): A after drop")
+	h.wait(t, reconnected, labelC, "event turn.started")
+	if strings.Contains(h.text(), "live_stream_lost:") || strings.Count(h.text(), "host_connection_lost:") != 1 {
+		t.Fatal("same-host reconnect lost its live stream or repeated loss:", h.text())
+	}
+	beforeBindings, beforeAdmissions, before := agents.TerminalRequestRecords(t, fixture, command, turnC)
+	h.send(t, fixed)
+	retry := h.wait(t, reconnected, labelC, "command message.send", turnC.String())
+	bindings, admissions, after := agents.TerminalRequestRecords(t, fixture, command, turnC)
+	if beforeBindings != 1 || beforeAdmissions != 1 || bindings != 1 || admissions != 1 || after != before || provider.posts.Load() != 2 {
+		t.Fatal("identical retry repeated binding, admission or provider work:", beforeBindings, beforeAdmissions, bindings, admissions, before, after, provider.posts.Load())
+	}
+	h.send(t, strings.Replace(fixed, "held retry C", "changed retry C", 1))
+	h.wait(t, retry+1, labelC, "refused:", "command_mismatch")
+	_, _, after = agents.TerminalRequestRecords(t, fixture, command, turnC)
+	if after != before || provider.posts.Load() != 2 {
+		t.Fatal("changed same-ID request appended or called provider")
+	}
+	h.send(t, "/cancel "+turnC.String())
+	cancelled := h.wait(t, retry, labelC, "command turn.cancel accepted", "ending pending")
+	h.wait(t, retry, labelC, "final (durable) none:", "cancelled")
+	h.send(t, "/cancel "+turnC.String())
+	h.wait(t, cancelled, labelC, "command turn.cancel too_late")
+	close(streamA.finish)
+	finishedA := h.wait(t, reconnected, labelA, "final (durable): A before drop")
+
+	h.send(t, "streaming B")
+	turnB := startedTurn(t, h, finishedA)
+	streamB := terminalNextStream(t, ctx, provider, h)
+	labelB := viewLabel(first.AgentID, first.ContextID, turnB)
+	sentinel := "provisional-only-host-incarnation-sentinel"
+	terminalChunk(t, ctx, streamB, h, sentinel+"\n")
+	h.wait(t, finishedA, labelB, "live (provisional): "+sentinel)
+	h.send(t, "/context "+second.AgentID.String()+" "+second.ContextID.String())
+	selected := h.wait(t, finishedA, "selected Catch-up work")
+	h.mu.Lock()
+	h.expectedDrop = true
+	h.mu.Unlock()
+	killHost()
+	lost = h.wait(t, selected, "host_connection_lost:")
+	fixture.Settings.Contexts = fixture.Settings.Contexts[:1]
+	// As in the executable's restart fixture, let the host bind the new
+	// credential without trying to revoke the already-revoked first version.
+	fixture.Settings.CredentialBindings[0].RevokePreviousVersion = uuid.UUID{}
+	stopHost, _, _ := startTerminalHost(t, ctx, fixture)
+	h.send(t, "/reconnect")
+	restarted := h.wait(t, lost, "reconnected")
+	if strings.Contains(h.line(restarted), oldHost.String()) {
+		t.Fatal("restart reused the host incarnation")
+	}
+	h.wait(t, restarted, labelB, "live_stream_lost:")
+	h.wait(t, restarted, "selection_unavailable:")
+	h.wait(t, restarted, "resumed after_seq=")
+	// Core, not the fixture, determines the interrupted turn's state.
+	h.mu.Lock()
+	client := h.client
+	h.mu.Unlock()
+	rows, err = client.Sessions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := client.Open(rows)
+	result, err := view.Do(ctx, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: first.ContextID, Operation: "turn.status", Arguments: session.TurnStatus{TurnID: turnB}})
+	view.Close()
+	state, ok := result.Data.(session.TurnView)
+	if err != nil || !ok || (state.State != "recovery_pending" && state.Result == nil) {
+		t.Fatal("restarted Core did not reconcile the interrupted turn:", result, err)
+	}
+	if state.State == "recovery_pending" {
+		h.wait(t, restarted, labelB, "unresumable")
+	} else {
+		h.wait(t, restarted, labelB, "status state="+state.State)
+	}
+	h.send(t, "no silently substituted context")
+	h.wait(t, restarted+1, "selection_unavailable:")
+	h.send(t, "/final "+turnA.String())
+	h.wait(t, restarted, labelA, "final (durable): A before drop")
+	h.send(t, "/context "+first.AgentID.String()+" "+first.ContextID.String())
+	h.wait(t, restarted, "selected General work")
+	h.stop(t)
+	text := h.text()
+	if strings.Count(text, sentinel) != 1 || provider.posts.Load() != 3 || strings.Count(text, labelA+" live (provisional): A before drop") != 1 || strings.Count(text, labelA+" live (provisional): A after drop") != 1 || strings.Count(text, labelC+" event turn.started ") != 1 || strings.Count(text, labelA+" event turn.finished ") != 1 {
+		t.Fatal("reconnect repeated work, live text or durable events:", provider.posts.Load(), text)
+	}
+	bindings, admissions, _ = agents.TerminalRequestRecords(t, fixture, queued, uuid.UUID{})
+	if bindings != 0 || admissions != 0 {
+		t.Fatal("queued command was replayed")
+	}
+	agents.TerminalNoPersistedValue(t, fixture.Root, sentinel)
+	stopHost()
+}
+
 func TestTerminalViewsCatchUp(t *testing.T) {
 	t.Parallel()
 	ctx := terminalTestContext(t)
 	provider := &terminalProvider{calls: make(chan *terminalStream)}
 	fixture := agents.NewTerminalHostFixture(t, provider.serve, 4<<20)
-	stopHost, _ := startTerminalHost(t, ctx, fixture)
+	stopHost, _, _ := startTerminalHost(t, ctx, fixture)
 	first, second := fixture.Settings.Contexts[0], fixture.Settings.Contexts[1]
 	a, b := openTerminalView(t, ctx, fixture, false, false), openTerminalView(t, ctx, fixture, false, false)
 	a.ready(t)
@@ -553,8 +827,8 @@ func TestTerminalViewsCatchUp(t *testing.T) {
 	a.send(t, "/context "+first.AgentID.String()+" "+first.ContextID.String())
 	a.send(t, "first request")
 	turn1 := startedTurn(t, a, 0)
-	stream := <-provider.calls
-	stream.chunks <- "first durable answer."
+	stream := terminalNextStream(t, ctx, provider, a)
+	terminalChunk(t, ctx, stream, a, "first durable answer.")
 	close(stream.finish)
 	label1 := viewLabel(first.AgentID, first.ContextID, turn1)
 	a.wait(t, 0, label1, "final (durable): first durable answer.")
@@ -586,7 +860,7 @@ func TestTerminalViewsCatchUp(t *testing.T) {
 	from := a.wait(t, 0, "selected Catch-up work")
 	a.send(t, "second request")
 	turn2 := startedTurn(t, a, from)
-	stream = <-provider.calls
+	stream = terminalNextStream(t, ctx, provider, a)
 	label2 := viewLabel(second.AgentID, second.ContextID, turn2)
 	a.send(t, "/context "+first.AgentID.String()+" "+first.ContextID.String())
 	a.wait(t, from, "selected General work")
@@ -597,7 +871,7 @@ func TestTerminalViewsCatchUp(t *testing.T) {
 	if c.transport.count("text.final") != finalReads {
 		t.Fatal("unfinished final fetched durable text")
 	}
-	stream.chunks <- "second durable answer."
+	terminalChunk(t, ctx, stream, a, "second durable answer.")
 	close(stream.finish)
 	for _, h := range []*terminalView{a, b, c} {
 		h.wait(t, 0, label2, "final (durable): second durable answer.")
@@ -634,7 +908,7 @@ func TestTerminalLiveReattach(t *testing.T) {
 	ctx := terminalTestContext(t)
 	provider := &terminalProvider{calls: make(chan *terminalStream)}
 	fixture := agents.NewTerminalHostFixture(t, provider.serve, 4<<20)
-	stopHost, observe := startTerminalHost(t, ctx, fixture)
+	stopHost, observe, _ := startTerminalHost(t, ctx, fixture)
 	client, _, rows := terminalClient(t, ctx, fixture)
 	view := client.Open(rows)
 	first := fixture.Settings.Contexts[0]

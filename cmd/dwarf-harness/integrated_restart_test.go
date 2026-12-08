@@ -102,7 +102,7 @@ func compositionRun(inv invocation, input io.Reader, output io.Writer) int {
 		}
 		views[i].Session = view
 	}
-	if terminal.Run(ctx, terminal.Config{Agents: views, Input: input, Output: output, Describe: describe}) != nil {
+	if terminal.Run(ctx, terminal.Config{Connection: terminal.Connection{Agents: views}, Input: input, Output: output, Describe: describe}) != nil {
 		return 1
 	}
 	if core.Close() != nil {

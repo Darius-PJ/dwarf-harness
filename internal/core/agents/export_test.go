@@ -4,11 +4,15 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
+	"io"
 	"net/http"
+	"path/filepath"
 	"testing"
 	"time"
 	"uuid"
 
+	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/ledgerstore"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/providers"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
@@ -134,5 +138,44 @@ func TerminalObserveLiveOverflow(s *Service, turn uuid.UUID) func() (int, int) {
 			}
 		}
 		return len(subs), overflowed
+	}
+}
+
+// TerminalRequestRecords reads the real complete ledger prefix, without
+// acquiring its writer, for the reconnect row's no-replay oracle.
+func TerminalRequestRecords(t *testing.T, f TerminalHostFixture, command, turn uuid.UUID) (bindings, admissions int, through uint64) {
+	t.Helper()
+	reader, err := ledger.OpenReader(filepath.Join(f.Root, "log"), ledger.ReadOptions{Colony: f.ColonyID, Through: ledger.ToEnd, AllTypes: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := reader.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	for {
+		commit, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		through = commit.Last
+		for _, record := range commit.Records {
+			if record.Type == ledger.TypeRuntimeWorkAdmitted && record.TurnID == turn {
+				admissions++
+			}
+			if record.Type == ledger.TypeLauncherCommandBound {
+				bound, err := ledger.DecodeLauncherCommandBound(record.Payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if bound.RequestID == command {
+					bindings++
+				}
+			}
+		}
 	}
 }

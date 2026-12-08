@@ -8,7 +8,7 @@ import (
 )
 
 func init() {
-	waitDetachedTestChild = func(pid int, waiting func()) error {
+	waitDetachedTestChild = func(pid int, crash bool, waiting func()) error {
 		// The helper bootstrap remains this detached process's real parent even
 		// after Spawn releases Go's process handle. Reap before reopening the store.
 		waiting()
@@ -21,8 +21,8 @@ func init() {
 			if err != nil {
 				return err
 			}
-			if got != pid || !status.Signaled() {
-				return errors.New("crash child was not killed")
+			if got != pid || (crash && !status.Signaled()) || (!crash && (!status.Exited() || status.ExitStatus() != 0)) {
+				return errors.New("host exit did not match its crash expectation")
 			}
 			return nil
 		}

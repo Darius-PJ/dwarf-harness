@@ -31,11 +31,27 @@ type Context struct {
 	Title     string
 }
 
+// Connection owns all views on one host transport. Run closes it on replacement,
+// loss or exit; closing a view alone never closes a shared transport.
+type Connection struct {
+	HostID   uuid.UUID
+	Agents   []Agent
+	Done     <-chan struct{}
+	Err      func() error
+	Shutdown func(context.Context, func(string)) error
+	Close    func()
+	// Code returns a safe wire error token, or empty for a native error.
+	Code func(error) string
+	// HostLines is the executable's rendered host state and startup summary.
+	HostLines string
+}
+
 // Config wires Run to its owning host.
 type Config struct {
-	Agents []Agent
-	Input  io.Reader
-	Output io.Writer
+	Connection Connection
+	Reconnect  func(context.Context) (Connection, error)
+	Input      io.Reader
+	Output     io.Writer
 	// Interactive marks console input. An end-of-input key read while the
 	// selected context has an active turn pauses reading until that turn
 	// ends, since a console interrupt can also end a pending read.
@@ -44,41 +60,64 @@ type Config struct {
 	// Describe maps a Core error to fixed text without paths, values or
 	// locators; nil prints only "refused".
 	Describe func(error) string
-	// Code returns a safe wire error token, or empty for a native error.
-	Code func(error) string
-	// Shutdown is the explicit host control. Leaving a view never calls it.
-	Shutdown        func(context.Context, func(string)) error
-	ConnectionDone  <-chan struct{}
-	ConnectionError func() error
 }
 
 // ErrConfig refuses a Config without agents, I/O or with duplicate identities.
 var ErrConfig = errors.New("terminal: invalid configuration")
 
 type runner struct {
-	cfg      Config
-	ctx      context.Context
-	notes    chan func()
-	jobs     chan job
-	pending  []job
-	resume   chan struct{}
-	wg       sync.WaitGroup
-	agents   map[uuid.UUID]*Agent
-	owners   map[uuid.UUID]uuid.UUID
-	titles   map[uuid.UUID]string
-	selected lineIDs
-	turns    map[uuid.UUID]*turnState
-	origins  map[uuid.UUID]lineIDs
-	cursors  map[cursorKey]eventCursor
-	paused   bool
-	finals   int
-	inflight int
-	exit     bool
-	forced   bool
-	written  error
-	notices  map[uuid.UUID]bool
-	shutting bool
-	joins    map[outageJoin]bool
+	cfg             Config
+	ctx             context.Context
+	notes           chan posted
+	jobs            chan *job
+	pending         []job
+	resume          chan struct{}
+	wg              sync.WaitGroup
+	agents          map[uuid.UUID]*Agent
+	owners          map[uuid.UUID]uuid.UUID
+	titles          map[uuid.UUID]string
+	selected        lineIDs
+	turns           map[uuid.UUID]*turnState
+	origins         map[uuid.UUID]lineIDs
+	cursors         map[cursorKey]eventCursor
+	paused          bool
+	finals          int
+	inflight        int
+	exit            bool
+	forced          bool
+	written         error
+	notices         map[uuid.UUID]bool
+	shutting        bool
+	joins           map[outageJoin]bool
+	connection      *connectionState
+	epoch           uint64
+	connectionDone  <-chan struct{}
+	disconnected    bool
+	connectionError error
+	running         *job
+}
+
+type connectionState struct {
+	Connection
+	ctx    context.Context
+	cancel context.CancelFunc
+	epoch  uint64
+	closed bool
+}
+
+type posted struct {
+	epoch uint64
+	apply func()
+}
+
+type snapshotAnswer struct {
+	snapshot session.Snapshot
+	err      error
+}
+
+type reconnectAnswer struct {
+	connection Connection
+	snapshots  map[cursorKey]snapshotAnswer
 }
 
 type turnState struct {
@@ -89,6 +128,8 @@ type turnState struct {
 	ended      bool
 	outcome    string
 	finalAsked bool
+	host       uuid.UUID
+	liveEpoch  uint64
 }
 
 type cursorKey struct{ agent, session uuid.UUID }
@@ -114,11 +155,15 @@ type outageListing struct {
 }
 
 type job struct {
-	session session.Session
-	command session.Command
-	ids     lineIDs
-	notice  session.Event
-	final   bool
+	session    session.Session
+	command    session.Command
+	ids        lineIDs
+	notice     session.Event
+	final      bool
+	connection *connectionState
+	reconnect  bool
+	cursors    map[cursorKey]eventCursor
+	sweep      bool
 }
 
 type input struct {
@@ -134,80 +179,80 @@ const liveLineBytes = 160
 // detaches every view. Output is written by one goroutine in arrival order.
 // Interactive mutations read their expectation before entering the worker queue.
 func Run(ctx context.Context, cfg Config) error {
-	r := &runner{cfg: cfg, notes: make(chan func()), jobs: make(chan job), resume: make(chan struct{}, 1), agents: map[uuid.UUID]*Agent{}, owners: map[uuid.UUID]uuid.UUID{}, titles: map[uuid.UUID]string{}, turns: map[uuid.UUID]*turnState{}}
-	r.origins = make(map[uuid.UUID]lineIDs)
-	r.cursors = make(map[cursorKey]eventCursor)
-	valid := len(cfg.Agents) != 0 && cfg.Input != nil && cfg.Output != nil
-	for i := range cfg.Agents {
-		a := &cfg.Agents[i]
-		if a.Session == nil || len(a.Contexts) == 0 || r.agents[a.AgentID] != nil {
-			valid = false
-			continue
-		}
-		r.agents[a.AgentID] = a
-		for _, c := range a.Contexts {
-			if _, dup := r.owners[c.ContextID]; dup {
-				valid = false
-			}
-			r.owners[c.ContextID], r.titles[c.ContextID] = a.AgentID, c.Title
-		}
-	}
-	if !valid {
-		for _, a := range cfg.Agents {
-			if a.Session != nil {
-				a.Session.Close()
-			}
-		}
+	r := &runner{cfg: cfg, notes: make(chan posted), jobs: make(chan *job), resume: make(chan struct{}, 1), turns: map[uuid.UUID]*turnState{}, origins: map[uuid.UUID]lineIDs{}, cursors: map[cursorKey]eventCursor{}}
+	if cfg.Input == nil || cfg.Output == nil || !r.bind(cfg.Connection) {
+		closeConnection(cfg.Connection)
 		return ErrConfig
 	}
 	inner, cancel := context.WithCancel(ctx)
 	r.ctx = inner
+	r.install(cfg.Connection)
 	lines := make(chan input)
 	go r.read(lines)
 	r.wg.Add(1)
 	go r.worker()
-	for i := range cfg.Agents {
-		r.start(&cfg.Agents[i])
+	r.writeService(cfg.Connection.HostLines)
+	for i := range cfg.Connection.Agents {
+		r.start(&cfg.Connection.Agents[i])
 	}
-	first := cfg.Agents[0]
+	first := cfg.Connection.Agents[0]
 	r.selected = lineIDs{agent: first.AgentID, context: first.Contexts[0].ContextID}
-	r.say(lineIDs{}, "ready", "selected "+r.selected.label()+" "+r.titles[r.selected.context]+"; commands: /context <agent> <context>, /status <turn>, /final <turn>, /cancel <turn>, /send <command JSON>, /shutdown, /quit")
-	// Leaving first finishes the commands already read and the durable
-	// answers already being fetched, so a script's last lines and an answer
-	// that ended just before /quit are not dropped. Another interrupt leaves
-	// at once.
-	connectionDone := cfg.ConnectionDone
+	r.say(lineIDs{}, "ready", "selected "+r.selected.label()+" "+r.titles[r.selected.context]+"; commands: /context <agent> <context>, /status <turn>, /final <turn>, /cancel <turn>, /send <command JSON>, /reconnect, /shutdown, /quit")
+	// Finish already-read commands and final answers unless another interrupt
+	// forces detachment. Connection loss retires their epoch without waiting.
 	for !r.exit || !r.forced && (r.finals > 0 || r.inflight > 0 || len(r.pending) > 0) {
-		var send chan job
-		var next job
-		if len(r.pending) > 0 {
-			send, next = r.jobs, r.pending[0]
+		var send chan *job
+		var next *job
+		if len(r.pending) > 0 && r.running == nil {
+			j := r.pending[0]
+			if !j.reconnect && j.command.Operation != "host.shutdown" && !r.enabled(j.ids) {
+				r.pending = r.pending[1:]
+				continue
+			}
+			j.connection = r.connection
+			if j.reconnect {
+				j.cursors = make(map[cursorKey]eventCursor, len(r.cursors))
+				for key, cursor := range r.cursors {
+					j.cursors[key] = cursor
+				}
+			} else if a := r.agents[j.ids.agent]; a != nil {
+				j.session = a.Session
+			}
+			send, next = r.jobs, &j
 		}
 		input := lines
 		if r.exit {
 			input = nil
 		}
 		select {
-		case <-connectionDone:
-			connectionDone = nil
+		case <-r.connectionDone:
+			r.connectionDone = nil
 			var err error
-			if cfg.ConnectionError != nil {
-				err = cfg.ConnectionError()
+			if r.connection.Err != nil {
+				err = r.connection.Err()
 			}
 			if err != nil {
-				cause := HostCauseFor("host_connection_lost")
-				r.say(lineIDs{}, "host_connection_lost:", cause.Cause+"; next: "+cause.Next)
-				r.written, r.exit, r.forced = err, true, true
+				r.lost(err)
 			} else if !r.shutting {
 				r.say(lineIDs{}, "host", "stopped")
 				r.exit, r.forced = true, true
 			}
 		case <-inner.Done():
 			r.exit, r.forced = true, true
-		case f := <-r.notes:
-			f()
+		case note := <-r.notes:
+			// A reader's failure can arrive before Done wins the select. Retire
+			// its epoch first, rather than printing a second loss through it.
+			if !r.disconnected && r.connection.Err != nil {
+				if err := r.connection.Err(); err != nil {
+					r.lost(err)
+				}
+			}
+			if note.epoch == 0 || note.epoch == r.epoch {
+				note.apply()
+			}
 		case send <- next:
 			r.pending = r.pending[1:]
+			r.running = next
 			r.inflight++
 		case in := <-input:
 			r.input(in)
@@ -221,27 +266,147 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 	}
 	cancel()
-	for _, a := range cfg.Agents {
-		a.Session.Close()
-	}
+	r.leave()
 	r.wg.Wait()
-	return r.written
+	if r.written != nil {
+		return r.written
+	}
+	return r.connectionError
+}
+
+func (r *runner) bind(connection Connection) bool {
+	agents := make(map[uuid.UUID]*Agent)
+	owners := make(map[uuid.UUID]uuid.UUID)
+	titles := make(map[uuid.UUID]string)
+	for i := range connection.Agents {
+		a := &connection.Agents[i]
+		if a.Session == nil || len(a.Contexts) == 0 || agents[a.AgentID] != nil {
+			return false
+		}
+		agents[a.AgentID] = a
+		for _, c := range a.Contexts {
+			if _, dup := owners[c.ContextID]; dup {
+				return false
+			}
+			owners[c.ContextID], titles[c.ContextID] = a.AgentID, c.Title
+		}
+	}
+	if len(agents) == 0 {
+		return false
+	}
+	r.agents, r.owners, r.titles = agents, owners, titles
+	return true
+}
+
+func closeConnection(connection Connection) {
+	for _, a := range connection.Agents {
+		if a.Session != nil {
+			a.Session.Close()
+		}
+	}
+	if connection.Close != nil {
+		connection.Close()
+	}
+}
+
+func (r *runner) install(connection Connection) {
+	r.epoch++
+	ctx, cancel := context.WithCancel(r.ctx)
+	r.connection = &connectionState{Connection: connection, ctx: ctx, cancel: cancel, epoch: r.epoch}
+	r.connectionDone = connection.Done
+	r.disconnected, r.connectionError = false, nil
+}
+
+func (r *runner) leave() {
+	if r.connection == nil || r.connection.closed {
+		return
+	}
+	r.connection.closed = true
+	r.connection.cancel()
+	closeConnection(r.connection.Connection)
+	r.connectionDone = nil
+}
+
+func (r *runner) cause(ids lineIDs, code, prefix string) {
+	cause := HostCauseFor(code)
+	r.say(ids, code+":", prefix+cause.Cause+"; next: "+cause.Next)
+}
+
+func (r *runner) unsent(j job, code string) {
+	operation := j.command.Operation
+	if j.final {
+		operation = "/final"
+	} else if j.reconnect {
+		operation = "/reconnect"
+	}
+	text := fmt.Sprintf("%s id=%s turn=%s ", operation, j.command.CommandID, j.ids.turn)
+	if expected := j.command.Expected; expected != nil {
+		text += fmt.Sprintf("expected.kind=%s expected.id=%s expected.revision=%d ", expected.Kind, expected.ID, expected.Revision)
+	}
+	r.cause(j.ids, code, text)
+}
+
+func (j job) mutation() bool {
+	if j.final || j.reconnect {
+		return false
+	}
+	switch j.command.Operation {
+	case "turn.status", "context.status", "service.status", "service.outages", "validation.status":
+		return false
+	default:
+		return true
+	}
+}
+
+func (r *runner) lost(err error) {
+	if r.disconnected {
+		return
+	}
+	r.cause(lineIDs{}, "host_connection_lost", "")
+	for _, j := range r.pending {
+		r.unsent(j, "not_sent")
+	}
+	r.pending = nil
+	if j := r.running; j != nil && !j.reconnect {
+		if j.mutation() {
+			r.unsent(*j, "outcome_unknown")
+		} else {
+			r.say(j.ids, "refused:", j.command.Operation+" "+r.describe(err))
+		}
+		r.running, r.inflight = nil, 0
+	}
+	r.disconnected, r.connectionError = true, err
+	r.epoch++
+	r.leave()
+	r.shutting = false
+	r.finals = 0
+	for _, t := range r.turns {
+		if len(t.live) > 0 {
+			r.say(t.ids, "live (provisional):", string(t.live))
+			t.live = nil
+		}
+		t.liveDone, t.finalAsked = true, false
+	}
+	if r.paused {
+		r.paused, r.exit = false, true
+	}
 }
 
 // start takes one authorized snapshot, renders it, then starts the event
 // stream at that snapshot's height. A failed snapshot has no head fallback.
 func (r *runner) start(a *Agent) {
-	snapshot, err := a.Session.Snapshot(r.ctx)
+	snapshot, err := a.Session.Snapshot(r.connection.ctx)
 	if err != nil {
 		r.snapshotFailed(a, err)
 		return
 	}
 	r.snapshot(a, snapshot)
 	r.wg.Add(1)
-	go r.pump(a)
+	go r.pump(r.connection, a)
 }
 
 func (r *runner) snapshot(a *Agent, snapshot session.Snapshot) {
+	listed := make(map[uuid.UUID]bool)
 	for _, row := range snapshot.Contexts {
 		ids := lineIDs{agent: row.AgentID, context: row.ContextID}
 		r.say(ids, "context", row.Title)
@@ -250,13 +415,23 @@ func (r *runner) snapshot(a *Agent, snapshot session.Snapshot) {
 			r.writeService(renderServiceView(*row.View.Service) + renderServiceRecovery(row.View.Service.Recovery))
 		}
 		for _, turn := range row.View.Turns {
+			listed[turn.TurnID] = true
 			turnIDs := lineIDs{agent: row.AgentID, context: row.ContextID, turn: turn.TurnID}
 			r.turnView(turnIDs, turn)
-			if turn.State != "recovery_pending" {
+			r.origins[turn.TurnID] = turnIDs
+			if turn.State == "recovery_pending" {
+				delete(r.turns, turn.TurnID)
+				r.resumeInput()
+			} else {
 				r.track(turnIDs)
+				if t := r.turns[turn.TurnID]; t != nil && turn.Result != nil {
+					t.ended, t.outcome = true, turn.Result.Outcome
+					r.settle(t)
+				}
 			}
 		}
 		if last := row.LastTurn; last != nil {
+			listed[last.TurnID] = true
 			turnIDs := lineIDs{agent: row.AgentID, context: row.ContextID, turn: last.TurnID}
 			r.origins[last.TurnID] = turnIDs
 			v := last.Result
@@ -272,16 +447,18 @@ func (r *runner) snapshot(a *Agent, snapshot session.Snapshot) {
 	}
 	r.say(lineIDs{agent: a.AgentID}, "snapshot", fmt.Sprintf("through_seq=%d", snapshot.ThroughSequence))
 	r.cursors[cursorKey{a.AgentID, a.SessionID}] = eventCursor{through: snapshot.ThroughSequence, have: true}
+	for turn, t := range r.turns {
+		if t.ids.agent == a.AgentID && !t.ended && !listed[turn] {
+			r.queueStatus(t.ids)
+		}
+	}
 }
 
 func (r *runner) snapshotFailed(a *Agent, err error) {
 	if r.ctx.Err() != nil {
 		return
 	}
-	code := ""
-	if r.cfg.Code != nil {
-		code = r.cfg.Code(err)
-	}
+	code := r.code(err)
 	if code == "" {
 		switch {
 		case errors.Is(err, session.ErrClosed):
@@ -303,14 +480,26 @@ func (r *runner) snapshotFailed(a *Agent, err error) {
 	r.say(lineIDs{agent: a.AgentID}, failure+":", cause.Cause+"; next: "+cause.Next+"; "+code)
 }
 
-// post hands f to the output goroutine; it fails once Run is stopping.
-func (r *runner) post(f func()) bool {
+// post hands work to the output goroutine until its connection is cancelled.
+// Worker completions use the Run context so a retired epoch cannot strand it.
+func (r *runner) post(connection *connectionState, f func()) bool {
+	ctx, epoch := r.ctx, uint64(0)
+	if connection != nil {
+		ctx, epoch = connection.ctx, connection.epoch
+	}
 	select {
-	case r.notes <- f:
+	case r.notes <- posted{epoch: epoch, apply: f}:
 		return true
-	case <-r.ctx.Done():
+	case <-ctx.Done():
 		return false
 	}
+}
+
+func (r *runner) code(err error) string {
+	if r.connection != nil && r.connection.Code != nil {
+		return r.connection.Code(err)
+	}
+	return ""
 }
 
 func (r *runner) say(ids lineIDs, kind, text string) {
@@ -336,6 +525,11 @@ func (r *runner) writeService(text string) {
 }
 
 func (r *runner) describe(err error) string {
+	switch code := r.code(err); code {
+	case "host_connection_lost", "protocol_error", "incompatible":
+		cause := HostCauseFor(code)
+		return code + ": " + cause.Cause + "; next: " + cause.Next
+	}
 	var refusal *RefusalError
 	switch {
 	case err == nil:
@@ -428,12 +622,13 @@ func (r *runner) input(in input) {
 	switch {
 	case in.tooLarge:
 		r.say(lineIDs{}, "refused:", "input line exceeds 2 MiB")
-	case in.eof && r.cfg.Interactive && r.activeSelected() != nil:
+	case in.eof && !r.disconnected && r.cfg.Interactive && r.activeSelected() != nil:
 		r.paused = true
 		r.say(lineIDs{}, "input", "ended while the selected turn is active; reading resumes when it ends (/quit leaves)")
 	case in.eof:
 		r.say(lineIDs{}, "input", "ended; detaching")
 		r.exit = true
+		r.forced = r.disconnected
 	default:
 		r.line(in.line)
 	}
@@ -441,6 +636,11 @@ func (r *runner) input(in input) {
 
 func (r *runner) line(line string) {
 	if line == "" {
+		return
+	}
+	name, rest, _ := strings.Cut(line, " ")
+	if r.disconnected && name != "/reconnect" && name != "/context" && name != "/quit" {
+		r.cause(lineIDs{}, "disconnected", "")
 		return
 	}
 	if !strings.HasPrefix(line, "/") {
@@ -453,13 +653,19 @@ func (r *runner) line(line string) {
 		r.prepare(ids, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "message.send", Arguments: session.MessageSend{TurnID: ids.turn, Text: line, Artifacts: []ledger.ArtifactRef{}}})
 		return
 	}
-	name, rest, _ := strings.Cut(line, " ")
 	fields := strings.Fields(rest)
 	switch name {
 	case "/quit":
 		r.exit = true
+		r.forced = r.disconnected
+	case "/reconnect":
+		if len(fields) != 0 || r.cfg.Reconnect == nil {
+			r.cause(lineIDs{}, "unavailable", "/reconnect ")
+			return
+		}
+		r.pending = append(r.pending, job{reconnect: true})
 	case "/shutdown":
-		if len(fields) != 0 || r.cfg.Shutdown == nil {
+		if len(fields) != 0 || r.connection.Shutdown == nil {
 			cause := HostCauseFor("unavailable")
 			r.say(lineIDs{}, "refused:", "host.shutdown unavailable: "+cause.Cause+"; next: "+cause.Next)
 			return
@@ -486,8 +692,11 @@ func (r *runner) line(line string) {
 			ids = origin
 		}
 		ids.turn = turn
+		if !r.enabled(ids) {
+			return
+		}
 		if name == "/status" || name == "/final" {
-			r.pending = append(r.pending, job{session: r.agents[ids.agent].Session, ids: ids, final: name == "/final", command: session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "turn.status", Arguments: session.TurnStatus{TurnID: turn}}})
+			r.pending = append(r.pending, job{ids: ids, final: name == "/final", command: session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "turn.status", Arguments: session.TurnStatus{TurnID: turn}}})
 		} else {
 			r.prepare(ids, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "turn.cancel", Arguments: session.TurnCancel{TurnID: turn}})
 		}
@@ -530,7 +739,7 @@ func (r *runner) line(line string) {
 		}
 		r.queue(ids, command)
 	default:
-		r.say(lineIDs{}, "refused:", "unknown command; use /context, /status, /final, /cancel, /service, /outages, /send, /shutdown or /quit")
+		r.say(lineIDs{}, "refused:", "unknown command; use /context, /status, /final, /cancel, /service, /outages, /send, /reconnect, /shutdown or /quit")
 	}
 }
 
@@ -544,11 +753,14 @@ func parseFieldID(fields []string, i, count int) (uuid.UUID, bool) {
 // Shorthand reads the producer revision once, before queueing the immutable
 // command. Explicit /send commands are never repaired or silently refreshed.
 func (r *runner) prepare(ids lineIDs, command session.Command) {
+	if !r.enabled(ids) {
+		return
+	}
 	read := session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "context.status", Arguments: session.ContextStatus{}}
 	if command.Operation == "turn.cancel" {
 		read.Operation, read.Arguments = "turn.status", session.TurnStatus{TurnID: ids.turn}
 	}
-	result, err := r.agents[ids.agent].Session.Do(r.ctx, read)
+	result, err := r.agents[ids.agent].Session.Do(r.connection.ctx, read)
 	if err != nil {
 		r.say(ids, "refused:", command.Operation+" "+r.describe(err))
 		return
@@ -566,7 +778,28 @@ func (r *runner) prepare(ids lineIDs, command session.Command) {
 }
 
 func (r *runner) queue(ids lineIDs, command session.Command) {
-	r.pending = append(r.pending, job{session: r.agents[ids.agent].Session, command: command, ids: ids})
+	if r.enabled(ids) {
+		r.pending = append(r.pending, job{command: command, ids: ids})
+	}
+}
+
+func (r *runner) enabled(ids lineIDs) bool {
+	if r.agents[ids.agent] == nil || r.owners[ids.context] != ids.agent {
+		r.cause(ids, "selection_unavailable", "")
+		return false
+	}
+	return true
+}
+
+func (r *runner) queueStatus(ids lineIDs) {
+	for _, j := range r.pending {
+		if j.sweep && j.ids == ids {
+			return
+		}
+	}
+	if r.agents[ids.agent] != nil && r.owners[ids.context] == ids.agent {
+		r.pending = append(r.pending, job{ids: ids, sweep: true, command: session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "turn.status", Arguments: session.TurnStatus{TurnID: ids.turn}}})
+	}
 }
 
 // worker runs Session commands one at a time in arrival order.
@@ -579,12 +812,29 @@ func (r *runner) worker() {
 		case j := <-r.jobs:
 			var result session.CommandResult
 			var err error
-			if j.command.Operation == "host.shutdown" {
-				err = r.cfg.Shutdown(r.ctx, func(state string) { r.post(func() { r.say(lineIDs{}, "host", state) }) })
+			ctx := j.connection.ctx
+			if j.reconnect {
+				answer := reconnectAnswer{}
+				answer.connection, err = r.cfg.Reconnect(r.ctx)
+				if err == nil {
+					answer.snapshots = make(map[cursorKey]snapshotAnswer)
+					for _, a := range answer.connection.Agents {
+						key := cursorKey{a.AgentID, a.SessionID}
+						if !j.cursors[key].have {
+							snapshot, failure := a.Session.Snapshot(r.ctx)
+							answer.snapshots[key] = snapshotAnswer{snapshot, failure}
+						}
+					}
+				}
+				result.Data = answer
+			} else if j.command.Operation == "host.shutdown" {
+				err = j.connection.Shutdown(ctx, func(state string) { r.post(j.connection, func() { r.say(lineIDs{}, "host", state) }) })
+			} else if j.session == nil {
+				err = ErrConfig
 			} else if _, ok := j.command.Arguments.(session.ServiceOutages); ok {
-				result, err = collectServiceOutages(r.ctx, j.session, j.command)
+				result, err = collectServiceOutages(ctx, j.session, j.command)
 			} else {
-				result, err = j.session.Do(r.ctx, j.command)
+				result, err = j.session.Do(ctx, j.command)
 			}
 			if j.final && err == nil {
 				view, ok := result.Data.(session.TurnView)
@@ -594,16 +844,99 @@ func (r *runner) worker() {
 					answer := finalAnswer{state: view.State}
 					if view.Result != nil && view.Result.Outcome == "finished" {
 						answer.finished = true
-						answer.text, err = j.session.FinalText(r.ctx, j.ids.turn)
+						answer.text, err = j.session.FinalText(ctx, j.ids.turn)
 					}
 					result.Data = answer
 				}
 			}
-			if !r.post(func() { r.result(j, result, err) }) {
-				return
+			completion := j.connection
+			if j.reconnect {
+				// A reconnect can complete after its old connection was lost.
+				completion = nil
+			}
+			if !r.post(completion, func() {
+				if r.running != j {
+					return
+				}
+				r.running = nil
+				r.result(*j, result, err)
+			}) {
+				if answer, ok := result.Data.(reconnectAnswer); ok {
+					closeConnection(answer.connection)
+				}
+				if r.ctx.Err() != nil {
+					return
+				}
 			}
 		}
 	}
+}
+
+func (r *runner) reconnected(answer reconnectAnswer, err error) {
+	if err == nil && !r.bind(answer.connection) {
+		closeConnection(answer.connection)
+		err = ErrConfig
+	}
+	if err != nil {
+		code := r.code(err)
+		if code == "" {
+			code = "unavailable"
+		}
+		r.cause(lineIDs{}, code, "/reconnect ")
+		return
+	}
+	oldHost := r.connection.HostID
+	r.leave()
+	r.finals = 0
+	r.install(answer.connection)
+	r.say(lineIDs{}, "host", answer.connection.HostID.String()+" reconnected")
+	if oldHost != answer.connection.HostID {
+		r.writeService(answer.connection.HostLines)
+	}
+	if r.agents[r.selected.agent] == nil || r.owners[r.selected.context] != r.selected.agent {
+		r.selected = lineIDs{}
+		r.cause(lineIDs{}, "selection_unavailable", "")
+	}
+	for turn, t := range r.turns {
+		if t.host != answer.connection.HostID {
+			if t.shown != 0 {
+				r.cause(t.ids, "live_stream_lost", "")
+			}
+			t.live, t.shown = nil, 0
+		} else if len(t.live) > 0 {
+			r.say(t.ids, "live (provisional):", string(t.live))
+			t.live = nil
+		}
+		t.liveDone, t.finalAsked = true, false
+		if r.agents[t.ids.agent] == nil || r.owners[t.ids.context] != t.ids.agent {
+			delete(r.turns, turn)
+		}
+	}
+	for i := range answer.connection.Agents {
+		a := &answer.connection.Agents[i]
+		key := cursorKey{a.AgentID, a.SessionID}
+		if cursor := r.cursors[key]; cursor.have {
+			r.say(lineIDs{agent: a.AgentID}, "resumed", fmt.Sprintf("after_seq=%d", cursor.through))
+		} else {
+			snapshot := answer.snapshots[key]
+			if snapshot.err != nil {
+				r.snapshotFailed(a, snapshot.err)
+				continue
+			}
+			r.snapshot(a, snapshot.snapshot)
+		}
+		r.wg.Add(1)
+		go r.pump(r.connection, a)
+	}
+	for _, t := range r.turns {
+		if !t.ended {
+			r.queueStatus(t.ids)
+			r.attachLive(t)
+		} else {
+			r.settle(t)
+		}
+	}
+	r.resumeInput()
 }
 
 // Three attempts bound a busy colony's stale-page restarts. Each failed
@@ -643,6 +976,10 @@ func collectServiceOutages(ctx context.Context, s session.Session, command sessi
 
 func (r *runner) result(j job, result session.CommandResult, err error) {
 	r.inflight--
+	if j.reconnect {
+		r.reconnected(result.Data.(reconnectAnswer), err)
+		return
+	}
 	operation := j.command.Operation
 	if j.final {
 		operation = "/final"
@@ -700,6 +1037,15 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 		}
 	case session.TurnView:
 		r.turnView(j.ids, v)
+		if t := r.turns[j.ids.turn]; t != nil {
+			if v.State == "recovery_pending" {
+				delete(r.turns, j.ids.turn)
+				r.resumeInput()
+			} else if v.Result != nil {
+				t.ended, t.outcome = true, v.Result.Outcome
+				r.settle(t)
+			}
+		}
 	case session.ContextView:
 		r.say(j.ids, "context", fmt.Sprintf("revision=%d turns=%d", v.Revision, len(v.Turns)))
 		r.eligibilityView(j.ids, v.Eligibility)
@@ -783,6 +1129,11 @@ func (r *runner) activeSelected() *turnState {
 }
 
 func (r *runner) interrupt() {
+	if r.disconnected {
+		r.say(lineIDs{}, "interrupt", "disconnected; detaching")
+		r.exit, r.forced = true, true
+		return
+	}
 	if t := r.activeSelected(); t != nil {
 		r.say(t.ids, "interrupt", "cancellation requested")
 		r.prepare(t.ids, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: t.ids.context, Operation: "turn.cancel", Arguments: session.TurnCancel{TurnID: t.ids.turn}})
@@ -794,57 +1145,62 @@ func (r *runner) interrupt() {
 
 // cursor hands a position out only from the output goroutine. The pump never
 // advances its own copy ahead of the displayed page.
-func (r *runner) cursor(key cursorKey) (eventCursor, bool) {
+func (r *runner) cursor(connection *connectionState, key cursorKey) (eventCursor, bool) {
 	answer := make(chan eventCursor, 1)
-	if !r.post(func() { answer <- r.cursors[key] }) {
+	if !r.post(connection, func() { answer <- r.cursors[key] }) {
 		return eventCursor{}, false
 	}
 	select {
 	case cursor := <-answer:
 		return cursor, cursor.have
-	case <-r.ctx.Done():
+	case <-connection.ctx.Done():
 		return eventCursor{}, false
 	}
 }
 
 // pump pages durable events and waits on Wake, never polling. Consecutive gaps
 // without an applied page get only one recovery snapshot.
-func (r *runner) pump(a *Agent) {
+func (r *runner) pump(connection *connectionState, a *Agent) {
 	defer r.wg.Done()
 	key := cursorKey{a.AgentID, a.SessionID}
 	recovered := false
 	for {
-		cursor, ok := r.cursor(key)
+		cursor, ok := r.cursor(connection, key)
 		if !ok {
 			return
 		}
-		page, err := a.Session.Since(r.ctx, cursor.through, 128)
+		page, err := a.Session.Since(connection.ctx, cursor.through, 128)
 		if errors.Is(err, session.ErrCursorGap) {
-			if !r.post(func() {
-				r.cursors[key] = eventCursor{}
-				cause := HostCauseFor("cursor_gap")
-				r.say(lineIDs{agent: a.AgentID}, "cursor_gap:", cause.Cause+"; next: "+cause.Next)
+			second := recovered
+			if !r.post(connection, func() {
+				if second {
+					r.say(lineIDs{agent: a.AgentID}, "cursor_gap:", "event stream stopped after another gap; next: /reconnect")
+				} else {
+					r.cause(lineIDs{agent: a.AgentID}, "cursor_gap", "")
+				}
 			}) || recovered {
 				return
 			}
-			snapshot, err := a.Session.Snapshot(r.ctx)
+			snapshot, err := a.Session.Snapshot(connection.ctx)
 			if err != nil {
-				r.post(func() { r.snapshotFailed(a, err) })
+				r.post(connection, func() { r.snapshotFailed(a, err) })
 				return
 			}
-			if !r.post(func() { r.snapshot(a, snapshot) }) {
+			if !r.post(connection, func() { r.snapshot(a, snapshot) }) {
 				return
 			}
 			recovered = true
 			continue
 		}
 		if err != nil {
-			if r.ctx.Err() == nil {
-				r.post(func() { r.say(lineIDs{agent: a.AgentID}, "refused:", "event stream "+r.describe(err)) })
+			if connection.ctx.Err() == nil {
+				r.post(connection, func() {
+					r.say(lineIDs{agent: a.AgentID}, "refused:", "event stream stopped: "+r.describe(err)+"; next: /reconnect")
+				})
 			}
 			return
 		}
-		if !r.post(func() {
+		if !r.post(connection, func() {
 			for _, e := range page.Events {
 				r.event(e)
 			}
@@ -856,7 +1212,7 @@ func (r *runner) pump(a *Agent) {
 		if page.ThroughSequence == cursor.through {
 			select {
 			case <-page.Wake:
-			case <-r.ctx.Done():
+			case <-connection.ctx.Done():
 				return
 			}
 		}
@@ -929,45 +1285,65 @@ func (r *runner) event(e session.Event) {
 }
 
 func (r *runner) queueOutage(event session.Event, outage uuid.UUID) {
-	a := r.cfg.Agents[0]
+	a := r.connection.Agents[0]
 	ids := lineIDs{agent: a.AgentID, context: a.Contexts[0].ContextID}
-	r.pending = append(r.pending, job{session: a.Session, ids: ids, notice: event, command: session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "service.outages", Arguments: session.ServiceOutages{OutageID: outage}}})
+	r.pending = append(r.pending, job{ids: ids, notice: event, command: session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "service.outages", Arguments: session.ServiceOutages{OutageID: outage}}})
 }
 
 // track attaches live text once per turn; the turn keeps its bound IDs.
 func (r *runner) track(ids lineIDs) {
 	r.origins[ids.turn] = ids
+	if r.agents[ids.agent] == nil || r.owners[ids.context] != ids.agent {
+		return
+	}
 	if r.turns[ids.turn] != nil {
 		return
 	}
-	r.turns[ids.turn] = &turnState{ids: ids}
+	t := &turnState{ids: ids}
+	r.turns[ids.turn] = t
+	r.attachLive(t)
+}
+
+func (r *runner) attachLive(t *turnState) {
+	if t.liveEpoch == r.epoch {
+		return
+	}
+	t.liveEpoch, t.host, t.liveDone = r.epoch, r.connection.HostID, false
 	r.wg.Add(1)
-	go r.live(r.agents[ids.agent].Session, ids)
+	go r.live(r.connection, r.agents[t.ids.agent].Session, t.ids)
 }
 
 // live forwards provisional text. A slow view reattaches and prints only the
 // suffix beyond the bytes it already displayed.
-func (r *runner) live(s session.Session, ids lineIDs) {
+func (r *runner) live(connection *connectionState, s session.Session, ids lineIDs) {
 	defer r.wg.Done()
 	for {
-		snapshot, sub, err := s.LiveText(r.ctx, ids.turn)
+		snapshot, sub, err := s.LiveText(connection.ctx, ids.turn)
 		if err != nil {
-			r.post(func() { r.liveDone(ids, err) })
+			r.post(connection, func() { r.liveDone(ids, err) })
 			return
 		}
-		if !r.post(func() { r.liveSnapshot(ids, snapshot.Text, sub != nil) }) {
+		if !r.post(connection, func() { r.liveSnapshot(ids, snapshot.Text, snapshot.State) }) {
 			if sub != nil {
 				sub.Close()
 			}
 			return
 		}
 		if sub == nil {
-			r.post(func() { r.liveDone(ids, nil) })
+			r.post(connection, func() { r.liveDone(ids, nil) })
 			return
 		}
-		for delta := range sub.Deltas {
-			text := delta.Text
-			if !r.post(func() { r.liveText(ids, text) }) {
+		reading := true
+		for reading {
+			select {
+			case delta, ok := <-sub.Deltas:
+				if !ok {
+					reading = false
+				} else if !r.post(connection, func() { r.liveText(ids, delta.Text) }) {
+					sub.Close()
+					return
+				}
+			case <-connection.ctx.Done():
 				sub.Close()
 				return
 			}
@@ -975,19 +1351,19 @@ func (r *runner) live(s session.Session, ids lineIDs) {
 		err = sub.Err()
 		sub.Close()
 		if !errors.Is(err, session.ErrReattachRequired) {
-			r.post(func() { r.liveDone(ids, err) })
+			r.post(connection, func() { r.liveDone(ids, err) })
 			return
 		}
 	}
 }
 
-func (r *runner) liveSnapshot(ids lineIDs, text string, subscribed bool) {
+func (r *runner) liveSnapshot(ids lineIDs, text, state string) {
 	t := r.turns[ids.turn]
 	if t == nil {
 		return
 	}
 	if len(text) < t.shown {
-		if !subscribed {
+		if state != "provisional" {
 			return
 		}
 		cause := HostCauseFor("live_reset")
@@ -1043,7 +1419,7 @@ func (r *runner) liveDone(ids lineIDs, err error) {
 // settle prints the durable answer only after both the recorded ending and
 // the end of provisional text, so the two never interleave for one turn.
 func (r *runner) settle(t *turnState) {
-	if !t.ended || !t.liveDone || t.finalAsked {
+	if r.disconnected || !t.ended || !t.liveDone || t.finalAsked {
 		return
 	}
 	t.finalAsked = true
@@ -1053,13 +1429,13 @@ func (r *runner) settle(t *turnState) {
 		r.resumeInput()
 		return
 	}
-	ids, s := t.ids, r.agents[t.ids.agent].Session
+	ids, s, connection := t.ids, r.agents[t.ids.agent].Session, r.connection
 	r.finals++
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
-		text, err := s.FinalText(r.ctx, ids.turn)
-		r.post(func() {
+		text, err := s.FinalText(connection.ctx, ids.turn)
+		r.post(connection, func() {
 			if err != nil {
 				r.say(ids, "final (durable)", "unavailable: "+r.describe(err))
 			} else {

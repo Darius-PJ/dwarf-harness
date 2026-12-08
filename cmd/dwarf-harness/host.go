@@ -207,6 +207,14 @@ func connectionCode(err error) string {
 }
 func bootstrapHost(inv invocation, output io.Writer) int {
 	observe := stateObserver(output)
+	if inv.role == "view" {
+		base := observe
+		observe = func(status launcher.HostStatusResult) {
+			if status.State != "ready" {
+				base(status)
+			}
+		}
+	}
 	ready := func(control *host.Control) error {
 		defer control.Close()
 		status, err := control.AwaitReady(observe)

@@ -151,6 +151,35 @@ func pipeClient(t *testing.T, respond func(launcher.Request) any) (*Client, laun
 	return client, row
 }
 
+func TestSessionsRestartsStalePage(t *testing.T) {
+	t.Parallel()
+	first := launcher.SessionRow{AgentID: uuid.NewV7(), SessionID: uuid.NewV7(), ContextID: uuid.NewV7(), Title: "First", ContextRevision: 1}
+	second := first
+	second.ContextID, second.Title = uuid.NewV7(), "Second"
+	attempts := make(chan int, 6)
+	attempt := 0
+	client, _ := pipeClient(t, func(request launcher.Request) any {
+		args := request.Arguments.(launcher.SessionList)
+		if args.ThroughSeq == nil {
+			attempt++
+			attempts <- attempt
+			return launcher.SessionListResult{Rows: []launcher.SessionRow{first}, ThroughSeq: int64(attempt), NextAgentID: first.AgentID, NextContextID: first.ContextID}
+		}
+		if attempt != 3 {
+			return pipeReply{code: launcher.StalePage}
+		}
+		return launcher.SessionListResult{Rows: []launcher.SessionRow{second}, ThroughSeq: int64(attempt)}
+	})
+	rows, err := client.Sessions(context.Background())
+	if err != nil || !reflect.DeepEqual(rows, []launcher.SessionRow{first, second}) || len(attempts) != 3 {
+		t.Fatalf("restart retained a stale prefix or failed to finish: rows=%v attempts=%d err=%v", rows, len(attempts), err)
+	}
+	rows, err = client.Sessions(context.Background())
+	if !errors.Is(err, session.ErrServicePageStale) || len(rows) != 0 || len(attempts) != 6 {
+		t.Fatalf("unbounded or partial stale listing: rows=%v attempts=%d err=%v", rows, len(attempts), err)
+	}
+}
+
 func TestMutationNeedsExpected(t *testing.T) {
 	client, row := pipeClient(t, func(request launcher.Request) any {
 		t.Errorf("missing expectation fetched or dispatched %s", request.Operation)
