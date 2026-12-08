@@ -82,6 +82,42 @@ func fencePath(root, run string) string { return filepath.Join(root, "runs", run
 // Open claims a dedicated local root without adopting unrelated contents.
 // Recovery cleans validated closed runs only; uncertainty stays quarantined.
 func Open(ctx context.Context, root string) (*Executor, error) {
+	return openExecutor(ctx, root, nil)
+}
+
+// OpenExisting requires the existing identity before creating anything. It
+// performs recovery only and returns no executor capable of running a request.
+func OpenExisting(ctx context.Context, root string, expectedRootID uuid.UUID) (Recovery, error) {
+	if !canonicalID(expectedRootID.String()) {
+		return Recovery{}, ErrInvalidRoot
+	}
+	e, err := openExecutor(ctx, root, &expectedRootID)
+	result := Recovery{RootID: expectedRootID, State: Quarantined}
+	if err != nil {
+		if errors.Is(err, ErrCleanupPending) {
+			result.State = Closed
+		}
+		return result, err
+	}
+	err = e.Close()
+	result.State, result.ResourcesReusable = Closed, err == nil
+	return result, err
+}
+
+// Identity returns the root's durable identity, not a permission to run.
+func (e *Executor) Identity() (uuid.UUID, error) {
+	if e == nil {
+		return uuid.UUID{}, ErrClosed
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed || e.closeDone == nil {
+		return uuid.UUID{}, ErrClosed
+	}
+	return e.rootID, nil
+}
+
+func openExecutor(ctx context.Context, root string, expected *uuid.UUID) (*Executor, error) {
 	if ctx == nil {
 		return nil, ErrInvalid
 	}
@@ -98,12 +134,28 @@ func Open(ctx context.Context, root string) (*Executor, error) {
 	if err != nil {
 		return nil, err
 	}
+	if expected != nil {
+		info, err := os.Lstat(root)
+		if err != nil || !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return nil, ErrInvalidRoot
+		}
+		data, err := readMarker(filepath.Join(root, "executor.json"))
+		if err != nil {
+			return nil, errors.Join(ErrInvalidRoot, err)
+		}
+		marker, err := decodeRoot(data, owner)
+		if err != nil || marker.RootID != expected.String() {
+			return nil, ErrInvalidRoot
+		}
+	}
 	root = filepath.Clean(root)
 	newRoot := false
-	if err := os.Mkdir(root, 0o700); err == nil {
-		newRoot = true
-	} else if !errors.Is(err, os.ErrExist) {
-		return nil, err
+	if expected == nil {
+		if err := os.Mkdir(root, 0o700); err == nil {
+			newRoot = true
+		} else if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
 	}
 	if newRoot {
 		if err := securePath(root, owner, "", ""); err != nil {
@@ -142,6 +194,9 @@ func Open(ctx context.Context, root string) (*Executor, error) {
 	markerPath := filepath.Join(e.root, "executor.json")
 	data, err := readMarker(markerPath)
 	if errors.Is(err, os.ErrNotExist) {
+		if expected != nil {
+			return nil, ErrInvalidRoot
+		}
 		entries, err := os.ReadDir(e.root)
 		if err != nil {
 			return nil, err
@@ -167,13 +222,18 @@ func Open(ctx context.Context, root string) (*Executor, error) {
 			return nil, err
 		}
 		e.rootID, _ = uuid.Parse(marker.RootID)
+		if expected != nil && e.rootID != *expected {
+			return nil, ErrInvalidRoot
+		}
 		if err := securePath(e.root, owner, "", ""); err != nil {
 			return nil, err
 		}
 	}
 	runs := filepath.Join(e.root, "runs")
-	if err := os.Mkdir(runs, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return nil, err
+	if expected == nil {
+		if err := os.Mkdir(runs, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
 	}
 	bound, err = openDirectory(runs, false)
 	if err != nil {
@@ -302,12 +362,17 @@ func (e *Executor) Run(ctx context.Context, request Request) (Receipt, error) {
 	}
 	charge, err := validateRequest(request)
 	if err == nil {
-		for _, file := range request.Files {
-			local, localErr := filepath.Localize(file.Path)
-			if localErr != nil || !filepath.IsLocal(local) {
-				err = ErrInvalid
-				break
+		for _, files := range [][]InputFile{request.Files, request.WorkSeeds} {
+			for _, file := range files {
+				local, localErr := filepath.Localize(file.Path)
+				if localErr != nil || !filepath.IsLocal(local) {
+					err = ErrInvalid
+					break
+				}
 			}
+		}
+		if err == nil {
+			_, _, err = launchEnvironment(e.root, e.root, request)
 		}
 	}
 	if err != nil {
@@ -334,6 +399,12 @@ func (e *Executor) Run(ctx context.Context, request Request) (Receipt, error) {
 	runID := uuid.NewV7()
 	r := &nativeRun{executor: e, ctx: ctx, request: request, stop: make(chan struct{}), done: make(chan struct{}), admitted: now, wallEnd: now.Add(budget), receipt: Receipt{RootID: e.rootID, RunID: runID, InputBytes: charge}}
 	r.dir = filepath.Join(e.root, "runs", runID.String())
+	r.receipt.Program, r.receipt.Args = filepath.Join(r.dir, "input", filepath.FromSlash(request.Program)), append([]string(nil), request.Args...)
+	r.receipt.Environment, r.receipt.WorkingDirectory, err = launchEnvironment(filepath.Join(r.dir, "input"), filepath.Join(r.dir, "work"), request)
+	if err != nil {
+		e.mu.Unlock()
+		return Receipt{}, err
+	}
 	if _, _, err := commandLine(filepath.Join(r.dir, "input"), request); err != nil {
 		e.mu.Unlock()
 		return Receipt{}, err
@@ -343,9 +414,30 @@ func (e *Executor) Run(ctx context.Context, request Request) (Receipt, error) {
 	e.mu.Unlock()
 	r.request.Args = append([]string(nil), request.Args...)
 	r.request.Stdin = append([]byte(nil), request.Stdin...)
-	r.request.Files = make([]InputFile, len(request.Files))
-	for i, f := range request.Files {
-		r.request.Files[i] = InputFile{Path: f.Path, Data: append([]byte(nil), f.Data...)}
+	cloneFiles := func(files []InputFile) []InputFile {
+		result := make([]InputFile, len(files))
+		for i, f := range files {
+			result[i] = f
+			result[i].Data = append([]byte(nil), f.Data...)
+			if f.Source != nil {
+				source := *f.Source
+				result[i].Source = &source
+			}
+		}
+		return result
+	}
+	r.request.Files, r.request.WorkSeeds = cloneFiles(request.Files), cloneFiles(request.WorkSeeds)
+	r.request.Variables = make([]Variable, len(request.Variables))
+	for i, v := range request.Variables {
+		r.request.Variables[i] = v
+		if v.Value != nil {
+			value := *v.Value
+			r.request.Variables[i].Value = &value
+		}
+		if v.Path != nil {
+			path := *v.Path
+			r.request.Variables[i].Path = &path
+		}
 	}
 	err = r.setup()
 	if err != nil {
@@ -498,6 +590,9 @@ func (r *nativeRun) setup() error {
 	if err := os.Mkdir(work, 0o700); err != nil {
 		return err
 	}
+	if err := stageFiles(r.ctx, work, r.request.WorkSeeds); err != nil {
+		return err
+	}
 	if err := securePath(work, r.executor.owner, sid.String(), "FA"); err != nil {
 		return err
 	}
@@ -512,11 +607,16 @@ func (r *nativeRun) setup() error {
 	if err := lowerLabel(r.profile.Handle); err != nil {
 		return err
 	}
-	pins, err := stageInput(input, r.executor.owner, sid.String(), r.request.Files)
+	pins, err := stageInput(r.ctx, input, r.executor.owner, sid.String(), r.request.Files)
 	if err != nil {
 		return err
 	}
 	r.pins = append(r.pins, pins...)
+	directory, err := openDirectory(r.receipt.WorkingDirectory, false)
+	if err != nil {
+		return err
+	}
+	r.pins = append(r.pins, directory.Handle)
 	r.job, err = createJob(r.request.Limits)
 	if err != nil {
 		return err
@@ -536,6 +636,10 @@ func (r *nativeRun) setup() error {
 		return err
 	}
 	r.created = true
+	r.receipt.RootPID = int(r.pi.ProcessId)
+	if r.request.Started != nil {
+		r.request.Started(r.receipt.RootPID)
+	}
 	r.observe("suspended_created")
 	if err := r.pipes.closeChildren(); err != nil {
 		return err
@@ -731,6 +835,12 @@ func (r *nativeRun) finish() {
 		r.sid = nil
 	}
 	r.observe("finalization_handles_closed")
+	if r.pipes != nil {
+		done, sealed, overflow := r.pipes.snapshot()
+		r.check(nil)
+		r.receipt.IOJoined = done == 3
+		r.receipt.OutputComplete = sealed && !overflow && r.cause == NotStarted
+	}
 	if !r.uncertain && r.profileMade && !r.fence.ProfileCreated {
 		// A failed getter/binding before any child permits only native deletion
 		// of the profile we just created, never walking its unproved path.

@@ -74,6 +74,8 @@ type resultState struct {
 	safe       bool
 	once       sync.Once
 	releaseErr error
+	midturn    *MidTurnFacts
+	cleanup    func() error
 }
 
 func (r Result) Finish() ledger.ValidationAttemptFinished {
@@ -123,6 +125,11 @@ func (r Result) Release() error {
 			now, err := os.Lstat(s.root)
 			if err != nil || s.rootInfo == nil || !os.SameFile(now, s.rootInfo) || !now.IsDir() || now.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 				s.releaseErr = ErrInvalid
+				return
+			}
+		}
+		if s.cleanup != nil {
+			if s.releaseErr = s.cleanup(); s.releaseErr != nil {
 				return
 			}
 		}

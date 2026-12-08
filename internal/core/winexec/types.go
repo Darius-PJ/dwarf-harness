@@ -2,6 +2,7 @@ package winexec
 
 import (
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"strings"
@@ -10,11 +11,41 @@ import (
 	"uuid"
 )
 
-// InputFile is an authorized regular file copied into a fresh sealed input tree.
-// The caller must not mutate Data until Run returns.
+// InputFile supplies an authorized regular file. Source streams host-owned input
+// without retaining it in memory; Data and Source are mutually exclusive.
+// The caller must not mutate either representation until Run returns.
 type InputFile struct {
-	Path string
-	Data []byte
+	Path   string
+	Data   []byte
+	Source *FileSource
+	// Directory is an empty directory seed, allowed only in WorkSeeds, with
+	// neither Data nor Source. It contributes its path, not content bytes.
+	Directory bool
+}
+
+// FileSource is verified while staging, before any child is created. Open is a
+// prompt host-owned opener, not a callback into model code.
+type FileSource struct {
+	Open   func() (io.ReadCloser, error)
+	Bytes  uint64
+	SHA256 [32]byte
+}
+
+// TreePath selects a relative path within an executor-owned tree.
+type TreePath struct{ Tree, Path string }
+
+// Variable is exactly one literal or tree-relative value, without expansion.
+type Variable struct {
+	Name  string
+	Value *string
+	Path  *TreePath
+}
+
+// Recovery reports containment only, never execution or adapter results.
+type Recovery struct {
+	RootID            uuid.UUID
+	State             RunState
+	ResourcesReusable bool
 }
 
 // Limits has no unlimited defaults. UserCPU is aggregate user-mode CPU, in exact
@@ -33,12 +64,19 @@ type Limits struct {
 	StopGrace      time.Duration
 }
 
-// Request contains immutable authorized bytes, never host source paths or handles.
+// Request contains Core-assembled authorized inputs, never model launch controls.
 // Program exactly names one .exe in Files. Deadline and every limit are required.
 type Request struct {
-	Program  string
-	Args     []string
-	Files    []InputFile
+	Program   string
+	Args      []string
+	Files     []InputFile
+	WorkSeeds []InputFile
+	Directory TreePath
+	Variables []Variable
+	// Started is synchronous after creation while the child is suspended. It
+	// must return promptly, not panic, block, call back into Executor or publish
+	// an outcome. Its PID is evidence only.
+	Started  func(int)
 	Stdin    []byte
 	Limits   Limits
 	Deadline time.Time
@@ -87,15 +125,21 @@ const (
 // hard disk quota and is never exported as an artifact.
 // CompleteSealed does not claim that the child consumed every stdin byte.
 type Receipt struct {
-	RootID, RunID                     uuid.UUID
-	ProfileSID                        string
-	State                             RunState
-	Outcome                           Outcome
-	ExitCode                          uint32
-	ExitCodeKnown                     bool
-	RootExited, TreeExited            bool
-	ResourcesReusable                 bool
-	OutputState                       OutputState
+	RootID, RunID             uuid.UUID
+	RootPID                   int
+	Program, WorkingDirectory string
+	Args, Environment         []string
+	ProfileSID                string
+	State                     RunState
+	Outcome                   Outcome
+	ExitCode                  uint32
+	ExitCodeKnown             bool
+	RootExited, TreeExited    bool
+	ResourcesReusable         bool
+	OutputState               OutputState
+	// IOJoined and OutputComplete describe the pumps before cleanup. They do
+	// not confer CompleteSealed publication authority or resource reuse.
+	IOJoined, OutputComplete          bool
 	Stdout, Stderr                    []byte
 	InputBytes                        uint64
 	CreatedUTC, ResumedUTC, ClosedUTC time.Time
@@ -127,23 +171,73 @@ func validateRequest(r Request) (uint64, error) {
 		}
 	}
 	programs := 0
-	paths := make(map[string]struct{})
-	for _, f := range r.Files {
-		if !validInputPath(f.Path) || !charge(uint64(len(f.Path))+1) || !charge(uint64(len(f.Data))) {
-			return 0, ErrInvalid
-		}
-		key := strings.Map(func(c rune) rune {
-			if c >= 'A' && c <= 'Z' {
-				return c + ('a' - 'A')
+	for tree, files := range [][]InputFile{r.Files, r.WorkSeeds} {
+		paths := make(map[string]struct{})
+		directories := make(map[string]string)
+		for _, f := range files {
+			if f.Directory && (tree != 1 || f.Data != nil || f.Source != nil) {
+				return 0, ErrInvalid
 			}
-			return c
-		}, f.Path)
-		if _, exists := paths[key]; exists {
-			return 0, fmt.Errorf("%w: duplicate input path", ErrInvalid)
+			size := uint64(len(f.Data))
+			if f.Source != nil {
+				if f.Data != nil || f.Source.Open == nil || f.Source.Bytes > math.MaxInt64 || f.Source.SHA256 == ([32]byte{}) {
+					return 0, ErrInvalid
+				}
+				size = f.Source.Bytes
+			}
+			if !validInputPath(f.Path) || !charge(uint64(len(f.Path))+1) || !charge(size) {
+				return 0, ErrInvalid
+			}
+			key := asciiLower(f.Path)
+			if _, exists := paths[key]; exists {
+				return 0, fmt.Errorf("%w: duplicate input path", ErrInvalid)
+			}
+			paths[key] = struct{}{}
+			prefix := ""
+			for _, part := range strings.Split(f.Path, "/") {
+				if prefix != "" {
+					prefix += "/"
+				}
+				prefix += part
+				key := asciiLower(prefix)
+				if previous, ok := directories[key]; ok && previous != prefix {
+					return 0, ErrInvalid
+				}
+				directories[key] = prefix
+			}
 		}
-		paths[key] = struct{}{}
+	}
+	for _, f := range r.Files {
 		if f.Path == r.Program {
 			programs++
+		}
+	}
+	if r.Directory != (TreePath{}) {
+		if !validTreePath(r.Directory) || !charge(uint64(len(r.Directory.Tree)+len(r.Directory.Path))+2) {
+			return 0, ErrInvalid
+		}
+	}
+	names := map[string]bool{}
+	for _, v := range r.Variables {
+		key := asciiLower(v.Name)
+		if !validVariableName(v.Name) || names[key] || (v.Value == nil) == (v.Path == nil) || !charge(uint64(len(v.Name))+1) {
+			return 0, ErrInvalid
+		}
+		names[key] = true
+		switch key {
+		case "dwarf_work", "localappdata", "temp", "tmp":
+			return 0, ErrInvalid
+		case "systemroot", "windir":
+			if v.Value == nil {
+				return 0, ErrInvalid
+			}
+		}
+		if v.Value != nil {
+			if !validText(*v.Value) || !charge(uint64(len(*v.Value))+1) {
+				return 0, ErrInvalid
+			}
+		} else if !validTreePath(*v.Path) || !charge(uint64(len(v.Path.Tree)+len(v.Path.Path))+2) {
+			return 0, ErrInvalid
 		}
 	}
 	if programs != 1 {
@@ -158,6 +252,35 @@ func validInputPath(path string) bool {
 	}
 	for _, part := range strings.Split(path, "/") {
 		if strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {
+			return false
+		}
+	}
+	return true
+}
+
+// ChargedInput validates the request and returns its complete admission charge,
+// including paths, argv, variables and stdin as well as file contents.
+func ChargedInput(r Request) (uint64, error) { return validateRequest(r) }
+
+func validTreePath(p TreePath) bool {
+	return (p.Tree == "input" || p.Tree == "work") && (p.Path == "." || validInputPath(p.Path))
+}
+
+func asciiLower(s string) string {
+	return strings.Map(func(c rune) rune {
+		if c >= 'A' && c <= 'Z' {
+			return c + ('a' - 'A')
+		}
+		return c
+	}, s)
+}
+
+func validVariableName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, c := range s {
+		if c != '_' && !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(i > 0 && c >= '0' && c <= '9') {
 			return false
 		}
 	}

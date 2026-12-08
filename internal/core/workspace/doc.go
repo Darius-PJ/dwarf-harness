@@ -237,6 +237,25 @@
 // value: scratch_tip_mismatch blocks routing, observation, admission and closure,
 // and appears in Open's Pending. Repair changes no files, index or record.
 //
+// # Noncommitting validation capture
+//
+// Writer.CaptureForValidation uses observation exclusion, drains existing leases,
+// holds the task lock and an observation reservation through capture and exact
+// export, then thaws the writer. A concurrent observation or capture returns
+// *BusyError{context_busy}; there is no queued capture. Only the writer's own
+// context is eligible. The returned opaque CapturedScratch binds its tree,
+// input revision, raw capture manifest and fully verified materialized manifest.
+// Export uses the same pinned conversion and byte/file checks as gate export.
+//
+// Capture never commits, observes the writer, repairs or moves a tip, changes the
+// scratch index or files, creates a retention ref, publishes a body, appends a
+// record or fires a hook. Later edits and CommitObserved remain available.
+// It may create unreferenced Git objects and leave the shared private workspace
+// tmp directory existing and empty; no index or temporary file remains there.
+// Those objects gain retention only through a later observing operation.
+// The caller retains the snapshot until its durable run ending, then Release
+// removes only that snapshot's original directory identity.
+//
 // # Merge-back, retry and task notices
 //
 // MergeBack accepts an observed temporary after its author closes the Writer.

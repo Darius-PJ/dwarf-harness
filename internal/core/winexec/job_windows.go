@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"time"
 	"unsafe"
 
@@ -127,17 +129,13 @@ func createSuspended(input, work string, r Request, sid *windows.SID, job window
 	if err != nil {
 		return pi, err
 	}
-	system, err := windows.GetSystemWindowsDirectory()
-	if err != nil {
-		return pi, err
-	}
-	localAppData, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, 0)
+	values, directory, err := launchEnvironment(input, work, r)
 	if err != nil {
 		return pi, err
 	}
 	var environment []uint16
-	// Sorted case-insensitively, with no ambient credentials, PATH or HOME.
-	for _, value := range []string{"DWARF_WORK=" + work, "LOCALAPPDATA=" + localAppData, "SystemRoot=" + system, "TEMP=" + work, "TMP=" + work, "WINDIR=" + system} {
+	// The concrete block is sorted case-insensitively, without ambient values.
+	for _, value := range values {
 		part, err := windows.UTF16FromString(value)
 		if err != nil {
 			return pi, err
@@ -145,7 +143,7 @@ func createSuspended(input, work string, r Request, sid *windows.SID, job window
 		environment = append(environment, part...)
 	}
 	environment = append(environment, 0)
-	cwd, err := windows.UTF16PtrFromString(input)
+	cwd, err := windows.UTF16PtrFromString(directory)
 	if err != nil {
 		return pi, err
 	}
@@ -185,4 +183,61 @@ func createSuspended(input, work string, r Request, sid *windows.SID, job window
 	startup.ProcThreadAttributeList = attributes.List()
 	err = windows.CreateProcess(app, &command[0], nil, nil, true, windows.CREATE_SUSPENDED|windows.EXTENDED_STARTUPINFO_PRESENT|windows.CREATE_UNICODE_ENVIRONMENT|windows.DETACHED_PROCESS, &environment[0], cwd, &startup.StartupInfo, &pi)
 	return pi, nativeError("CreateProcess", err)
+}
+
+func launchEnvironment(input, work string, r Request) ([]string, string, error) {
+	system, err := windows.GetSystemWindowsDirectory()
+	if err != nil {
+		return nil, "", err
+	}
+	localAppData, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, 0)
+	if err != nil {
+		return nil, "", err
+	}
+	resolve := func(p TreePath) (string, error) {
+		if !validTreePath(p) {
+			return "", ErrInvalid
+		}
+		local, err := filepath.Localize(p.Path)
+		if err != nil || !filepath.IsLocal(local) {
+			return "", ErrInvalid
+		}
+		root := input
+		if p.Tree == "work" {
+			root = work
+		}
+		return filepath.Join(root, local), nil
+	}
+	directory := input
+	if r.Directory != (TreePath{}) {
+		directory, err = resolve(r.Directory)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	wide, err := windows.UTF16FromString(directory)
+	if err != nil || len(wide) > 260 {
+		return nil, "", ErrInvalid
+	}
+	values := []string{"DWARF_WORK=" + work, "LOCALAPPDATA=" + localAppData, "SystemRoot=" + system, "TEMP=" + work, "TMP=" + work, "WINDIR=" + system}
+	for _, v := range r.Variables {
+		value := ""
+		if v.Value != nil {
+			value = *v.Value
+		} else {
+			value, err = resolve(*v.Path)
+			if err != nil {
+				return nil, "", err
+			}
+		}
+		if strings.EqualFold(v.Name, "SystemRoot") || strings.EqualFold(v.Name, "WINDIR") {
+			if value != system {
+				return nil, "", ErrInvalid
+			}
+			continue
+		}
+		values = append(values, v.Name+"="+value)
+	}
+	slices.SortFunc(values, func(a, b string) int { return strings.Compare(strings.ToUpper(a), strings.ToUpper(b)) })
+	return values, directory, nil
 }

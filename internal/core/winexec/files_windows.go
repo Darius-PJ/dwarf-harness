@@ -2,6 +2,7 @@ package winexec
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -115,7 +116,7 @@ func readMarker(path string) (data []byte, err error) {
 	}
 	return b[:n], nil
 }
-func stageInput(dir, owner, sid string, files []InputFile) ([]windows.Handle, error) {
+func stageInput(ctx context.Context, dir, owner, sid string, files []InputFile) ([]windows.Handle, error) {
 	var pins []windows.Handle
 	fail := func(err error) ([]windows.Handle, error) {
 		for _, h := range pins {
@@ -123,26 +124,8 @@ func stageInput(dir, owner, sid string, files []InputFile) ([]windows.Handle, er
 		}
 		return nil, err
 	}
-	for _, file := range files {
-		local, err := filepath.Localize(file.Path)
-		if err != nil || !filepath.IsLocal(local) {
-			return fail(ErrInvalid)
-		}
-		path := filepath.Join(dir, local)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			return fail(err)
-		}
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err != nil {
-			return fail(err)
-		}
-		_, err = f.Write(file.Data)
-		if closeErr := f.Close(); err == nil {
-			err = closeErr
-		}
-		if err != nil {
-			return fail(err)
-		}
+	if err := stageFiles(ctx, dir, files); err != nil {
+		return fail(err)
 	}
 	if err := securePath(dir, owner, sid, "FRFX"); err != nil {
 		return fail(err)
@@ -170,6 +153,88 @@ func stageInput(dir, owner, sid string, files []InputFile) ([]windows.Handle, er
 		}
 	}
 	return pins, nil
+}
+
+func stageFiles(ctx context.Context, dir string, files []InputFile) error {
+	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		local, err := filepath.Localize(file.Path)
+		if err != nil || !filepath.IsLocal(local) {
+			return ErrInvalid
+		}
+		path := filepath.Join(dir, local)
+		if file.Directory {
+			if err := os.MkdirAll(path, 0o700); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return err
+		}
+		if file.Source == nil {
+			_, err = f.Write(file.Data)
+		} else {
+			err = copySource(ctx, f, file.Source)
+		}
+		if err := errors.Join(err, f.Close()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func copySource(ctx context.Context, out io.Writer, source *FileSource) error {
+	in, err := source.Open()
+	if err != nil {
+		return err
+	}
+	if in == nil {
+		return ErrInvalid
+	}
+	h := sha256.New()
+	var buffer [64 << 10]byte
+	remaining := source.Bytes
+	for remaining != 0 && err == nil {
+		if err = ctx.Err(); err != nil {
+			break
+		}
+		var n int
+		n, err = io.ReadFull(in, buffer[:min(uint64(len(buffer)), remaining)])
+		if n > 0 {
+			var written int
+			var writeErr error
+			written, writeErr = io.MultiWriter(out, h).Write(buffer[:n])
+			err = errors.Join(err, writeErr)
+			if err == nil && written != n {
+				err = io.ErrShortWrite
+			}
+			remaining -= uint64(n)
+		}
+		if n == 0 && err == nil {
+			err = io.ErrNoProgress
+		}
+	}
+	if err == nil {
+		var extra [1]byte
+		n, readErr := in.Read(extra[:])
+		if n != 0 || readErr != io.EOF {
+			err = ErrInvalid
+		}
+	}
+	err = errors.Join(err, in.Close())
+	var digest [32]byte
+	copy(digest[:], h.Sum(nil))
+	if remaining != 0 || digest != source.SHA256 {
+		err = errors.Join(ErrInvalid, err)
+	}
+	return err
 }
 func unlink(ctx context.Context, path string) error {
 	var lastErr error

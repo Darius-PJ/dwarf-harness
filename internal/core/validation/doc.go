@@ -1,7 +1,8 @@
-// Package validation implements C4's synchronous Windows Go engine. It consumes
+// Package validation implements C4's synchronous Windows Go engines. It consumes
 // frozen F4-17 values, workspace-owned exact subjects and host-owned body bytes;
 // it appends no records, grants no authority and cannot promote a workspace.
-// New and Run refuse unsupported systems before filesystem or process effects.
+// New, Run and RunMidTurn refuse unsupported systems before effects. The landing-
+// gate Run is described first; the separate mid-turn backend is described below.
 //
 // # Admission and lifetime
 //
@@ -159,4 +160,97 @@
 // bodies, separate from artifacts; the latter includes every defining file and
 // the substituted canary. Bodies contains artifact bytes for publication, not
 // fabricated body-store pins. The caller owns publishing and durable retention.
+//
+// # Mid-turn host build and contained execution
+//
+// RunMidTurn consumes an opaque workspace.CapturedScratch, not a proposal or a
+// live scratch path. It shares the gate's pin verification, overlay, environment,
+// canary, inventory selection, reducer and outcome precedence. Only go-test-json
+// v1 is supported; other adapters return ErrAdapterUnsupported before effects.
+// It appends no records. Its caller owns lane admission and durable start/finish.
+//
+// The caller's Bind function receives the locked native-root identity, runner
+// and adapter digests, materialized-manifest digest, wall and stop grace before
+// canary generation. Prepared receives the resulting binding and detached inputs
+// before any build. Started describes the suspended sandbox PID before resume;
+// Finish.Started is already true if the host build started. A compiler failure
+// uses the existing infra_failure/build_failed path with canary not_run and
+// native state not_started. No sandbox process exists in that case.
+//
+// A fresh host source/dependency/state copy builds with the pinned cmd/go:
+// test -c -vet=off -json -p=1 -o <host>/suite.exe <package>.
+// Its ticket-17 Owner must close positively before the sandbox can launch.
+// A test2json binary is built once from that same pinned toolchain with a host
+// Owner, cached at RunsRoot/t<toolchain-manifest-digest>/test2json.exe beside its
+// sha256 sidecar. Cache publication follows positive build closure. A retained
+// cache entry must be regular and match its SHA-256 before every execution;
+// an invalid entry is refused, never repaired or silently replaced.
+//
+// Only suite.exe is sealed input. The verified source copy, including defining
+// files, canary and testdata, streams into writable work/s. The child runs at its
+// package directory with -test.v=test2json, the same -test.run selection,
+// -test.timeout, -test.count=1 and -test.paniconexit0. No Go executable, toolchain
+// or dependency cache is staged. Each declared run-relative variable names its
+// own empty work/state/{home,temp,gocache,gopath,gomodcache,gotmp} directory; no
+// sentinel file or alias to work is used. USERPROFILE names declared home, or
+// work itself when no home is declared. Literals and equal-native loader values
+// stay unchanged. No host home, PATH or ambient credential is inherited.
+//
+// The bound wall is recorded before the host build. Native wall is reduced again
+// at launch to leave StopGrace before the deadline, never exceeding that binding.
+// UserCPU is native wall times GOMAXPROCS; CPUPercent is the corresponding fraction
+// of NumCPU, floored and capped at 100. Job commitment is the declared memory
+// reservation; the process limit is the check's. ChargedInput includes the binary
+// and source bytes plus the executor's unchanged argv/path/environment overhead,
+// and must fit per_job.materialized_bytes. ErrNativeCapacity is a refusal before
+// native admission, not a fallback. Memory, process and aggregate user-CPU usage
+// at or above their native limit changes a nonpass reason to checks_native_limit.
+// These comparisons are best effort: commitment peaks are native counters,
+// TotalProcesses is cumulative rather than a denial count, and Job CPU kill may
+// overshoot. They neither prove a denial nor turn a nonpass into a pass.
+//
+// # Mid-turn streams, facts and retention
+//
+// Successful build JSON is diagnostic stdout, never fed to the test reducer.
+// Failed-build JSON alone supplies that attempt's package start/terminal.
+// Otherwise cached test2json -p <inventory-import-path> -t converts native stdout
+// under a host Owner; only that converted stream reaches the reducer.
+// test2json supplies exactly one package start and terminal. No synthetic test
+// or package pass is invented. A crash, incomplete conversion, truncated output,
+// missing canary or missing required terminal remains nonpassing under the shared
+// precedence; cancellation/deadline wins. Native stderr is diagnostic only.
+// The aggregate output budget covers retained host/native stdout, stderr,
+// converted events, metadata and the native receipt; overflow retains a bounded
+// prefix with incomplete evidence. Post-closure integrity rechecks the host build
+// pins and template, not mutable work files. No work/profile files are collected.
+//
+// MidTurn returns validation-owned facts, never a winexec type. Receipt is an
+// unfrozen, host-private encoding/json diagnostic: native Receipt fields plus
+// Limits, with Stdout/Stderr omitted as bytes (null); the byte streams are retained
+// only as artifacts. ReceiptComplete says whether its entire encoding fit.
+// Exit facts describe the sandbox if launched, otherwise the host build. Closure
+// proof is the conjunction over build, sandbox and conversion: any unconfirmed
+// stage makes the attempt incomplete/recovery_pending with unconfirmed proof,
+// retaining its Owner fence and refusing Release. A closed sandbox with sealed
+// output may still pass while native cleanup is pending; live closure does not
+// mean reusable resources. Release retries only validated native cleanup.
+//
+// The caller creates a run root directly under RunsRoot for the shared capture.
+// Each check gets a<last-eight-run-id>/h for host files and /n for its executor.
+// Host Owner roots are h/b (build), h/t (converter build) and h/j (conversion).
+// Native layout remains n/runs/<full-native-uuid>/{input,work}; shortening happens
+// only above it. RecoverMidTurn opens the existing native root with its expected
+// identity and reports closed, cleanup_pending or quarantined without admission.
+// Gate recovery still visits only RunsRoot/<last-eight-run-id>/processes. S3 must
+// discover and reconcile these mid-turn host Owner roots as well as /n; S2 does
+// not wire restart bookkeeping or permit native recovery to discard host fences.
+//
+// This backend is windows-host-build-appcontainer-run-v1. The build runs under
+// the host account, as hook and landing builds do; only compiled tests are
+// contained. A test using a host tool, toolchain, network or default child standard
+// streams can fail here but pass at the gate (default streams may open denied
+// NUL). Only the landing gate determines eligibility. LocalAppData's native
+// exposure, ALL APPLICATION PACKAGES grants, environment rewriting, lack of a
+// work/profile disk quota and host-loss quarantine remain winexec's limitations.
+// A check still pays a fresh cold host build; the converter alone is cached.
 package validation

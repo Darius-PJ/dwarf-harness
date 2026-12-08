@@ -46,6 +46,18 @@ func (s *Service) ExportValidationSubject(ctx context.Context, subject Validatio
 	if err := s.validationCurrent(ctx, subject); err != nil {
 		return nil, err
 	}
+	export, err := s.exportValidationTree(ctx, subject.inputs, subject.descriptor.Tree, root, maxBytes)
+	if err != nil {
+		return nil, err
+	}
+	// A released source cannot hand out an export, even when copying succeeded.
+	if err := s.validationCurrent(ctx, subject); err != nil {
+		return nil, errors.Join(err, os.RemoveAll(export.directory))
+	}
+	return export, nil
+}
+
+func (s *Service) exportValidationTree(ctx context.Context, inputs Proposal, tree, root string, maxBytes int64) (_ *ValidationExport, err error) {
 	info, err := os.Lstat(root)
 	if err != nil || !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 		return nil, ErrInvalid
@@ -77,7 +89,7 @@ func (s *Service) ExportValidationSubject(ctx context.Context, subject Validatio
 	if maxFiles < 1 {
 		return nil, &UnavailableError{Reason: "capture_unavailable"}
 	}
-	common, tree := subject.inputs.CommonDir, subject.descriptor.Tree
+	common := inputs.CommonDir
 	private := filepath.Join(root, "export")
 	work := filepath.Join(root, "subject")
 	handed := false
@@ -92,7 +104,7 @@ func (s *Service) ExportValidationSubject(ctx context.Context, subject Validatio
 		}
 	}
 	inputsDir := filepath.Join(private, "inputs")
-	if err := materializeInputs(s.colony, inputsDir, subject.inputs); err != nil {
+	if err := materializeInputs(s.colony, inputsDir, inputs); err != nil {
 		return nil, err
 	}
 	gitDir := filepath.Join(inputsDir, "git")
@@ -110,7 +122,7 @@ func (s *Service) ExportValidationSubject(ctx context.Context, subject Validatio
 		for scan.Scan() {
 			header, path, ok := strings.Cut(scan.Text(), "\t")
 			fields := strings.Fields(header)
-			if !ok || len(fields) != 4 || fields[1] != "blob" || (fields[0] != "100644" && fields[0] != "100755") || !ledger.ValidResourcePath(path) || !validOID(fields[2], oidLength(subject.descriptor.ObjectFormat)) {
+			if !ok || len(fields) != 4 || fields[1] != "blob" || (fields[0] != "100644" && fields[0] != "100755") || !ledger.ValidResourcePath(path) || !validOID(fields[2], oidLength(inputs.ObjectFormat)) {
 				return ErrInvalid
 			}
 			size, err := strconv.ParseInt(fields[3], 10, 64)
@@ -140,7 +152,7 @@ func (s *Service) ExportValidationSubject(ctx context.Context, subject Validatio
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
-	batch := newBlobBatchHasher(ids, oidLength(subject.descriptor.ObjectFormat))
+	batch := newBlobBatchHasher(ids, oidLength(inputs.ObjectFormat))
 	if len(ids) != 0 {
 		err = s.artifactStream(ctx, work, append(repositoryEnvironment(s.git.environ(), s.colony), "GIT_NO_LAZY_FETCH=1"), common, strings.NewReader(strings.Join(ids, "\n")+"\n"), func(reader io.Reader) error {
 			b := bufio.NewReaderSize(reader, 64<<10)
@@ -149,7 +161,7 @@ func (s *Service) ExportValidationSubject(ctx context.Context, subject Validatio
 				if err != nil {
 					return err
 				}
-				parsed, err := parseCatFileHeader(header, oidLength(subject.descriptor.ObjectFormat))
+				parsed, err := parseCatFileHeader(header, oidLength(inputs.ObjectFormat))
 				if err != nil || parsed.OID != id || parsed.Kind != "blob" || parsed.Size != sizes[id] {
 					return ErrInvalid
 				}
@@ -279,11 +291,6 @@ func (s *Service) ExportValidationSubject(ctx context.Context, subject Validatio
 				return nil, ErrInvalid
 			}
 		}
-	}
-	// Once the complete private copy exists it no longer needs F2 retention.
-	// A source released during copying is refused and the private copy removed.
-	if err := s.validationCurrent(ctx, subject); err != nil {
-		return nil, err
 	}
 	manifest, err := (ledger.FileManifest{Format: ledger.FileManifestFormat, Schema: 1, Files: files}).Encode()
 	if err != nil || len(manifest) > ledgerstore.MaxBodyBytes {
