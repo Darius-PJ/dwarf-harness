@@ -79,7 +79,7 @@ func (c Catalogue) Contains(tv TypeVersion) bool { return c.set[tv] }
 // F7-30 adds TypeLauncherCommandBound and TypeLauncherCommandReceipt at
 // version 1, frozen (D188).
 // F4-17 adds eleven version-1 validation types, frozen (D189).
-// F4-152 adds six version-1 validation types, proposed for freeze (D125).
+// F4-152 adds six version-1 validation types, frozen (D192).
 func Defined() Catalogue {
 	return Catalogue{set: map[TypeVersion]bool{
 		{TypeCommand, 1}:                        true,
@@ -168,7 +168,7 @@ func Defined() Catalogue {
 		{TypeRuntimeSetupApplied, 1}: true,
 		{TypeRuntimeSetupReceipt, 1}: true,
 
-		// F4-152, proposed for freeze (D125).
+		// F4-152, frozen (D192).
 		{TypeValidationMidTurnRequested, 1}:     true,
 		{TypeValidationMidTurnCaptured, 1}:      true,
 		{TypeValidationMidTurnCheckStarted, 1}:  true,

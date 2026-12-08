@@ -105,7 +105,7 @@ func (s *Service) planMidTurn(ctx context.Context, reads *historyReadSet, g *mid
 		return bad()
 	}
 	// Dispatch-class admission, capture and start share the owner and eligibility
-	// guards; finishes and endings do not, proposed for freeze (D125).
+	// guards; finishes and endings do not (F4-152's reading (b), D192).
 	if sub.Operation == "checks.run" || sub.Operation == "checks.capture" || sub.Operation == "checks.start" {
 		if err := s.guardedContinuation(ctx, reads, sub.Origin, sub.TurnID, "midturn_checks", g.receipt.RunID, g.receipt.RunID, through); err != nil {
 			return nil, err

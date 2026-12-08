@@ -7,7 +7,7 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 )
 
-// F4-152's read-only projection is proposed for freeze (D125).
+// F4-152's read-only projection replays the frozen family (D192).
 // It supplies neither a dispatch queue nor a runtime entrance.
 type midTurnRun struct {
 	origin          ledger.Origin

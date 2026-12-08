@@ -10,7 +10,7 @@ import (
 	"uuid"
 )
 
-// F4-152's six version-1 types are proposed for freeze (D125).
+// F4-152's six version-1 types are frozen (D192).
 const (
 	TypeValidationMidTurnRequested     = "validation.midturn_requested"
 	TypeValidationMidTurnCaptured      = "validation.midturn_captured"
@@ -20,7 +20,7 @@ const (
 	TypeValidationMidTurnReceipt       = "validation.midturn_receipt"
 
 	// MaxMidTurnPayloadBytes bounds input and compact output, including the
-	// embedding receipt; proposed for freeze (D125).
+	// embedding receipt; frozen (D192).
 	MaxMidTurnPayloadBytes = 64 << 10
 )
 
@@ -116,7 +116,7 @@ type ValidationMidTurnEnded struct {
 	ElapsedNS         *int64    `json:"elapsed_ns,omitempty"`
 }
 
-// MidTurnBinding is the typed binding preimage, proposed for freeze (D125).
+// MidTurnBinding is the typed binding preimage, frozen (D192).
 // NativeRootID is absent, not zero, when the backend has no native root.
 type MidTurnBinding struct {
 	Schema                     int64     `json:"schema"`
@@ -408,7 +408,7 @@ func DecodeValidationMidTurnEnded(js json.RawMessage) (ValidationMidTurnEnded, e
 	return p, nil
 }
 
-// MidTurnBodyRefs gives the payload-visible minimum, proposed for freeze (D125).
+// MidTurnBodyRefs gives the payload-visible minimum, frozen (D192).
 // Record, private-object and preimage hashes are not stored-body refs.
 func MidTurnBodyRefs(payload any) ([]Digest, error) {
 	var refs []Digest

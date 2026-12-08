@@ -8,7 +8,7 @@ import (
 	"uuid"
 )
 
-// MidTurnSubmission is schema 14, proposed for freeze (D125).
+// MidTurnSubmission is schema 14, frozen (D192).
 // Arguments is the matching typed effect, with expected_version only here.
 type MidTurnSubmission struct {
 	Schema          int64     `json:"schema"`
@@ -121,7 +121,7 @@ func midTurnSubmissionRun(p MidTurnSubmission) uuid.UUID {
 	return uuid.UUID{}
 }
 
-// ValidationMidTurnReceipt embeds its canonical submission, proposed for freeze (D125).
+// ValidationMidTurnReceipt embeds its canonical submission, frozen (D192).
 type ValidationMidTurnReceipt struct {
 	CommandID        uuid.UUID         `json:"command_id"`
 	SubmissionSHA256 Digest            `json:"submission_sha256"`
