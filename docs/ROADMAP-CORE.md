@@ -814,7 +814,7 @@ Reconcile startup/live terminal-created topology even with manual planning off, 
 
 Attach the actual terminal to the selected existing Core context and observe one shared session; detach without stopping Core. Qualify the reusable embedded native candidate, including scrollback and bounded adaptation effort, or exercise the user-selected external fallback—historical research alone passes neither path. These later producer gates do not make base C7 wait for C6/C8/C9 or GUI; rendering/art/accessibility remain native GUI gates.
 
-**Status.** In progress (2026-12-07: ticket 30 is resolved: each colony runs in one authenticated detached host, and terminal views start or attach to it over local IPC through the provisional `launcher-protocol` draft, `DraftVersion` 1; its landing check 172 (run 47778378379) on 70cf7a0 passed on Windows, Linux and macOS (D153). Ticket 31, which completes C7's launcher capability, remains; ticket 54 requests the protocol's freeze, D182).
+**Status.** Done (2026-12-11; tickets 30 and 31). Each colony runs in one authenticated detached host, and terminal views start or attach to it over local IPC through the provisional `launcher-protocol` draft, `DraftVersion` 1, catch up from an authorized snapshot and their own colony-sequence cursors, and reconnect with `/reconnect`, while live text stays with the running host. Ticket 31 completes base C7 (D182, D186), and its landing check 200 (run 48004531203) on 0735868 passed on Windows, Linux and macOS (D153). The protocol is not frozen: ticket 54 requests its freeze and proves competing commands from several views in Release 2, and C7's staged extensions keep their own tickets, producers and freezes.
 
 ### C8. Corps, Grand chains, clones, birth, Griot publication
 
