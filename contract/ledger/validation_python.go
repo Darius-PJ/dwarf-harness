@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// PythonEnvironmentSpec holds Python-only settings, proposed for freeze (D125).
+// PythonEnvironmentSpec holds Python-only settings, frozen (D195).
 type PythonEnvironmentSpec struct {
 	CPUUnits int64 `json:"cpu_units"`
 }

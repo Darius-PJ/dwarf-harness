@@ -231,8 +231,8 @@
 // F4-152 is ticket 152's part of F4, frozen (D192), also by addition
 // to format version 1; record availability implies no writer, tool, runner
 // or landing input.
-// F4-18 adds configuration variants to F4-17, adds no record type, and is
-// proposed for freeze (D125).
+// F4-18 is ticket 18's part of F4, frozen (D195); it adds
+// configuration variants to F4-17 and no record type.
 // The type namespace "ledger." is reserved for F0
 // record types: no other record family may use it. The namespace "fixture."
 // is reserved for this contract's golden fixtures and tests: no record
@@ -4676,7 +4676,7 @@
 //
 // # F4-18: Python unittest validation configuration
 //
-// F4-18 is proposed for freeze (D125). It adds configuration variants to
+// F4-18 is frozen (D195). It adds configuration variants to
 // F4-17, not a record type, record member or submission schema. F4-17's strict
 // JSON, exact accepted-byte digests, limits and existing Go encodings remain
 // unchanged.
@@ -4757,9 +4757,10 @@
 // SystemRoot and WINDIR keep their existing literal Windows loader rules.
 // Other common environment and public-variable rules are unchanged.
 //
-// Dependency_manifest_sha256 remains a common environment member. In this
-// release it must name a file manifest with no rows. That is a producer rule
-// enforced by setup and the engine; the codec cannot inspect the named body.
+// Dependency_manifest_sha256 remains a common environment member. For a Python
+// environment in this release it must name a file manifest with no rows; a Go
+// environment's manifest keeps its F4-17 rule. That is a producer rule enforced
+// by setup and the engine; the codec cannot inspect the named body.
 //
 // For both adapters, defining_files paths are relative to the subject root
 // and lock_files paths to working_directory. Import_roots and inventory file
