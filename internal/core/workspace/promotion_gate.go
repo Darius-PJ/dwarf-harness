@@ -57,16 +57,12 @@ func (s *Service) readPromotionProof(ctx context.Context, validationID uuid.UUID
 	defer reader.Close()
 	indices := make(map[uuid.UUID]int)
 	first := true
-	last := after
 	for {
 		if err := ctx.Err(); err != nil {
 			return proof, err
 		}
 		commit, err := reader.Next()
 		if errors.Is(err, io.EOF) {
-			if last < through {
-				return proof, inconsistent(through, "promotion validation proof ends before its witness")
-			}
 			return proof, reader.Close()
 		}
 		if err != nil {
@@ -87,7 +83,7 @@ func (s *Service) readPromotionProof(ctx context.Context, validationID uuid.UUID
 				return proof, inconsistent(requestedSequence, "promotion validation request locator differs")
 			}
 		}
-		first, last = false, commit.Last
+		first = false
 		for _, record := range commit.Records {
 			if record.Seq > through || requestedSequence != 0 && record.Seq < requestedSequence {
 				continue
@@ -215,7 +211,10 @@ func (p promotionProof) verdict(colony uuid.UUID, r requestState, subject ledger
 		}
 	}
 	if p.ending.Outcome != "finished" {
-		return unavailable(promotionReason(p.ending.Outcome))
+		if p.ending.Outcome == "cancelled" || p.ending.Reason == "cancelled" {
+			return unavailable("validation_cancelled")
+		}
+		return unavailable(promotionReason(p.ending.Reason))
 	}
 	if len(p.attempts) != len(request.RequiredChecks) || len(p.ending.EvidenceIDs) != len(p.attempts) || len(p.ending.NotLaunchedCheckIDs) != 0 {
 		return unavailable("evidence_unavailable")

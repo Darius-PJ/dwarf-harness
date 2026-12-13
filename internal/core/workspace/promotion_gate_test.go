@@ -214,7 +214,8 @@ func TestPromotionGate(t *testing.T) {
 			f := newPromotionGateFixture(t, history)
 			run := appendPromotionRun(t, f, mode)
 			var successor Request
-			if mode == "pass" {
+			if mode == "pass" || mode == "unended" {
+				// Admission leaves an unconsumed tail after the unended run.
 				scratch := f.svc.scratches[f.svc.requests[f.request.RequestID].admission.ScratchID].Scratch
 				writeTestFile(t, filepath.Join(scratch.Dir, "later.txt"), []byte("later\n"))
 				successor = nativeRequest(f.serviceFixture, scratch)
@@ -288,6 +289,10 @@ func TestPromotionGate(t *testing.T) {
 				assertUnavailable(t, err, reason)
 				if f.store.Durable() != before || state.State != RequestPending {
 					t.Fatal("pending or held run ended promotion")
+				}
+				snapshot, err := f.svc.PromotionState(f.request.RequestID)
+				if err != nil || snapshot.State != state {
+					t.Fatalf("pending request unusable: %+v %v", snapshot, err)
 				}
 				return
 			}

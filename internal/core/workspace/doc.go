@@ -698,8 +698,10 @@
 // starts at the log's beginning. Both physically read complete commits through
 // the durable tail, logically bound by the run's ending or recovery witness.
 // Recovery stops at the first commit whose Last reaches the witness sequence;
-// records above that sequence never count. EOF before the bound is inconsistent.
-// This commit alignment is required because Reader rejects inside-commit cursors.
+// records above that sequence never count. EOF returns the proof read so far:
+// an unended completion stays validation_pending; a missing recovery witness
+// stays proof_unavailable. This commit alignment is required because Reader
+// rejects inside-commit cursors.
 //
 // Passing requires the live leader's clean current generation, successful local
 // parent and accepted predecessor at main; a promotion trigger bound to its
@@ -718,16 +720,11 @@
 // append, even for a failed old run; no ending is validation_pending; complete
 // proof passes; a finished required failure rejects validation_failed with
 // required_check_failed; other nonpassing proof rejects validation_unavailable.
-// cancelled is renamed validation_cancelled. Other ending outcomes interrupted
-// and unavailable pass through. For a finished nonpassing attempt, its reason
-// passes through: required_skipped, no_execution, terminal_missing, cached_output,
-// invalid_output, canary_passed, canary_missing, canary_ambiguous, canary_unbound,
-// exit_mismatch, input_changed, input_missing, integrity_unavailable, build_failed,
-// environment_unavailable, definition_unavailable, launch_failed, timeout,
-// promotion_cancelled, interrupted, superseded, authority_lost, shutdown,
-// recovery_pending, eligibility_held, lock_changed, runtime_mismatch,
-// unittest_load_error, unittest_fixture_error, unittest_runner_error,
-// output_truncated and subject_unavailable; cancelled is renamed as above.
+// For a non-finished ending, the run's own reason passes through, for example
+// timeout, launch_failed, policy_unavailable, subject_unavailable or
+// source_permissions, not the outcome token. If either outcome or reason is
+// cancelled, the cause is validation_cancelled. A finished nonpassing attempt
+// likewise passes its own reason through.
 // required_passed is success, not a refusal; required_failed maps to
 // required_check_failed only for the finished required-failure verdict. Flaky,
 // inconclusive or other nonpassing evidence without its own reason uses
