@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
@@ -214,11 +215,48 @@ func TestValidationIncidentBudget(t *testing.T) {
 func TestValidationAdjacentEvidence(t *testing.T) {
 	t.Parallel()
 	source := "package check\nimport(\"os\";\"testing\")\nfunc TestRequired(t *testing.T){raw,err:=os.ReadFile(\"subject.go\");if err!=nil{t.Fatal(err)};if string(raw)!=\"package check\\n\"{t.Fatal(\"candidate failed the required check\")}}\n"
-	f := newValidationFixture(t, []string{source}, false, nil)
-	accepted := f.handAppendedAcceptance(t)
+	// G1 is a genuine passing contract on both predecessor and candidate.
+	// Only after its validated acceptance does G2 reject that accepted source.
+	promotion := newPromotionFixture(t, []string{validationPassing})
+	f := promotion.validationFixture
+	promotion.edit(t, f.origin, "subject.go", "package check\n// candidate\n")
+	command := promotion.submit(t, f.origin, session.PromotionRequest{WorkspaceID: f.registered.ID})
+	if view := promotion.wait(t, command.CommandID, true); view.State != "accepted" {
+		t.Fatalf("G1 did not accept: %+v", view)
+	}
+	var accepted ledger.ValidationAdjacent
+	if err := f.service.scan(t.Context(), 0, f.store.Durable(), func(commit ledger.Commit) error {
+		for _, record := range commit.Records {
+			if record.Type == ledger.TypePromotionAccepted {
+				value, err := ledger.DecodePromotionAccepted(record.Payload)
+				if err != nil {
+					return err
+				}
+				accepted = ledger.ValidationAdjacent{PromotionRequestID: value.RequestID, AcceptanceSequence: int64(record.Seq), AcceptanceHash: validationRecordHash(record), BeforeCommit: value.PredecessorCommit, BeforeTree: value.PredecessorTree, AfterCommit: value.AcceptedCommit, AfterTree: value.AcceptedTree}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.view.Close()
+	if err := f.service.Close(); err != nil {
+		t.Fatal(err)
+	}
+	hash, _, err := f.store.PublishBody(t.Context(), strings.NewReader(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.checks.Revision++
+	f.checks.Checks[0].DefiningFiles[0].SHA256 = hash
+	f.checks.Checks[0].DefiningFiles[0].Bytes = int64(len(source))
 	cap := int64(3)
 	f.capacity.Validation.IncidentExecutions = &cap
 	f.activate(t)
+	f.service, _, err = OpenPaid(t.Context(), f.store, f.root, DefaultLimits(), PaidOptions{Limits: DefaultPaidLimits()})
+	if err != nil {
+		t.Fatal(err)
+	}
 	f.attach(t, true)
 	initial := validationCanonicalFailure(t, f)
 	args := validationReproductionArgs(initial, "adjacent")
@@ -262,7 +300,7 @@ func TestValidationAdjacentEvidence(t *testing.T) {
 	}
 	packet := after.Adjacent
 	if packet == nil || !packet.Complete || packet.PromotionRequestID != accepted.PromotionRequestID || packet.AcceptanceSequence != accepted.AcceptanceSequence || packet.AcceptanceHash != accepted.AcceptanceHash || packet.BeforeCommit != accepted.BeforeCommit || packet.BeforeTree != accepted.BeforeTree || packet.AfterCommit != accepted.AfterCommit || packet.AfterTree != accepted.AfterTree || len(packet.BeforeEvidenceIDs) != 1 || packet.BeforeEvidenceIDs[0] != before.EvidenceID || len(packet.AfterEvidenceIDs) != 1 || packet.AfterEvidenceIDs[0] != after.EvidenceID {
-		t.Fatalf("adjacent packet does not name the hand-appended acceptance and observations: %+v", packet)
+		t.Fatalf("adjacent packet does not name the validated G1 acceptance and G2 observations: %+v", packet)
 	}
 	if view.Incident == nil || view.Incident.IncidentID != initial.Incident.IncidentID || view.Incident.FailureGrade != "F2" {
 		t.Fatalf("adjacent incident: %+v", view.Incident)

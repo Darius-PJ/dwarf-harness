@@ -1532,6 +1532,46 @@
 // result can be unavailable while its native effect committed, when
 // revocation refused publication; the model never sees that effect's facts.
 //
+// # Validated sequential promotion
+//
+// Owner Sessions expose promotion.request, promotion.status and promotion.cancel.
+// Admission records the native schema-13 command/receipt and immutable scratch
+// capture, not acceptance. A matching command ID returns that receipt before
+// checking today's runner, capacity or context revision. Launcher resolved /
+// accepted likewise means native admission; promotion.status reports the later
+// workspace outcome. Changed origin, arguments or expectation are mismatches.
+//
+// New admission requires the recovered validation runner and complete active
+// required-check bodies before capture. In-flight admissions and native requests
+// not yet assigned a validation share validation capacity with explicit checks.
+// Moving a promotion into its run exchanges, rather than duplicates, its charge.
+//
+// One coordinator per workspace derives the committed train leader. No successor
+// is prepared until the preceding promotion's validation has ended and released
+// its lane. A changed generation runs the complete required-check list once, in
+// order, as Core with its admission sequence/hash; equal trees end no_change
+// without a fabricated validation. Completion passes only the validation ID and
+// that request's own record sequence to workspace's evidence verifier. Failed
+// sealed runs get a visibility attempt before ending the request/local suffix;
+// passing runs need no disclosure to finalize. Busy or unavailable preparation
+// and completion remain pending with a cause until an ordinary wake or explicit
+// cancellation. There is no timer, speculative lookahead, revalidation loop,
+// pass cache, waiver, paid call or scratch rewrite.
+//
+// Status returns only the originating context's live requests and most recent
+// ending, or one requested identity. It retains validation disclosure rules:
+// sealed/obsolete checks expose no verdicts or diagnostic identities; released
+// history remains readable after its request ends while origin authority holds.
+// Pre-intent cancellation durably stops its validation as promotion_cancelled;
+// repeated/terminal cancellation writes no receipt. Once intent exists it is
+// too_late. Closing a view or cancelling its turn never cancels a promotion.
+//
+// Host recovery reconciles validations before each workspace's promotions, then
+// StartPromotions opens dispatch with any pending workspace cause retained.
+// Restart never reruns interrupted checks or reopens interrupted requests.
+// StopValidations is the single stop entrance: freeze promotion dispatch, close
+// validation Owners, then await already-begun finalizers before workspace closes.
+//
 // # Durable validation runner
 //
 // Owner Sessions expose validation.request, validation.status and

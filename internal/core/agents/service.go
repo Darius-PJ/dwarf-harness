@@ -125,6 +125,7 @@ type projection struct {
 	launcherSeen         bool
 	validation           validationProjection
 	midturn              map[uuid.UUID]*midTurnRun
+	promotions           map[uuid.UUID]promotionRequestState
 }
 
 func newProjection() projection {
@@ -148,6 +149,7 @@ func newProjection() projection {
 		service:    newServiceProjection(),
 		validation: newValidationProjection(),
 		midturn:    map[uuid.UUID]*midTurnRun{},
+		promotions: map[uuid.UUID]promotionRequestState{},
 	}
 }
 
@@ -178,6 +180,7 @@ type Service struct {
 	serviceTimer  *serviceTimer
 	serviceError  string
 	validation    *validationRuntime
+	promotion     *promotionRuntime
 	// serviceRetained holds live paid service sources whose E append definitely
 	// failed. Per-incarnation, in memory only, guarded by Service.mu.
 	serviceRetained []servicePaidLive
@@ -216,7 +219,7 @@ func openServiceMode(ctx context.Context, store privateStore, colonyDir string, 
 	if deps.reviewClock == nil {
 		deps.reviewClock = func() (int64, error) { return time.Now().UTC().UnixNano(), nil }
 	}
-	s := &Service{store: store, colony: colony, limits: limits, deps: deps, p: newProjection(), history: newHistoryIndex(), gates: map[scopeKey]*scopeGate{}, closeSignal: make(chan struct{})}
+	s := &Service{store: store, colony: colony, limits: limits, deps: deps, p: newProjection(), history: newHistoryIndex(), gates: map[scopeKey]*scopeGate{}, closeSignal: make(chan struct{}), promotion: newPromotionRuntime()}
 	through := store.Durable()
 	var checkpoint *ledger.ReadCheckpoint
 	if through != s.p.through {
@@ -411,6 +414,9 @@ func privateConsumption() ledger.Consumption {
 		ledger.TypeValidationEvidence: {1}, ledger.TypeValidationRequestEnded: {1},
 		ledger.TypeValidationVisibilityChanged: {1}, ledger.TypeValidationHookRefused: {1},
 		ledger.TypeValidationReceipt: {1},
+		ledger.TypePromotionAdmitted: {1}, ledger.TypePromotionReceipt: {1},
+		ledger.TypeGenerationDerived: {1}, ledger.TypeFinalizationIntended: {1},
+		ledger.TypePromotionAccepted: {1}, ledger.TypePromotionNoChange: {1}, ledger.TypePromotionFailed: {1},
 	}
 }
 func isPrivateType(t string) bool {

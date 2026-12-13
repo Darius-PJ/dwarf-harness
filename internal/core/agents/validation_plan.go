@@ -112,6 +112,11 @@ func (s *Service) validationRequestSources(ctx context.Context, reads *historyRe
 	} else if !policyFound {
 		return bad()
 	}
+	if r.Trigger.Kind == "promotion" {
+		if r.Subject.Kind != "generation" || r.Trigger.SourceSequence != r.Subject.SourceSequence || r.Trigger.SourceRecordHash != r.Subject.SourceRecordHash {
+			return bad()
+		}
+	}
 	if r.Trigger.Kind == "hook" {
 		bound, ended := witnesses[ledger.TypeRuntimeTurnBound], witnesses[ledger.TypeRuntimeTurnResult]
 		if bound.Seq == 0 || bound.Seq >= uint64(r.Trigger.SourceSequence) || ended.Seq <= uint64(r.Trigger.SourceSequence) || ended.Seq >= first {

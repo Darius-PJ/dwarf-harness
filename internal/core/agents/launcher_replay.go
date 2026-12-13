@@ -144,6 +144,18 @@ func (s *Service) guardLauncherMatch(ctx context.Context, reads *historyReadSet,
 	if err != nil || binding == nil {
 		return err
 	}
+	if m.promotion != nil {
+		sub, b := m.promotion.receipt.Submission, binding.bound
+		if b.Operation != "promotion.request" || b.RequestID != m.command.CommandID || sub.Origin != b.Origin || sub.Expected == nil || *sub.Expected != b.Target {
+			return ErrCommandMismatch
+		}
+		meaning := ledger.LauncherMeaning{Version: ledger.LauncherMeaningVersion, Origin: sub.Origin, CommandID: m.command.CommandID, Operation: sub.Operation, Expected: b.Target, Arguments: sub.Arguments}
+		digest, err := meaning.Digest()
+		if err != nil || digest != b.RequestSHA256 {
+			return ErrCommandMismatch
+		}
+		return nil
+	}
 	var origin ledger.Origin
 	var operation string
 	var turn, admission uuid.UUID

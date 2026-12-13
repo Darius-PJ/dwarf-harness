@@ -11,7 +11,6 @@ import (
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
-	"github.com/Darius-PJ/dwarf-harness/internal/core/workspace"
 )
 
 func TestTurnLoopPromotionUnavailable(t *testing.T) {
@@ -47,9 +46,9 @@ func TestTurnLoopPromotionUnavailable(t *testing.T) {
 	command := session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: f.origin.ContextID, Operation: "promotion.request", Arguments: session.PromotionRequest{WorkspaceID: scratch.WorkspaceID}}
 	for range 2 {
 		out, err := f.view.Do(context.Background(), command)
-		var unavailable *workspace.UnavailableError
-		if !errors.As(err, &unavailable) || unavailable.Reason != "no_validator" || out.Outcome != "refused" {
-			t.Fatal("owner promotion did not preserve the native unavailable result")
+		var unavailable *ValidationRefusal
+		if !errors.As(err, &unavailable) || unavailable.Class != "unavailable" || unavailable.Reason != "validation_disabled" || out.Outcome != "refused" {
+			t.Fatal("owner promotion did not preserve the pre-admission unavailable result")
 		}
 	}
 	after, err := f.workspace.Scratch(context.Background(), f.origin.ContextID, scratch.WorkspaceID)

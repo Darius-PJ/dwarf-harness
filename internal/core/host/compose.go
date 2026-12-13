@@ -210,6 +210,31 @@ func (c *Composition) RecoverValidations(ctx context.Context) *Failure {
 	if err != nil {
 		return c.failure("validation recovery", err)
 	}
+	workspaces, err := c.Workspace.ListWorkspaces()
+	if err != nil {
+		return c.failure("promotion recovery", err)
+	}
+	pending := map[uuid.UUID]string{}
+	for _, ws := range workspaces {
+		recovery, err := c.Workspace.ReconcilePromotions(ctx, ws.ID)
+		if err != nil {
+			return c.failure("promotion recovery", err)
+		}
+		for _, ended := range recovery.Ended {
+			if err := terminal.WritePromotionRecovery(c.Output, ended.RequestID.String(), ended.State, ended.Reason); err != nil {
+				return c.failure("promotion recovery", err)
+			}
+		}
+		if recovery.Pending != "" {
+			pending[ws.ID] = recovery.Pending
+			if err := terminal.WritePromotionRecovery(c.Output, recovery.PendingRequestID.String(), "recovery_pending", recovery.Pending); err != nil {
+				return c.failure("promotion recovery", err)
+			}
+		}
+	}
+	if err := c.Service.StartPromotions(ctx, pending); err != nil {
+		return c.failure("promotion recovery", err)
+	}
 	c.stage = 5
 	return nil
 }

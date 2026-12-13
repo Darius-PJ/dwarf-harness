@@ -93,6 +93,9 @@ func (s *Service) launcherResult(ctx context.Context, reads *historyReadSet, g *
 		case m.loop != nil && b.Operation == "message.send":
 			result.State, result.Outcome = "resolved", "applied"
 			result.ReceiptSequence, result.EffectSequence = m.loop.first+2, uint64(m.loop.receipt.EffectSequence)
+		case m.promotion != nil && b.Operation == "promotion.request":
+			result.State, result.Outcome = "resolved", "accepted"
+			result.ReceiptSequence, result.EffectSequence = m.promotion.first+3, uint64(m.promotion.receipt.EffectSequence)
 		case m.continuation != nil && b.Operation == "turn.cancel":
 			result.State, result.Outcome = "resolved", "accepted"
 			r := m.continuation.result()

@@ -11,7 +11,6 @@ import (
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
-	"github.com/Darius-PJ/dwarf-harness/internal/core/workspace"
 )
 
 type loopSession struct {
@@ -185,19 +184,29 @@ func (v *loopSession) Do(ctx context.Context, command session.Command) (session.
 		if command.Operation != "promotion.request" || !validID(args.WorkspaceID) {
 			return result, ErrInvalid
 		}
-		if command.Expected != nil {
-			_, err := queryHistory(ctx, s, &ids, func(reads *historyReadSet) (struct{}, error) {
-				return struct{}{}, s.checkLauncherContext(originOf(ids), ledger.LauncherTarget(*command.Expected))
-			})
-			if err != nil {
-				return result, err
-			}
-		}
-		state, err := r.workspace.RequestPromotion(ctx, workspace.Request{RequestID: command.CommandID, Actor: ledger.ActorOwner, ContextID: ids.context, WorkspaceID: args.WorkspaceID, Head: args.Head, RestartFrom: args.RestartFrom})
+		promotion, err := s.requestPromotion(ctx, ids, command, args)
 		if err != nil {
 			return result, err
 		}
-		return session.CommandResult{CommandID: command.CommandID, Outcome: state.State, Data: state}, nil
+		return session.CommandResult{CommandID: command.CommandID, Outcome: promotion.Outcome, ReceiptSequence: promotion.ReceiptSequence, EffectSequence: promotion.EffectSequence, Data: promotion}, nil
+	case session.PromotionStatus:
+		if command.Operation != "promotion.status" || command.Expected != nil || args.RequestID != (uuid.UUID{}) && !validID(args.RequestID) {
+			return result, ErrInvalid
+		}
+		views, err := s.promotionStatus(ctx, ids, args.RequestID)
+		if err != nil {
+			return result, err
+		}
+		return session.CommandResult{CommandID: command.CommandID, Outcome: "ok", Data: views}, nil
+	case session.PromotionCancel:
+		if command.Operation != "promotion.cancel" || command.Expected != nil || !validID(args.RequestID) {
+			return result, ErrInvalid
+		}
+		promotion, err := s.cancelPromotion(ctx, ids, args.RequestID)
+		if err != nil {
+			return result, err
+		}
+		return session.CommandResult{CommandID: command.CommandID, Outcome: promotion.Outcome, Data: promotion}, nil
 	default:
 		return result, ErrInvalid
 	}

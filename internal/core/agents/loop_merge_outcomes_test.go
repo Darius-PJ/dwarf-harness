@@ -344,8 +344,8 @@ func testIntegratedMergeOutcome(t *testing.T, outcome string, passive bool) {
 	}
 	beforePromotion := f.store.Durable()
 	promotion, err := views[2].Do(context.Background(), session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: f.parent.ContextID, Operation: "promotion.request", Arguments: session.PromotionRequest{WorkspaceID: f.registered.ID}})
-	var unavailable *workspace.UnavailableError
-	if !errors.As(err, &unavailable) || unavailable.Reason != "no_validator" || promotion.Outcome != "refused" || f.store.Durable() != beforePromotion || !bytes.Equal(canonical(), canonicalBefore) {
+	var unavailable *ValidationRefusal
+	if !errors.As(err, &unavailable) || unavailable.Class != "unavailable" || unavailable.Reason != "validation_disabled" || promotion.Outcome != "refused" || f.store.Durable() != beforePromotion || !bytes.Equal(canonical(), canonicalBefore) {
 		t.Fatal("temporary result was accepted for promotion", err)
 	}
 	notices, err := f.workspace.ScratchNotices(context.Background(), f.parent.ContextID, f.parent.ID, 0)

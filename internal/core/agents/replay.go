@@ -482,7 +482,11 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 	if err != nil {
 		return commandMatch{}, nil, err
 	}
-	match := commandMatch{group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation, midturn: midturn}
+	promotion, err := decodePromotionFamily(d, c.First)
+	if err != nil {
+		return commandMatch{}, nil, err
+	}
+	match := commandMatch{group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation, midturn: midturn, promotion: promotion}
 	switch {
 	case g != nil:
 		match.command, match.found = g.command, true
@@ -508,6 +512,8 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 		match.command, match.found = validation.command, true
 	case midturn != nil:
 		match.command, match.found = midturn.command, true
+	case promotion != nil:
+		match.command, match.found = promotion.command, true
 	}
 	if expected != nil {
 		if !match.found || match.command.CommandID != expected.id || match.scoped == nil {
@@ -700,7 +706,17 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 			return commandMatch{}, nil, inconsistent(c.First, "continuation counter overflow")
 		}
 	}
+	promotionNext, err := s.stagePromotions(c, promotion)
+	if err != nil {
+		return commandMatch{}, nil, err
+	}
 	return match, func() {
+		maps.Copy(s.p.promotions, promotionNext)
+		for id, request := range promotionNext {
+			if request.receipt != nil {
+				delete(s.promotion.admissions, id)
+			}
+		}
 		if launcher != nil {
 			s.p.launcherSeen = true
 		}
@@ -799,6 +815,7 @@ type commandMatch struct {
 	launcher     *launcherGroup
 	validation   *validationGroup
 	midturn      *midTurnGroup
+	promotion    *promotionGroup
 }
 
 func (s *Service) findCommand(ctx context.Context, reads *historyReadSet, id uuid.UUID, after, through uint64) (commandMatch, error) {
@@ -907,7 +924,11 @@ func (s *Service) commandFromCommit(ctx context.Context, reads *historyReadSet, 
 		if err != nil {
 			return commandMatch{}, err
 		}
-		match := commandMatch{found: true, command: cmd, group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation, midturn: midturn}
+		promotion, err := decodePromotionFamily(draftsOf(c), c.First)
+		if err != nil {
+			return commandMatch{}, err
+		}
+		match := commandMatch{found: true, command: cmd, group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation, midturn: midturn, promotion: promotion}
 		if s.deps.beforeHistoryFill != nil {
 			s.deps.beforeHistoryFill(historyKey{kind: historyCommand, id: id})
 		}

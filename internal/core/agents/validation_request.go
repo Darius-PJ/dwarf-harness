@@ -105,6 +105,23 @@ func (s *Service) validationPreflightDefinition(ctx context.Context, ids submiss
 		}
 		return plan, validationRefuse("unavailable", "subject_unavailable", "arguments.subject")
 	}
+	plan, err = s.validationConfiguration(ctx, ids, selector, trigger, turn, runtime, retained, subject)
+	if err != nil {
+		return plan, err
+	}
+	auth := plan.request.AuthorizationDocument()
+	authBytes, err := auth.Encode()
+	if err != nil {
+		return plan, err
+	}
+	plan.request.Authorization = ledger.ValidationAuthorization{Principal: auth.Principal, SourcePermissionsSHA256: ledger.Digest(sha256.Sum256(authBytes))}
+	return plan, nil
+}
+
+// Load the complete gate without capturing or exporting a subject. Admission
+// uses this same loader before reserving capacity and entering workspace.
+func (s *Service) validationConfiguration(ctx context.Context, ids submissionIDs, selector workspace.ValidationSelector, trigger ledger.ValidationTrigger, turn uuid.UUID, runtime *validationRuntime, retained *ledger.ValidationCheckDefined, subject workspace.ValidationSubject) (validationPlan, error) {
+	plan := validationPlan{selector: selector}
 	active, err := runtime.workspace.ActivePolicy(ctx, ledger.ActorOwner)
 	if err != nil {
 		return plan, validationRefuse("unavailable", "no_active_policy", "workspace_id")
@@ -141,6 +158,9 @@ func (s *Service) validationPreflightDefinition(ctx context.Context, ids submiss
 	}
 	if retained != nil {
 		checks.Required = []string{retained.CheckID}
+	}
+	if trigger.Kind == "promotion" && len(checks.Required) == 0 {
+		return plan, validationRefuse("unavailable", "definition_unavailable", "workspace_id")
 	}
 	if trigger.Kind == "hook" {
 		found := false
@@ -243,12 +263,6 @@ func (s *Service) validationPreflightDefinition(ctx context.Context, ids submiss
 	}
 	capacity, _ := json.Marshal(runtime.capacity)
 	plan.request.CapacityProfileSHA256 = ledger.Digest(sha256.Sum256(capacity))
-	auth := plan.request.AuthorizationDocument()
-	authBytes, err := auth.Encode()
-	if err != nil {
-		return plan, err
-	}
-	plan.request.Authorization = ledger.ValidationAuthorization{Principal: auth.Principal, SourcePermissionsSHA256: ledger.Digest(sha256.Sum256(authBytes))}
 	return plan, nil
 }
 
@@ -330,7 +344,11 @@ func (s *Service) requestValidation(ctx context.Context, ids submissionIDs, comm
 			s.mu.Unlock()
 			return zero, validationRefuse("unavailable", "validation_disabled", "validation_capacity")
 		}
-		if err := s.validationCapacityLocked(ids, args.WorkspaceID, plan.resources); err != nil {
+		var promotion uuid.UUID
+		if trigger.Kind == "promotion" {
+			promotion = args.Subject.RequestID
+		}
+		if err := s.validationCapacityLocked(ids, args.WorkspaceID, plan.resources, promotion); err != nil {
 			s.mu.Unlock()
 			return zero, err
 		}
@@ -381,7 +399,7 @@ func (s *Service) requestValidation(ctx context.Context, ids submissionIDs, comm
 		s.mu.Lock()
 		if err == nil {
 			actor := "owner"
-			if trigger.Kind == "hook" {
+			if trigger.Kind == "hook" || trigger.Kind == "promotion" {
 				actor = "core"
 			}
 			pin := uuid.NewV7()

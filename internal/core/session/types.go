@@ -145,6 +145,37 @@ type PromotionRequest struct {
 	RestartFrom uuid.UUID `json:"restart_from,omitzero"`
 }
 
+type PromotionStatus struct {
+	RequestID uuid.UUID `json:"request_id,omitzero"`
+}
+type PromotionCancel struct {
+	RequestID uuid.UUID `json:"request_id"`
+}
+
+// PromotionResult reports admission or cancellation, not a landing promise.
+type PromotionResult struct {
+	RequestID       uuid.UUID     `json:"request_id"`
+	Outcome         string        `json:"outcome"`
+	ReceiptSequence uint64        `json:"receipt_sequence,omitempty"`
+	EffectSequence  uint64        `json:"effect_sequence,omitempty"`
+	View            PromotionView `json:"view"`
+}
+
+// PromotionView discloses check details only from a run released to its origin.
+type PromotionView struct {
+	RequestID       uuid.UUID             `json:"request_id"`
+	State           string                `json:"state"`
+	Phase           string                `json:"phase"`
+	Reason          string                `json:"reason,omitempty"`
+	Visibility      string                `json:"visibility"`
+	WorkspaceID     uuid.UUID             `json:"workspace_id,omitzero"`
+	ValidationID    uuid.UUID             `json:"validation_id,omitzero"`
+	FailedRequestID uuid.UUID             `json:"failed_request_id,omitzero"`
+	Checks          []ValidationCheckView `json:"checks,omitempty"`
+	CheckStopping   bool                  `json:"check_stopping"`
+	ThroughSequence uint64                `json:"through_sequence"`
+}
+
 // ValidationRequest selects an exact retained source, never caller-provided Git
 // objects, grants or evidence. Core derives the whole required check set.
 type ValidationRequest struct {

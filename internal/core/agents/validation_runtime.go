@@ -99,7 +99,7 @@ func (s *Service) ValidationStartupReason() string {
 	return ""
 }
 
-func (s *Service) validationCapacityLocked(ids submissionIDs, workspaceID uuid.UUID, resources workspace.ValidationResources) error {
+func (s *Service) validationCapacityLocked(ids submissionIDs, workspaceID uuid.UUID, resources workspace.ValidationResources, excludePromotion ...uuid.UUID) error {
 	runtime := s.validation
 	if runtime == nil || runtime.capacity == nil {
 		return validationRefuse("unavailable", "validation_disabled", "validation_capacity")
@@ -138,7 +138,24 @@ func (s *Service) validationCapacityLocked(ids submissionIDs, workspaceID uuid.U
 	}
 	for id, plan := range runtime.pending {
 		if s.p.validation.requests[id] == nil {
-			charge(plan.request.Origin.ContextID, plan.request.Subject.WorkspaceID, plan.resources)
+			p := s.p.promotions[plan.request.Subject.RequestID]
+			if plan.request.Trigger.Kind != "promotion" || p.endedSequence != 0 || p.receipt == nil {
+				charge(plan.request.Origin.ContextID, plan.request.Subject.WorkspaceID, plan.resources)
+			}
+		}
+	}
+	var excluded uuid.UUID
+	if len(excludePromotion) != 0 {
+		excluded = excludePromotion[0]
+	}
+	for id, admission := range s.promotion.admissions {
+		if id != excluded {
+			charge(admission.origin.ContextID, admission.workspaceID, capacity.PerJob)
+		}
+	}
+	for id, request := range s.p.promotions {
+		if id != excluded && request.receipt != nil && request.endedSequence == 0 && request.validationID == (uuid.UUID{}) {
+			charge(request.origin.ContextID, request.admission.WorkspaceID, capacity.PerJob)
 		}
 	}
 	if jobs >= capacity.QueuedJobs {
@@ -255,7 +272,10 @@ func (s *Service) validationLaunchGuard(ctx context.Context, runtime *validation
 }
 
 func (s *Service) runValidation(ctx context.Context, runtime *validationRuntime, id uuid.UUID, live *validationLive) {
-	defer close(live.done)
+	defer func() {
+		close(live.done)
+		s.signalPromotions()
+	}()
 	s.mu.Lock()
 	plan := runtime.pending[id]
 	r := s.p.validation.requests[id]
@@ -403,7 +423,7 @@ func (s *Service) runValidation(ctx context.Context, runtime *validationRuntime,
 	s.mu.Lock()
 	r = s.p.validation.requests[id]
 	if r.state == "stopping" {
-		ending, reason = "cancelled", "cancelled"
+		ending, reason = "cancelled", r.reason
 	}
 	if r.ending == nil {
 		arguments := validationEndingArguments(s.p.validation, r, ending, reason)
@@ -506,8 +526,8 @@ func (s *Service) cancelValidation(ctx context.Context, ids submissionIDs, comma
 	return s.validationViewLocked(ids, s.p.validation.requests[id]), err
 }
 
-// StopValidations durably stops admission and work before joining Owners. It
-// must precede Service.Close and Workspace.Close; it is safe to call twice.
+// StopValidations freezes promotion dispatch, durably stops validations, then
+// joins any begun finalizer. It precedes Workspace.Close and is idempotent.
 func (s *Service) StopValidations(ctx context.Context) error {
 	if s == nil {
 		return nil
@@ -516,6 +536,14 @@ func (s *Service) StopValidations(ctx context.Context) error {
 	if s.closed {
 		s.mu.Unlock()
 		return nil
+	}
+	promotions := s.promotion
+	if promotions != nil && !promotions.stopping {
+		promotions.stopping = true
+		close(promotions.stop)
+	}
+	if promotions != nil && promotions.ready {
+		defer func() { <-promotions.done }()
 	}
 	runtime := s.validation
 	if runtime == nil {

@@ -214,6 +214,7 @@ func (r *loopRuntime) notify() {
 func (r *loopRuntime) released() {
 	r.releases.Add(1)
 	r.notify()
+	r.service.signalPromotions()
 }
 func (r *loopRuntime) changedLocked() {
 	close(r.changed)

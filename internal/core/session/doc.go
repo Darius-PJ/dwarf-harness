@@ -10,8 +10,11 @@
 // agent and session, and carries exactly one value from the closed set:
 // message.send with MessageSend, turn.cancel with TurnCancel, turn.status with
 // TurnStatus, context.status with ContextStatus, promotion.request with
-// PromotionRequest, service.status with ServiceStatus or service.outages with
-// ServiceOutages. Any other pairing is refused before an effect.
+// PromotionRequest, promotion.status with PromotionStatus, promotion.cancel with
+// PromotionCancel, service.status with ServiceStatus or service.outages with
+// ServiceOutages. The validation operations carry ValidationRequest,
+// ValidationStatus, ValidationCancel or ValidationReproduce respectively.
+// Any other pairing is refused before an effect.
 //
 // CommandResult carries only actual durable sequences: ReceiptSequence and
 // EffectSequence name committed records, and queries carry none. Retrying a
@@ -29,6 +32,19 @@
 // current availability, not a rewritten saved phase. Current turn.inspect
 // authority controls status disclosure.
 // Same-ID message.send retrieval also requires current turn.inspect authority.
+//
+// promotion.request returns PromotionResult: admitted means the immutable
+// capture and native receipt committed, not that canonical was accepted.
+// promotion.status returns []PromotionView. A zero RequestID selects this
+// context's live requests plus its most recently ended request in admission
+// order; a nonzero ID selects exactly one owned request. State is workspace's
+// durable outcome; Phase describes preparation, validation, finalization or a
+// current hold. CheckStopping can remain true after cancellation while the
+// validation closes. Checks and diagnostic identities appear only when released;
+// sealed and obsolete runs retain coarse lifecycle/visibility information.
+// promotion.cancel returns PromotionResult without new receipt/effect sequences;
+// cancelled, too_late and already_terminal are not new admissions. Closing a
+// Session or cancelling a turn never cancels its admitted promotions.
 //
 // The launcher client returns MutationView in CommandResult.Data whenever the
 // response carries a mutation binding: request ID, binding sequence, state,
