@@ -1,10 +1,7 @@
 package agents
 
 import (
-	"fmt"
-	"net/http"
 	"strings"
-	"sync"
 	"testing"
 	"uuid"
 
@@ -17,11 +14,12 @@ func TestPromotionCancellation(t *testing.T) {
 	t.Run("before_intent", func(t *testing.T) {
 		t.Parallel()
 		source, calls := promotionCheckBarrier(t)
-		f := newPromotionFixture(t, []string{source, validationPassing})
+		f := newPromotionFixture(t, []string{source})
 		foreign := createPrivate(t, f.service, bindingOf(f.origin), 29000)
 		other := ledger.Origin{AgentID: f.origin.AgentID, SessionID: f.origin.SessionID, ContextID: foreign.ContextID}
-		f.edit(t, f.origin, "subject.go", "package check\n// cancelled\n")
-		f.edit(t, other, "other.go", "package check\n// survivor\n")
+		const captured = "package check\n// equal after cancellation\n"
+		f.edit(t, f.origin, "subject.go", captured)
+		f.edit(t, other, "subject.go", captured)
 		baseline := promotionMainRef(t, f.registered.CommonDir)
 		a := f.submit(t, f.origin, session.PromotionRequest{WorkspaceID: f.registered.ID})
 		_ = promotionNextCheck(t, f, calls, a.CommandID)
@@ -44,6 +42,9 @@ func TestPromotionCancellation(t *testing.T) {
 		if run.ending == nil || run.ending.Outcome != "cancelled" || run.ending.Reason != "promotion_cancelled" || run.attempts[0].finished == nil || !run.attempts[0].finished.TreeClosed || !run.attempts[0].finished.IOJoined || !run.attempts[0].finished.RootExited {
 			t.Fatalf("cancelled promotion lacks a durable closed run: %+v", run)
 		}
+		if view := f.wait(t, a.CommandID, true); view.State != "cancelled" || view.Visibility != "obsolete" || len(view.Checks) != 0 || view.ValidationID != (uuid.UUID{}) {
+			t.Fatalf("cancelled sealed report became visible: %+v", view)
+		}
 		childView := f.wait(t, child.CommandID, true)
 		f.service.mu.Lock()
 		childValidation := f.service.p.promotions[child.CommandID].validationID
@@ -55,8 +56,8 @@ func TestPromotionCancellation(t *testing.T) {
 			t.Fatalf("pre-intent cancellation changed main: %s -> %s", baseline, main)
 		}
 		next := promotionNextCheck(t, f, calls, b.CommandID)
-		if strings.Contains(next.source, "cancelled") {
-			t.Fatal("survivor validated the cancelled capture")
+		if next.source != captured {
+			t.Fatalf("foreign survivor lost its equal-content capture: %q", next.source)
 		}
 		through := f.store.Durable()
 		if again, err := f.view.Do(t.Context(), command); err != nil || again.Outcome != "cancelled" || f.store.Durable() != through {
@@ -92,10 +93,13 @@ func TestPromotionCancellation(t *testing.T) {
 		if view := f.waitContext(t, other.ContextID, b.CommandID, true); view.State != "accepted" {
 			t.Fatalf("foreign survivor: %+v", view)
 		}
+		if view := f.wait(t, a.CommandID, true); view.Visibility != "obsolete" || len(view.Checks) != 0 || view.ValidationID != (uuid.UUID{}) {
+			t.Fatalf("later equal-content acceptance revived cancelled report: %+v", view)
+		}
 	})
 	t.Run("intent_is_too_late", func(t *testing.T) {
 		t.Parallel()
-		f := newPromotionFixture(t, []string{validationPassing, validationPassing})
+		f := newPromotionFixture(t, []string{validationPassing})
 		intended := make(chan struct{}, 1)
 		f.ledger.after = func(drafts []ledger.Draft) {
 			for _, draft := range drafts {
@@ -126,46 +130,6 @@ func TestPromotionCancellation(t *testing.T) {
 		}
 		if serviceCountRecords(t, f.service, ledger.TypeFinalizationIntended) != 1 || serviceCountRecords(t, f.service, ledger.TypePromotionAccepted) != 1 || !strings.Contains(f.canonical(t, "subject.go"), "one landing") {
 			t.Fatal("intended request did not land exactly once")
-		}
-	})
-	t.Run("turn_view_and_later_edits", func(t *testing.T) {
-		t.Parallel()
-		source, calls := promotionCheckBarrier(t)
-		providerEntered := make(chan struct{})
-		var once sync.Once
-		fixture := newValidationFixture(t, []string{source, validationPassing}, false, func(w http.ResponseWriter, r *http.Request) {
-			model, _ := turnRequest(t, r)
-			once.Do(func() { close(providerEntered) })
-			<-r.Context().Done()
-			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, turnAnthropic(model, nil, "cancelled"))
-		})
-		f := startPromotionFixture(t, fixture)
-		f.edit(t, f.origin, "subject.go", "package check\n// captured\n")
-		request := f.submit(t, f.origin, session.PromotionRequest{WorkspaceID: f.registered.ID})
-		held := promotionNextCheck(t, f, calls, request.CommandID)
-		_, turn := f.send(t)
-		promotionWaitSignal(t, providerEntered, "submitting turn provider", promotionBarrierTimeout)
-		if _, err := f.view.Do(t.Context(), validationCommand(f.origin.ContextID, "turn.cancel", session.TurnCancel{TurnID: turn.TurnID})); err != nil {
-			t.Fatal(err)
-		}
-		f.finished(t, turn.TurnID)
-		f.view.Close()
-		var err error
-		f.view, err = f.service.OpenSession(t.Context(), bindingOf(f.origin))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if view := f.wait(t, request.CommandID, false); view.State != "pending" || view.Phase != "validating" {
-			t.Fatalf("view or turn cancellation cancelled a promotion: %+v", view)
-		}
-		f.edit(t, f.origin, "subject.go", "package check\n// later scratch edit\n")
-		held.reply <- ""
-		if view := f.wait(t, request.CommandID, true); view.State != "accepted" {
-			t.Fatalf("independent promotion did not finish: %+v", view)
-		}
-		if got := f.canonical(t, "subject.go"); got != "package check\n// captured\n" {
-			t.Fatalf("post-admission scratch edit leaked into validation or landing: %q", got)
 		}
 	})
 }

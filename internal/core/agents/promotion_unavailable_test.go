@@ -20,8 +20,13 @@ type promotionCaptureCounter struct {
 	published atomic.Int64
 }
 
+type promotionBodyCounterKey struct{}
+
 func (s *promotionCaptureCounter) PublishBody(ctx context.Context, body io.Reader) (ledger.Digest, int64, error) {
 	s.published.Add(1)
+	if counter, ok := ctx.Value(promotionBodyCounterKey{}).(*atomic.Int64); ok {
+		counter.Add(1)
+	}
 	return s.Store.PublishBody(ctx, body)
 }
 
@@ -71,4 +76,31 @@ func TestPromotionGateUnavailable(t *testing.T) {
 	t.Parallel()
 	f, registered, store := promotionUnavailableFixture(t, false)
 	promotionUnavailable(t, f, registered, store, "validation_disabled")
+}
+
+func TestPromotionRecoveryPending(t *testing.T) {
+	t.Parallel()
+	f, registered, store := promotionUnavailableFixture(t, true)
+	if err := f.service.StartPromotions(t.Context(), nil); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("promotion dispatch started before validation reconciliation: %v", err)
+	}
+	if _, err := f.service.ReconcileValidations(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// Reconciliation can return without error while a run root remains
+	// quarantined. Construct that state without launching a platform check.
+	f.service.mu.Lock()
+	f.service.validation.reconciled = false
+	f.service.validation.recoveryPending = 1
+	f.service.mu.Unlock()
+	if err := f.service.StartPromotions(t.Context(), nil); err != nil {
+		t.Fatalf("pending validation recovery blocked startup: %v", err)
+	}
+	if err := f.service.StartPromotions(t.Context(), nil); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("promotion dispatch started twice: %v", err)
+	}
+	promotionUnavailable(t, f, registered, store, "process_recovery_pending")
+	if serviceCountRecords(t, f.service, ledger.TypeValidationRequested) != 0 || serviceCountRecords(t, f.service, ledger.TypeValidationAttemptStarted) != 0 {
+		t.Fatal("pending recovery requested or launched a promotion check")
+	}
 }

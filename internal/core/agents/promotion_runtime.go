@@ -49,9 +49,10 @@ func (s *Service) signalPromotions() {
 	}
 }
 
-// StartPromotions opens admission and dispatch only after validation roots and
-// every workspace's promotions have been reconciled. Pending causes keep their
-// workspace closed for this incarnation; this entrance performs no recovery.
+// StartPromotions opens dispatch after the validation and workspace recovery
+// passes. Quarantined validation roots fence admission without failing startup;
+// pending causes keep their workspace closed for this incarnation. This entrance
+// performs no recovery.
 func (s *Service) StartPromotions(ctx context.Context, pending map[uuid.UUID]string) error {
 	if err := s.enter(ctx); err != nil {
 		return err
@@ -59,7 +60,11 @@ func (s *Service) StartPromotions(ctx context.Context, pending map[uuid.UUID]str
 	defer s.active.Done()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.validation == nil || !s.validation.reconciled || s.validation.stopping || s.promotion.ready || s.promotion.stopping {
+	runtime := s.validation
+	if runtime == nil || runtime.stopping || s.promotion.ready || s.promotion.stopping {
+		return ErrInvalid
+	}
+	if !runtime.reconciled && runtime.recoveryPending == 0 {
 		return ErrInvalid
 	}
 	if err := s.refreshLocked(ctx, &historyReadSet{}, s.store.Durable()); err != nil {

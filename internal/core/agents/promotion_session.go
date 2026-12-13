@@ -58,14 +58,14 @@ func (s *Service) promotionReadyLocked(workspaceID uuid.UUID) error {
 	if r == nil || r.capacity == nil || r.stopping || s.promotion.stopping {
 		return promotionRefuse("unavailable", "validation_disabled")
 	}
+	if r.recoveryPending != 0 {
+		return promotionRefuse("unavailable", "process_recovery_pending")
+	}
 	if r.engine == nil {
 		return promotionRefuse("unavailable", "unsupported_platform")
 	}
 	if !r.reconciled || !s.promotion.ready {
 		return promotionRefuse("unavailable", "promotion_recovery_pending")
-	}
-	if r.recoveryPending != 0 {
-		return promotionRefuse("unavailable", "process_recovery_pending")
 	}
 	if reason := s.promotion.recovery[workspaceID]; reason != "" {
 		return promotionRefuse("unavailable", reason)

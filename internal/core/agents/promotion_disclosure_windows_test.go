@@ -72,7 +72,7 @@ func TestPromotionDisclosure(t *testing.T) {
 	t.Parallel()
 	const marker = "private_promotion_marker"
 	source, calls := promotionCheckBarrier(t)
-	f := newPromotionFixture(t, []string{source, validationPassing}, func(f *validationFixture) {
+	f := newPromotionFixture(t, []string{source}, func(f *validationFixture) {
 		f.checks.Required[0] = marker
 		f.checks.Checks[0].CheckID = marker
 	})
@@ -102,7 +102,7 @@ func TestPromotionDisclosure(t *testing.T) {
 	failed := promotionNextCheck(t, f, calls, request.CommandID)
 	failed.reply <- marker
 	view := f.waitContext(t, b.ContextID, request.CommandID, true)
-	if view.State != "rejected" || view.Visibility != "released" || len(view.Checks) != 2 || view.Checks[0].CheckID != marker || view.Checks[0].Outcome != "failed" {
+	if view.State != "rejected" || view.Visibility != "released" || len(view.Checks) != 1 || view.Checks[0].CheckID != marker || view.Checks[0].Outcome != "failed" {
 		t.Fatalf("owned rejection lost released failure: %+v", view)
 	}
 	validationID := promotionValidationID(t, f, request.CommandID)
@@ -142,7 +142,7 @@ func TestPromotionDisclosure(t *testing.T) {
 	generation := f.service.p.promotions[request.CommandID].generation
 	f.service.mu.Unlock()
 	foreignEvents := promotionEvents(t, observerView, start, f.store.Durable())
-	for _, secret := range []string{marker, "second", artifact.SHA256.String(), "private.go", generation.PredecessorCommit, run.request.Subject.Tree} {
+	for _, secret := range []string{marker, artifact.SHA256.String(), "private.go", generation.PredecessorCommit, run.request.Subject.Tree} {
 		if bytes.Contains(foreignEvents, []byte(secret)) {
 			t.Fatalf("foreign events exposed %q", secret)
 		}
@@ -167,33 +167,14 @@ func TestPromotionDisclosure(t *testing.T) {
 		t.Fatalf("non-current artifact binding: %q %v", body, err)
 	}
 
-	cancelBinding := createPrivate(t, f.service, bindingOf(f.origin), 27000)
-	cancelOrigin := ledger.Origin{AgentID: f.origin.AgentID, SessionID: f.origin.SessionID, ContextID: cancelBinding.ContextID}
-	f.edit(t, cancelOrigin, "equal.go", "package check\n// equal after cancellation\n")
-	cancelled := f.submit(t, cancelOrigin, session.PromotionRequest{WorkspaceID: f.registered.ID})
-	_ = promotionNextCheck(t, f, calls, cancelled.CommandID)
-	cancelValidationID := promotionValidationID(t, f, cancelled.CommandID)
-	f.service.mu.Lock()
-	live := f.service.validation.live[cancelValidationID]
-	f.service.mu.Unlock()
-	if _, err := f.view.Do(t.Context(), validationCommand(cancelOrigin.ContextID, "promotion.cancel", session.PromotionCancel{RequestID: cancelled.CommandID})); err != nil {
-		t.Fatal(err)
-	}
-	promotionWaitSignal(t, live.done, "obsolete validation closure", promotionBarrierTimeout)
-	if view := f.waitContext(t, cancelOrigin.ContextID, cancelled.CommandID, true); view.Visibility != "obsolete" || len(view.Checks) != 0 {
-		t.Fatalf("cancelled sealed report became visible: %+v", view)
-	}
 	lastBinding := createPrivate(t, f.service, bindingOf(f.origin), 28000)
 	lastOrigin := ledger.Origin{AgentID: f.origin.AgentID, SessionID: f.origin.SessionID, ContextID: lastBinding.ContextID}
-	f.edit(t, lastOrigin, "equal.go", "package check\n// equal after cancellation\n")
+	f.edit(t, lastOrigin, "later.go", "package check\n// later acceptance\n")
 	last := f.submit(t, lastOrigin, session.PromotionRequest{WorkspaceID: f.registered.ID})
 	pass := promotionNextCheck(t, f, calls, last.CommandID)
 	pass.reply <- ""
 	if view := f.waitContext(t, lastOrigin.ContextID, last.CommandID, true); view.State != "accepted" {
-		t.Fatalf("later equal-content acceptance: %+v", view)
-	}
-	if view := f.waitContext(t, cancelOrigin.ContextID, cancelled.CommandID, true); view.Visibility != "obsolete" || len(view.Checks) != 0 || view.ValidationID != (uuid.UUID{}) {
-		t.Fatalf("later acceptance revived cancelled report: %+v", view)
+		t.Fatalf("later acceptance: %+v", view)
 	}
 	readOwn()
 }

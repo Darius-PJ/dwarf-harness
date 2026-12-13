@@ -35,7 +35,7 @@ func promotionCrashChild(t *testing.T, mode string) {
 	if mode == "before_acceptance" {
 		source = validationPassing
 	}
-	f := newPromotionFixture(t, []string{source, validationPassing})
+	f := newPromotionFixture(t, []string{source})
 	f.edit(t, f.origin, "subject.go", "package check\n// recovered promotion\n")
 	command := validationCommand(f.origin.ContextID, "promotion.request", session.PromotionRequest{WorkspaceID: f.registered.ID})
 	signal := promotionCrashSignal{Root: f.root, CommonDir: f.registered.CommonDir, RequestID: command.CommandID, WorkspaceID: f.registered.ID, Origin: f.origin, Setting: f.setting, Capacity: f.capacity, BeforeMain: promotionMainRef(t, f.registered.CommonDir)}

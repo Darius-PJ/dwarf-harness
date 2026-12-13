@@ -17,12 +17,16 @@ func TestPromotionFailureSuffixAndNoChange(t *testing.T) {
 	other := ledger.Origin{AgentID: f.origin.AgentID, SessionID: f.origin.SessionID, ContextID: foreign.ContextID}
 	f.edit(t, f.origin, "subject.go", "package check\n// rejected parent\n")
 	f.edit(t, other, "other.go", "package check\n// survivor\n")
+	baseline := strings.TrimSpace(promotionMainRef(t, f.registered.CommonDir))
 	a := f.submit(t, f.origin, session.PromotionRequest{WorkspaceID: f.registered.ID})
 	held := promotionNextCheck(t, f, calls, a.CommandID)
 	f.edit(t, f.origin, "child.go", "package check\n// local suffix\n")
 	child := f.submit(t, f.origin, session.PromotionRequest{WorkspaceID: f.registered.ID, Head: a.CommandID})
 	b := f.submit(t, other, session.PromotionRequest{WorkspaceID: f.registered.ID})
 	held.reply <- "required check failed"
+	if view := f.wait(t, a.CommandID, true); view.State != "rejected" || view.Reason != "required_check_failed" {
+		t.Fatalf("leader ending: %+v", view)
+	}
 	if view := f.wait(t, child.CommandID, true); view.State != "dependency_failed" || view.FailedRequestID != a.CommandID {
 		t.Fatalf("local suffix did not end with its failed predecessor: %+v", view)
 	}
@@ -36,6 +40,27 @@ func TestPromotionFailureSuffixAndNoChange(t *testing.T) {
 	}
 	if serviceCountRecords(t, f.service, ledger.TypeValidationRequested) != 2 || serviceCountRecords(t, f.service, ledger.TypeValidationAttemptFinished) != 4 {
 		t.Fatal("failed local suffix ran a validation")
+	}
+	var accepted []ledger.PromotionAccepted
+	if err := f.service.scan(t.Context(), 0, f.store.Durable(), func(commit ledger.Commit) error {
+		for _, record := range commit.Records {
+			if record.Type == ledger.TypePromotionAccepted {
+				value, err := ledger.DecodePromotionAccepted(record.Payload)
+				if err != nil {
+					return err
+				}
+				accepted = append(accepted, value)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(accepted) != 1 || accepted[0].RequestID != b.CommandID || accepted[0].PredecessorCommit != baseline {
+		t.Fatalf("failed predecessor changed canonical history: %+v", accepted)
+	}
+	if paths := accepted[0].ChangedPaths; len(paths) != 1 || paths[0] != "other.go" {
+		t.Fatalf("successor changed paths are not predecessor-to-target: %v", paths)
 	}
 	fresh := createPrivate(t, f.service, bindingOf(f.origin), 23000)
 	origin := ledger.Origin{AgentID: f.origin.AgentID, SessionID: f.origin.SessionID, ContextID: fresh.ContextID}

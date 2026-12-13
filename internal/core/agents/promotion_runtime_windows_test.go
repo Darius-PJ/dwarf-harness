@@ -3,9 +3,11 @@ package agents
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"uuid"
 
@@ -100,6 +102,8 @@ func startPromotionFixture(t *testing.T, f *validationFixture, configure ...func
 		if t.Failed() {
 			fixture.dump(t)
 		}
+		// Freeze dispatch before counting so cleanup cannot hide a late launch.
+		_ = f.service.StopValidations(context.Background())
 		t.Logf("real check launches=%d", serviceCountRecords(t, f.service, ledger.TypeValidationAttemptStarted))
 	})
 	return fixture
@@ -249,75 +253,86 @@ func promotionNextCheck(t *testing.T, f *promotionFixture, barrier *promotionPip
 
 func TestPromotionSequential(t *testing.T) {
 	t.Parallel()
-	for _, fail := range []bool{false, true} {
-		t.Run(fmt.Sprintf("predecessor_fails_%t", fail), func(t *testing.T) {
-			t.Parallel()
-			source, calls := promotionCheckBarrier(t)
-			f := newPromotionFixture(t, []string{source, validationPassing})
-			foreign := createPrivate(t, f.service, bindingOf(f.origin), 21000)
-			other := ledger.Origin{AgentID: f.origin.AgentID, SessionID: f.origin.SessionID, ContextID: foreign.ContextID}
-			f.edit(t, f.origin, "subject.go", "package check\n// A\n")
-			f.edit(t, other, "other.go", "package check\n// B\n")
-			baseline := strings.TrimSpace(promotionMainRef(t, f.registered.CommonDir))
-			a := f.submit(t, f.origin, session.PromotionRequest{WorkspaceID: f.registered.ID})
-			held := promotionNextCheck(t, f, calls, a.CommandID)
-			b := f.submit(t, other, session.PromotionRequest{WorkspaceID: f.registered.ID})
-			if serviceCountRecords(t, f.service, ledger.TypeGenerationDerived) != 1 || serviceCountRecords(t, f.service, ledger.TypeValidationRequested) != 1 || serviceCountRecords(t, f.service, ledger.TypePromotionAccepted) != 0 {
-				t.Fatal("successor prepared or validated before leader ended")
-			}
-			if fail {
-				held.reply <- "A failed"
-			} else {
-				held.reply <- ""
-			}
-			av := f.wait(t, a.CommandID, true)
-			if fail && (av.State != "rejected" || av.Reason != "required_check_failed") || !fail && av.State != "accepted" {
-				t.Fatalf("leader ending: %+v", av)
-			}
-			next := promotionNextCheck(t, f, calls, b.CommandID)
-			if strings.Contains(next.source, "// A") == fail {
-				t.Fatalf("successor validated the wrong predecessor: %q", next.source)
-			}
-			next.reply <- ""
-			if view := f.waitContext(t, other.ContextID, b.CommandID, true); view.State != "accepted" {
-				t.Fatalf("successor: %+v", view)
-			}
-			if got := f.canonical(t, "other.go"); !strings.Contains(got, "// B") {
-				t.Fatalf("successor missing from canonical: %q", got)
-			}
-			if got := f.canonical(t, "subject.go"); strings.Contains(got, "// A") == fail {
-				t.Fatalf("predecessor effect: %q", got)
-			}
-			if count := serviceCountRecords(t, f.service, ledger.TypeValidationAttemptFinished); count != 4 {
-				t.Fatalf("required checks were not run exactly once per generation: %d", count)
-			}
-			var accepted []ledger.PromotionAccepted
-			if err := f.service.scan(t.Context(), 0, f.store.Durable(), func(commit ledger.Commit) error {
-				for _, record := range commit.Records {
-					if record.Type == ledger.TypePromotionAccepted {
-						value, err := ledger.DecodePromotionAccepted(record.Payload)
-						if err != nil {
-							return err
-						}
-						accepted = append(accepted, value)
-					}
+	source, calls := promotionCheckBarrier(t)
+	providerEntered := make(chan struct{})
+	var once sync.Once
+	fixture := newValidationFixture(t, []string{source, validationPassing}, false, func(w http.ResponseWriter, r *http.Request) {
+		model, _ := turnRequest(t, r)
+		once.Do(func() { close(providerEntered) })
+		<-r.Context().Done()
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, turnAnthropic(model, nil, "cancelled"))
+	})
+	f := startPromotionFixture(t, fixture)
+	foreign := createPrivate(t, f.service, bindingOf(f.origin), 21000)
+	other := ledger.Origin{AgentID: f.origin.AgentID, SessionID: f.origin.SessionID, ContextID: foreign.ContextID}
+	const captured = "package check\n// A\n"
+	f.edit(t, f.origin, "subject.go", captured)
+	f.edit(t, other, "other.go", "package check\n// B\n")
+	baseline := strings.TrimSpace(promotionMainRef(t, f.registered.CommonDir))
+	a := f.submit(t, f.origin, session.PromotionRequest{WorkspaceID: f.registered.ID})
+	held := promotionNextCheck(t, f, calls, a.CommandID)
+	b := f.submit(t, other, session.PromotionRequest{WorkspaceID: f.registered.ID})
+	if serviceCountRecords(t, f.service, ledger.TypeGenerationDerived) != 1 || serviceCountRecords(t, f.service, ledger.TypeValidationRequested) != 1 || serviceCountRecords(t, f.service, ledger.TypePromotionAccepted) != 0 {
+		t.Fatal("successor prepared or validated before leader ended")
+	}
+	_, turn := f.send(t)
+	promotionWaitSignal(t, providerEntered, "submitting turn provider", promotionBarrierTimeout)
+	if _, err := f.view.Do(t.Context(), validationCommand(f.origin.ContextID, "turn.cancel", session.TurnCancel{TurnID: turn.TurnID})); err != nil {
+		t.Fatal(err)
+	}
+	f.finished(t, turn.TurnID)
+	f.view.Close()
+	var err error
+	f.view, err = f.service.OpenSession(t.Context(), bindingOf(f.origin))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(f.view.Close)
+	if view := f.wait(t, a.CommandID, false); view.State != "pending" || view.Phase != "validating" {
+		t.Fatalf("view or turn cancellation cancelled a promotion: %+v", view)
+	}
+	f.edit(t, f.origin, "subject.go", "package check\n// later scratch edit\n")
+	held.reply <- ""
+	if view := f.wait(t, a.CommandID, true); view.State != "accepted" {
+		t.Fatalf("leader ending: %+v", view)
+	}
+	next := promotionNextCheck(t, f, calls, b.CommandID)
+	if !strings.Contains(next.source, "// A") {
+		t.Fatalf("successor validated the wrong predecessor: %q", next.source)
+	}
+	next.reply <- ""
+	if view := f.waitContext(t, other.ContextID, b.CommandID, true); view.State != "accepted" {
+		t.Fatalf("successor: %+v", view)
+	}
+	if got := f.canonical(t, "other.go"); !strings.Contains(got, "// B") {
+		t.Fatalf("successor missing from canonical: %q", got)
+	}
+	if got := f.canonical(t, "subject.go"); got != captured {
+		t.Fatalf("post-admission scratch edit leaked into validation or landing: %q", got)
+	}
+	if count := serviceCountRecords(t, f.service, ledger.TypeValidationAttemptFinished); count != 4 {
+		t.Fatalf("required checks were not run exactly once per generation: %d", count)
+	}
+	var accepted []ledger.PromotionAccepted
+	if err := f.service.scan(t.Context(), 0, f.store.Durable(), func(commit ledger.Commit) error {
+		for _, record := range commit.Records {
+			if record.Type == ledger.TypePromotionAccepted {
+				value, err := ledger.DecodePromotionAccepted(record.Payload)
+				if err != nil {
+					return err
 				}
-				return nil
-			}); err != nil {
-				t.Fatal(err)
+				accepted = append(accepted, value)
 			}
-			if fail {
-				if len(accepted) != 1 || accepted[0].RequestID != b.CommandID || accepted[0].PredecessorCommit != baseline {
-					t.Fatalf("failed predecessor changed canonical history: %+v", accepted)
-				}
-			} else {
-				if len(accepted) != 2 || accepted[0].RequestID != a.CommandID || accepted[1].RequestID != b.CommandID || accepted[0].PredecessorCommit != baseline || accepted[1].PredecessorCommit != accepted[0].AcceptedCommit {
-					t.Fatalf("acceptances lost admission-order ancestry: %+v", accepted)
-				}
-			}
-			if paths := accepted[len(accepted)-1].ChangedPaths; len(paths) != 1 || paths[0] != "other.go" {
-				t.Fatalf("successor changed paths are not predecessor-to-target: %v", paths)
-			}
-		})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(accepted) != 2 || accepted[0].RequestID != a.CommandID || accepted[1].RequestID != b.CommandID || accepted[0].PredecessorCommit != baseline || accepted[1].PredecessorCommit != accepted[0].AcceptedCommit {
+		t.Fatalf("acceptances lost admission-order ancestry: %+v", accepted)
+	}
+	if paths := accepted[1].ChangedPaths; len(paths) != 1 || paths[0] != "other.go" {
+		t.Fatalf("successor changed paths are not predecessor-to-target: %v", paths)
 	}
 }

@@ -1,9 +1,11 @@
 package agents
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"uuid"
 
@@ -26,7 +28,7 @@ func TestPromotionGateUnavailableWindows(t *testing.T) {
 	t.Run("capacity_and_exact_retry", func(t *testing.T) {
 		t.Parallel()
 		source, calls := promotionCheckBarrier(t)
-		f := newPromotionFixture(t, []string{source, validationPassing}, func(f *validationFixture) {
+		f := newPromotionFixture(t, []string{source}, func(f *validationFixture) {
 			f.capacity.Validation.QueuedJobs = 1
 			f.capacity.Validation.JobsPerPair = 1
 		})
@@ -56,24 +58,27 @@ func TestPromotionGateUnavailableWindows(t *testing.T) {
 		if err != nil || result.Outcome != "admitted" {
 			t.Fatalf("refused ID could not retry after capacity release: %+v %v", result, err)
 		}
-		next := promotionNextCheck(t, f, calls, command.CommandID)
-		through, captured = f.store.Durable(), f.ledger.published.Load()
-		retry, err := f.view.Do(t.Context(), command)
-		if err != nil || retry.ReceiptSequence != result.ReceiptSequence || retry.EffectSequence != result.EffectSequence || f.store.Durable() != through || f.ledger.published.Load() != captured {
-			t.Fatalf("exact ID retry captured or wrote: %+v %v", retry, err)
+		admissions := serviceCountRecords(t, f.service, ledger.TypePromotionAdmitted)
+		receipts := serviceCountRecords(t, f.service, ledger.TypePromotionReceipt)
+		var retryBodies atomic.Int64
+		retryContext := context.WithValue(t.Context(), promotionBodyCounterKey{}, &retryBodies)
+		retry, err := f.view.Do(retryContext, command)
+		if err != nil || retry.Outcome != result.Outcome || retry.ReceiptSequence != result.ReceiptSequence || retry.EffectSequence != result.EffectSequence {
+			t.Fatalf("exact ID retry lost its original receipt: %+v %v", retry, err)
 		}
 		changed := command
 		changed.Arguments = session.PromotionRequest{WorkspaceID: f.registered.ID, Head: uuid.NewV7()}
-		if _, err := f.view.Do(t.Context(), changed); !errors.Is(err, ErrCommandMismatch) || f.store.Durable() != through || f.ledger.published.Load() != captured {
-			t.Fatalf("changed head was not an inert mismatch: %v", err)
+		if _, err := f.view.Do(retryContext, changed); !errors.Is(err, ErrCommandMismatch) {
+			t.Fatalf("changed head was not a mismatch: %v", err)
+		}
+		// The coordinator may advance while these calls run. Only another
+		// admission/receipt or a body published by these callers is a retry write.
+		if serviceCountRecords(t, f.service, ledger.TypePromotionAdmitted) != admissions || serviceCountRecords(t, f.service, ledger.TypePromotionReceipt) != receipts || retryBodies.Load() != 0 {
+			t.Fatal("exact retry or changed-head mismatch captured, published, or wrote another admission receipt")
 		}
 		bound, err := f.service.LauncherRequestStatus(t.Context(), launcherPrincipal(), f.origin, command.CommandID)
 		if err != nil || bound.State != "resolved" || bound.Outcome != "accepted" || bound.ReceiptSequence != result.ReceiptSequence || bound.EffectSequence != result.EffectSequence {
 			t.Fatalf("launcher admission witness: %+v %v", bound, err)
-		}
-		next.reply <- ""
-		if view := f.wait(t, command.CommandID, true); view.State != "accepted" {
-			t.Fatalf("retried request: %+v", view)
 		}
 	})
 }
