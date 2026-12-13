@@ -619,7 +619,7 @@ Both options retain D69 refresh when required checks change, C5's separate retir
 
 Real colony assignments begin when Release 1's exit test passes, not after all C4 gates (D182, amending D52). This does not waive C5/C6 governance, routing or Undercurrent release gates, or C10's isolation requirements.
 
-**Status.** In progress (2026-12-07: ticket 17 is resolved: on Windows, an owner request or a workspace hook runs the workspace's declared required Go checks on an exact subject through one Core runner, recording bound attempts, evidence, F1 incidents and bounded reproduction in F4-17 (D189); its landing check 178 (run 47877768627) on f9d279a passed on Windows, Linux and macOS (D153). Tickets 18, 20 and 152 remain for Release 1, ticket 19 for Release 2, and tickets 21, 22 and 23 are On trigger, D182).
+**Status.** In progress (2026-12-13: tickets 17 and 18 are resolved. On Windows, an owner request or a workspace hook runs the workspace's declared required Go checks on an exact subject through one Core runner, recording bound attempts, evidence, F1 incidents and bounded reproduction in F4-17 (D189), and the same runner and gate run Python checks with the standard library's `unittest` on one owner-approved CPython, configured by F4-18 (D194, D195). Ticket 18's landing check 212 (49146782383) passed on Windows, Linux and macOS (D153). Tickets 20 and 152 remain for Release 1, ticket 19 for Release 2, and tickets 21, 22 and 23 are On trigger, D182).
 
 ### C5. Check registry and governance
 
