@@ -8,14 +8,14 @@ import (
 	"uuid"
 )
 
-// F2-20 is proposed for freeze (D125). Availability adds no producer or gate.
+// F2-20 is frozen (D196). Availability adds no producer or gate.
 const (
 	TypePromotionReceipt      = "workspace.promotion_receipt"
 	PromotionSubmissionSchema = 13
 	MaxPromotionPayloadBytes  = 65_536
 )
 
-// PromotionSubmission is the schema-13 preimage, proposed for freeze (D125).
+// PromotionSubmission is the schema-13 preimage, frozen (D196).
 // Expected is absent or the origin's context target; nothing is normalized.
 type PromotionSubmission struct {
 	Schema    int64                    `json:"schema"`
@@ -79,7 +79,7 @@ func readPromotionSubmission(m *members) PromotionSubmission {
 	}
 }
 
-// PromotionReceipt is the admission receipt, proposed for freeze (D125).
+// PromotionReceipt is the admission receipt, frozen (D196).
 // Its effect sequence names the group's workspace.promotion_admitted.
 type PromotionReceipt struct {
 	CommandID        uuid.UUID           `json:"command_id"`

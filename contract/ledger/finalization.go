@@ -30,11 +30,11 @@ type FinalizationIntended struct {
 	TargetTree            string    `json:"target_tree"`
 	FinalizationRules     string    `json:"finalization_rules"`
 	ActivationRecordHash  Digest    `json:"activation_record_hash,omitzero"`
-	// F2-20 witness, proposed for freeze (D125).
+	// F2-20 witness, frozen (D196).
 	ValidationWitness *PromotionValidationWitness `json:"validation_witness,omitempty"`
 }
 
-// PromotionValidationWitness binds the immutable run ending, proposed for freeze (D125).
+// PromotionValidationWitness binds the immutable run ending, frozen (D196).
 // Its join is a producer and recovery rule, not a workspace replay projection.
 type PromotionValidationWitness struct {
 	ValidationID  uuid.UUID `json:"validation_id"`

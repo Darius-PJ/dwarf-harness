@@ -36,7 +36,7 @@ const (
 	FailedInterrupted = "interrupted"
 )
 
-// F2-20 validation outcomes and presence rules, proposed for freeze (D125).
+// F2-20 validation outcomes and presence rules, frozen (D196).
 const (
 	FailedValidationFailed      = "validation_failed"
 	FailedValidationUnavailable = "validation_unavailable"
@@ -98,7 +98,7 @@ type PromotionFailed struct {
 	Outcome         string    `json:"outcome"` // [a-z][a-z0-9_]*, at most 64 bytes
 	GenerationID    uuid.UUID `json:"generation_id,omitzero"`
 	FailedRequestID uuid.UUID `json:"failed_request_id,omitzero"`
-	// F2-20 optional failure details, proposed for freeze (D125).
+	// F2-20 optional failure details, frozen (D196).
 	Reason       string    `json:"reason,omitempty"`
 	ValidationID uuid.UUID `json:"validation_id,omitzero"`
 }

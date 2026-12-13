@@ -184,8 +184,8 @@
 // F3-10 types, the ten F3-11 types, the three F3-12 types, the eight
 // F3-13 types, the four F3-139 types, the six F3-15 types, the two
 // F3-16 types, the two F3-90 types, the five F3-91 types, the two F3-150
-// types, the two F7-30 types, the eleven F4-17 types, the six additive
-// F4-152 types and the one additive F2-20 type below, each at version 1
+// types, the two F7-30 types, the eleven F4-17 types, the six F4-152
+// types and the one additive F2-20 type below, each at version 1
 // (90 types).
 // F2-05 joined by the owner's additive freeze (D115); it does not change F0
 // or format version 1. F2-06 is ticket 06's part of F2, frozen (D118),
@@ -234,7 +234,7 @@
 // or landing input.
 // F4-18 is ticket 18's part of F4, frozen (D195); it adds
 // configuration variants to F4-17 and no record type.
-// F2-20 is ticket 20's part of F2, proposed for freeze (D125), adding one
+// F2-20 is ticket 20's part of F2, frozen (D196), adding one
 // version-1 receipt and optional keys to two earlier F2 types; record
 // availability implies no operational producer, validation gate or landing.
 // The type namespace "ledger." is reserved for F0
@@ -4000,7 +4000,7 @@
 //
 // For promotion.request, head is the canonical zero UUID or a canonical
 // UUIDv7; every previously valid meaning encodes and hashes identically.
-// This is a proposed amendment, pending the owner's approval (D188 freeze, D41).
+// This amends the D188 freeze with the owner's approval (D197).
 //
 // Artifact items are {source_sequence,sha256,bytes}, with positive integers
 // and nonzero digests. Omitted artifacts normalize to []; nothing else does.
@@ -4021,10 +4021,10 @@
 // native submission bytes, receipts and ticket 90's declared identity are
 // untouched. Global command lookup extends by schema 11, not a contiguous
 // schema-number assumption or a second UUID database.
-// The F2-20 extension, proposed for freeze (D125), permits a bound
+// The F2-20 extension, frozen (D196), permits a bound
 // promotion.request's request ID to be consumed only by its schema-13 group,
 // whose reconstructed meaning hashes to the binding's request_sha256.
-// As a proposed amendment, pending the owner's approval (D188 freeze, D41),
+// By the owner's amendment to the D188 freeze (D197),
 // zero head is valid only for the first root (restart_from absent) or an
 // explicit restart naming the failed head; these are C2 headPlan admission
 // rules, while the meaning codec checks syntax without combination rules.
@@ -4807,7 +4807,7 @@
 //
 // # F2-20 native promotion admission and validation witness
 //
-// F2-20 is proposed for freeze (D125). It adds workspace.promotion_receipt v1,
+// F2-20 is frozen (D196). It adds workspace.promotion_receipt v1,
 // schema 13 embedded only in that receipt, validation_witness on
 // workspace.finalization_intended v1 and reason then validation_id on
 // workspace.promotion_failed v1. Earlier absent forms and goldens remain
@@ -4848,6 +4848,11 @@
 // The writer presence table is below. New validation outcomes enforce their
 // rows in the codec; earlier outcome codec rules are unchanged, and their
 // writers omit both new members.
+// promotion_failed with outcome validation_failed or validation_unavailable:
+// actor is core; F2-06's context, lineage-suffix and unpin rules apply
+// unchanged. Their codec rows are an addition under F2-06's open outcome
+// grammar: earlier readers accept both tokens, and a log without F2-20
+// records is unaffected.
 //
 //	outcome                 generation_id  failed_request_id  reason    validation_id
 //	conflict                required       absent             absent    absent
@@ -4865,9 +4870,11 @@
 // The command and receipt envelopes carry actor owner, the full origin,
 // operation_id equal to command_id, no turn, body_refs or measurement_path.
 // Admission and pin retain F2-06's envelopes and manifest body references.
-// The command and receipt submission digests agree; request_id is the
-// command ID; effect_sequence names that admission; its workspace, head and
-// restart_from equal the submission arguments and its context is the origin's.
+// The command and receipt submission digests agree; request_id, in the
+// receipt and in that admission, is the command ID; effect_sequence names
+// that admission; its workspace_id, parent_request_id (the submission's head,
+// absent for a zero head) and restart_from equal the submission arguments and
+// its context_id is the origin's.
 // The pin immediately follows that admission and names its pin_id and bodies.
 //
 // Replay rules, checked at append and at workspace Open: the group's shape

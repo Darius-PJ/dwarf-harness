@@ -121,7 +121,7 @@ func (p LauncherMeaning) Encode() (json.RawMessage, error) {
 	case LauncherTurnCancel:
 		valid = valid && p.Operation == "turn.cancel" && isV7(a.TurnID) && p.TaskBinding == nil && p.Expected.Kind == "continuation" && p.Expected.ID == a.TurnID
 	case LauncherPromotionRequest:
-		// Zero head: proposed amendment to the D188 freeze, for the owner's approval (D41).
+		// Zero head: the owner's amendment to the D188 freeze (D197).
 		valid = valid && p.Operation == "promotion.request" && isV7(a.WorkspaceID) && (a.Head == (uuid.UUID{}) || isV7(a.Head)) && (a.RestartFrom == (uuid.UUID{}) || isV7(a.RestartFrom)) && p.TaskBinding == nil && p.Expected.Kind == "context" && p.Expected.ID == p.Origin.ContextID
 	default:
 		valid = false
@@ -176,7 +176,7 @@ func DecodeLauncherMeaning(js json.RawMessage) (LauncherMeaning, error) {
 	return p, nil
 }
 
-// readPromotionHead is shared with schema 13, proposed for freeze (D125).
+// readPromotionHead is shared with schema 13, frozen (D196).
 // Only the canonical zero spelling extends the existing UUIDv7 reader.
 func readPromotionHead(m *members) uuid.UUID {
 	if raw, ok := m.get("head", true); ok {
