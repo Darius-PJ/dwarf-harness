@@ -151,7 +151,11 @@ func startupFailure(err error, target setup.Target, path string) *setup.Failure 
 }
 
 func describeSetupFailure(f *setup.Failure) string {
-	return fmt.Sprintf("code=%s target=%s/%s member=%s fix=%q", f.Code, f.Target.Kind, f.Target.ID, f.Path, f.FixCommand)
+	line := fmt.Sprintf("code=%s target=%s/%s member=%s fix=%q", f.Code, f.Target.Kind, f.Target.ID, f.Path, f.FixCommand)
+	if f.Code == "check_adapter_unsupported" {
+		line += fmt.Sprintf(" cause=%q", "this build runs go-test-json and python-unittest checks only")
+	}
+	return line
 }
 
 func describe(err error) string {
@@ -175,10 +179,16 @@ func describe(err error) string {
 		if remote.State != "" {
 			detail += " state=" + remote.State
 		}
+		if next, ok := terminal.ValidationNext(remote.Reason); ok {
+			cause.Next = next
+		}
 		return detail + ": " + cause.Cause + "; next: " + cause.Next
 	}
 	var validation *agents.ValidationRefusal
 	if errors.As(err, &validation) {
+		if next, ok := terminal.ValidationNext(validation.Reason); ok {
+			return validation.Error() + "; next: " + next
+		}
 		return validation.Error()
 	}
 	var busy *agents.BusyError

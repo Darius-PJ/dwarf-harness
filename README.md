@@ -185,7 +185,8 @@ rows, validates the result with the frozen streaming manifest decoder and prints
 its row count, byte count and SHA-256. Symlinks, special files and forbidden
 manifest paths (including `.git`) are refused. Select the toolchain/dependency
 tree itself, not a repository containing `.git`; put the output outside that
-tree. Empty dependency trees are supported.
+tree. Empty dependency trees are supported; a `python-unittest` environment's
+dependency manifest must have no rows in this release.
 
 A `checks set` input uses this shape (replace the named paths and workspace UUID
 with the applied registration receipt):
@@ -205,13 +206,26 @@ with the applied registration receipt):
 }
 ```
 
-Check and environment documents use the exact F4-17 formats in
-[`contract/ledger/doc.go`](contract/ledger/doc.go). Every defining/lock file must
-match its declared size, mode and digest under the check's working directory.
-The canary digest must name `validation.CanaryTemplate()`, not a supplied file.
+Check and environment documents use the exact formats in
+[`contract/ledger/doc.go`](contract/ledger/doc.go): F4-17 for `go-test-json`,
+F4-18 for `python-unittest` checks and the schema-2 environment policy. For both
+adapters, defining files are read directly under `defining_root`; lock files
+are read under the check's working directory within that root. Each file must
+match its declared size, mode and digest, and a path in both lists must declare
+the same bytes. The canary digest must name `validation.CanaryTemplate` for the
+check's adapter pair, not a supplied file.
 The review shows required checks, adapter/version, package and working directory,
 inventory, defining files, canary, environment variables and exact executable,
-toolchain, dependency and manifest identities. No check runs during setup.
+toolchain, dependency and manifest identities, plus Python import roots in
+declared order, the interpreter's version text and lock file names. No check runs
+during setup.
+
+This build runs `go-test-json` and `python-unittest/1` checks only. Every other
+adapter, including `pytest-junit`, is refused at review with
+`check_adapter_unsupported`. Python checks use the standard library's `unittest`
+on the one approved interpreter (D194) and name each test as `file::Class.method`.
+A test that needs a package outside the standard library fails at load with
+`unittest_load_error`.
 
 Small artifacts are captured in the review. Manifests larger than 64 KiB remain
 external: their complete bytes and size are approved by digest, and apply
@@ -338,7 +352,7 @@ To test one package:
 GOTOOLCHAIN=local CGO_ENABLED=0 go test ./contract/ledger/...
 ```
 
-Some tests need native tools. Tests of the Go dependency resolver skip, with their reason, unless `DWARF_GRAPH_GO_HELPER`, `DWARF_GRAPH_GO` and `DWARF_GRAPH_GOROOT` are set; the check's tests step builds `helpers/go-analyzer` and sets them itself. Tests of installed language tools skip unless `DWARF_GRAPH_PYTHON` (Python 3.13.15), `DWARF_GRAPH_NODE` (Node v24.18.0) and `DWARF_GRAPH_TYPESCRIPT` (the `lib/typescript.js` of TypeScript 6.0.3) hold absolute paths.
+Some tests need native tools. Tests of the Go dependency resolver skip, with their reason, unless `DWARF_GRAPH_GO_HELPER`, `DWARF_GRAPH_GO` and `DWARF_GRAPH_GOROOT` are set; the check's tests step builds `helpers/go-analyzer` and sets them itself. Tests of installed language tools skip unless `DWARF_GRAPH_PYTHON` (Python 3.13.15), `DWARF_GRAPH_NODE` (Node v24.18.0) and `DWARF_GRAPH_TYPESCRIPT` (the `lib/typescript.js` of TypeScript 6.0.3) hold absolute paths. The real Python validation fixture rows skip unless `DWARF_HARNESS_PYTHON_FIXTURE` names the approved interpreter folder.
 
 The workflow [`.github/workflows/check.yml`](.github/workflows/check.yml) runs the full check on Windows, Linux and macOS runners, with Go archives and, on Windows, the llvm-mingw compiler verified against pinned SHA-256 digests. It runs on every push to a work branch (`build/`, `docs/` or `fix/`) and on manual dispatch. A push reports a pass without running the full check when nothing but Markdown files has changed since the branch's merge base with `main`; manual dispatch always runs the full check. A ruleset on `main` accepts only commits whose `Check result` job has passed.
 

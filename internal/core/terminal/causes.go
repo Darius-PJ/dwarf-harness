@@ -56,6 +56,22 @@ var hostCauses = map[string]HostCause{
 	"validation_recovery_pending": {"validation closure remains unconfirmed", "restart Core to retry recovery before requesting new work"},
 }
 
+var validationNext = map[string]string{
+	"lock_changed":           "adopt an environment that matches the changed file, or take the file off the list",
+	"runtime_mismatch":       "correct the declaration or restore the approved interpreter",
+	"unittest_load_error":    "repair the import or the inventory; a suite that needs pytest is unsupported in this release",
+	"unittest_fixture_error": "inspect the retained output and repair the fixture",
+	"unittest_runner_error":  "inspect the retained output; report a harness defect if the suite is ordinary",
+	"output_truncated":       "reduce the output or raise the limit within capacity",
+	"unsupported_adapter":    "install support; this build runs go-test-json and python-unittest checks only",
+}
+
+// ValidationNext returns fixed public advice for a validation reason.
+func ValidationNext(reason string) (string, bool) {
+	next, ok := validationNext[reason]
+	return next, ok
+}
+
 func HostCauseFor(code string) HostCause {
 	if cause, ok := hostCauses[code]; ok {
 		return cause

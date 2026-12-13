@@ -131,6 +131,9 @@ func renderValidationView(ids lineIDs, v session.ValidationView) string {
 		if check.Reason == "environment_unavailable" {
 			out.WriteString(render(label, "next", fmt.Sprintf("place the dependency seed for environment %s and verify its pinned toolchain", check.EnvironmentID)))
 		}
+		if next, ok := ValidationNext(check.Reason); ok {
+			out.WriteString(render(label, "next", next))
+		}
 		for _, node := range check.Nodes {
 			out.WriteString(render(label, "required", fmt.Sprintf("package=%s name=%s outcome=%s", node.Package, node.Name, node.Outcome)))
 		}

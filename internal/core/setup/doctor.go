@@ -359,7 +359,11 @@ func doctorCheckTarget(ctx context.Context, report *DoctorReport, store setupRea
 		}
 		checks, _, err := ledger.LoadWorkspaceChecks(checkBody)
 		if err != nil {
-			report.add(3, "workspace", p.WorkspaceID, "check_artifact_invalid", "error", "checks", "checks set")
+			code := "check_artifact_invalid"
+			if errors.Is(err, ledger.ErrUnsupportedValidation) {
+				code = "check_adapter_unsupported"
+			}
+			report.add(3, "workspace", p.WorkspaceID, code, "error", "checks", "checks set")
 			incomplete = true
 			continue
 		}
@@ -369,7 +373,11 @@ func doctorCheckTarget(ctx context.Context, report *DoctorReport, store setupRea
 		}
 		env, _, err := ledger.LoadEnvironmentPolicy(environmentBody)
 		if err != nil {
-			report.add(3, "workspace", p.WorkspaceID, "check_artifact_invalid", "error", "environment", "checks set")
+			code := "check_artifact_invalid"
+			if errors.Is(err, ledger.ErrUnsupportedValidation) {
+				code = "check_adapter_unsupported"
+			}
+			report.add(3, "workspace", p.WorkspaceID, code, "error", "environment", "checks set")
 			incomplete = true
 			continue
 		}

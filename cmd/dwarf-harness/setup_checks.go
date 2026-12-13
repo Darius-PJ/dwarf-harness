@@ -66,7 +66,11 @@ func writeChecksReview(out io.Writer, doc setup.ReviewDocument) error {
 				return err
 			}
 			for _, check := range checks.Checks {
-				if _, err := fmt.Fprintf(out, "check=%s package=%s cwd=%s inventory=%d defining_files=%d environment=%s executable=%s wall_ms=%d output_bytes=%d processes=%d\n", check.CheckID, check.Package, check.WorkingDirectory, len(check.Inventory), len(check.DefiningFiles), check.EnvironmentID, check.ExecutableID, check.WallMS, check.OutputBytes, check.Processes); err != nil {
+				line := fmt.Sprintf("check=%s package=%s cwd=%s inventory=%d defining_files=%d environment=%s executable=%s wall_ms=%d output_bytes=%d processes=%d adapter=%s/%d", check.CheckID, check.Package, check.WorkingDirectory, len(check.Inventory), len(check.DefiningFiles), check.EnvironmentID, check.ExecutableID, check.WallMS, check.OutputBytes, check.Processes, check.Adapter, check.AdapterVersion)
+				if check.Adapter == "python-unittest" {
+					line += fmt.Sprintf(" import_roots=%v", check.ImportRoots)
+				}
+				if _, err := fmt.Fprintln(out, line); err != nil {
 					return err
 				}
 			}
@@ -74,7 +78,11 @@ func writeChecksReview(out io.Writer, doc setup.ReviewDocument) error {
 		}
 		if environment, _, err := ledger.LoadEnvironmentPolicy(artifact.Data); err == nil {
 			for _, env := range environment.Environments {
-				if _, err := fmt.Fprintf(out, "workspace=%s environment=%s executable=%s executable_sha256=%s toolchain_manifest=%s dependency_manifest=%s\n", environment.WorkspaceID, env.EnvironmentID, env.ExecutablePath, env.ExecutableSHA256, env.ToolchainManifestSHA256, env.DependencyManifestSHA256); err != nil {
+				lockFiles := make([]string, 0, len(env.LockFiles))
+				for _, file := range env.LockFiles {
+					lockFiles = append(lockFiles, file.Path)
+				}
+				if _, err := fmt.Fprintf(out, "workspace=%s environment=%s executable=%s executable_sha256=%s toolchain_manifest=%s dependency_manifest=%s toolchain_version=%q lock_files=%v\n", environment.WorkspaceID, env.EnvironmentID, env.ExecutablePath, env.ExecutableSHA256, env.ToolchainManifestSHA256, env.DependencyManifestSHA256, env.ToolchainVersion, lockFiles); err != nil {
 					return err
 				}
 			}

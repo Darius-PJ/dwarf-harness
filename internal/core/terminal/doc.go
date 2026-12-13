@@ -144,7 +144,10 @@
 // incident_version and failure_grade when an incident exists.
 // Request endings print without another status command; failed gates name the
 // check, outcome, reason and at most eight failing required nodes. Hook refusals
-// name the hook and reason. Sealed/obsolete views disclose no verdict or hash.
+// name the hook and reason. A released check ending lock_changed,
+// runtime_mismatch, unittest_load_error, unittest_fixture_error,
+// unittest_runner_error, output_truncated or unsupported_adapter prints its
+// fixed next step. Sealed/obsolete views disclose no verdict, hash or next step.
 //
 // Legacy settings may supply validation_capacity. All of lanes (1..4),
 // queued_jobs, jobs_per_pair, materialized_bytes, output_bytes, memory_bytes,
