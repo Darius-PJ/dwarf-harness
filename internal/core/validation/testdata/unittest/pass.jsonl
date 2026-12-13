@@ -1,0 +1,15 @@
+{"version":1,"seq":1,"nonce":"dfe5799f084bbbc4cd72a1067848ed419210f1ac034d7ee62a949b080e1c8d1a","event":"start","pid":13432,"implementation":"cpython","toolchain_version":"3.15.2 (tags/v3.15.2:5e58eaa, Oct 25 2026, 17:27:03) [MSC v.1951 64 bit (AMD64)]","isolated":true,"no_site":true,"no_bytecode":true}
+{"version":1,"seq":2,"nonce":"dfe5799f084bbbc4cd72a1067848ed419210f1ac034d7ee62a949b080e1c8d1a","event":"loaded","names":["test_required.py::Case.test_a","test_required.py::Case.test_b"]}
+{"version":1,"seq":3,"nonce":"dfe5799f084bbbc4cd72a1067848ed419210f1ac034d7ee62a949b080e1c8d1a","event":"test_start","name":"test_required.py::Case.test_a"}
+{"version":1,"seq":4,"nonce":"dfe5799f084bbbc4cd72a1067848ed419210f1ac034d7ee62a949b080e1c8d1a","event":"result","name":"test_required.py::Case.test_a","kind":"success","exception":""}
+{"version":1,"seq":5,"nonce":"dfe5799f084bbbc4cd72a1067848ed419210f1ac034d7ee62a949b080e1c8d1a","event":"test_stop","name":"test_required.py::Case.test_a"}
+{"version":1,"seq":6,"nonce":"dfe5799f084bbbc4cd72a1067848ed419210f1ac034d7ee62a949b080e1c8d1a","event":"test_start","name":"test_required.py::Case.test_b"}
+{"version":1,"seq":7,"nonce":"dfe5799f084bbbc4cd72a1067848ed419210f1ac034d7ee62a949b080e1c8d1a","event":"result","name":"test_required.py::Case.test_b","kind":"sub_success","exception":""}
+{"version":1,"seq":8,"nonce":"dfe5799f084bbbc4cd72a1067848ed419210f1ac034d7ee62a949b080e1c8d1a","event":"result","name":"test_required.py::Case.test_b","kind":"sub_success","exception":""}
+{"version":1,"seq":9,"nonce":"dfe5799f084bbbc4cd72a1067848ed419210f1ac034d7ee62a949b080e1c8d1a","event":"result","name":"test_required.py::Case.test_b","kind":"sub_success","exception":""}
+{"version":1,"seq":10,"nonce":"dfe5799f084bbbc4cd72a1067848ed419210f1ac034d7ee62a949b080e1c8d1a","event":"result","name":"test_required.py::Case.test_b","kind":"success","exception":""}
+{"version":1,"seq":11,"nonce":"dfe5799f084bbbc4cd72a1067848ed419210f1ac034d7ee62a949b080e1c8d1a","event":"test_stop","name":"test_required.py::Case.test_b"}
+{"version":1,"seq":12,"nonce":"dfe5799f084bbbc4cd72a1067848ed419210f1ac034d7ee62a949b080e1c8d1a","event":"test_start","name":"dwarf_canary_v1.py::DwarfCanaryV1.test_dwarf_canary_v1"}
+{"version":1,"seq":13,"nonce":"dfe5799f084bbbc4cd72a1067848ed419210f1ac034d7ee62a949b080e1c8d1a","event":"result","name":"dwarf_canary_v1.py::DwarfCanaryV1.test_dwarf_canary_v1","kind":"failure","exception":"AssertionError","message":"DWARF_UNITTEST_CANARY_V1:dfe5799f084bbbc4cd72a1067848ed419210f1ac034d7ee62a949b080e1c8d1a:13432"}
+{"version":1,"seq":14,"nonce":"dfe5799f084bbbc4cd72a1067848ed419210f1ac034d7ee62a949b080e1c8d1a","event":"test_stop","name":"dwarf_canary_v1.py::DwarfCanaryV1.test_dwarf_canary_v1"}
+{"version":1,"seq":15,"nonce":"dfe5799f084bbbc4cd72a1067848ed419210f1ac034d7ee62a949b080e1c8d1a","event":"end","tests_stopped":3,"tests_run":3,"failures":1,"errors":0,"skipped":0,"expected_failures":0,"unexpected_successes":0,"code":1}

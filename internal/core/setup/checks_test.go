@@ -71,8 +71,12 @@ func checksFiles(t *testing.T, f *setupFixture) (ChecksInput, string) {
 	if err != nil || digest != result.SHA256 || int64(len(rows)) != result.Rows {
 		t.Fatalf("manifest round trip: %+v %v", result, err)
 	}
+	template, err := validation.CanaryTemplate("go-test-json", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
 	file := ledger.ValidationFile{Path: "go.mod", Mode: "100644", Bytes: int64(len(mod)), SHA256: ledger.Digest(sha256.Sum256(mod))}
-	canary := ledger.ValidationCanarySpec{Protocol: "go-fail-v1", PackageName: "unit", File: "dwarf_canary_v1_test.go", TestName: "TestDwarfCanaryV1", TemplateKind: "testing-error-v1", TemplateSHA256: ledger.Digest(sha256.Sum256(validation.CanaryTemplate()))}
+	canary := ledger.ValidationCanarySpec{Protocol: "go-fail-v1", PackageName: "unit", File: "dwarf_canary_v1_test.go", TestName: "TestDwarfCanaryV1", TemplateKind: "testing-error-v1", TemplateSHA256: ledger.Digest(sha256.Sum256(template))}
 	check := ledger.CheckSpec{CheckID: "unit", Adapter: "go-test-json", AdapterVersion: 1, ExecutableID: "go", Package: ".", WorkingDirectory: ".", DefiningFiles: []ledger.ValidationFile{file}, Inventory: []ledger.ValidationInventoryNode{{Package: "example.test/unit", Name: "TestUnit", Expected: "passed"}}, Canary: canary, EnvironmentID: "go", NetworkGrantRefs: []uuid.UUID{}, SecretGrantRefs: []uuid.UUID{}, WallMS: 1000, OutputBytes: 4096, Processes: 4}
 	checks := ledger.WorkspaceChecks{Format: ledger.WorkspaceChecksFormat, Schema: 1, WorkspaceID: id, Revision: 1, Required: []string{"unit"}, Checks: []ledger.CheckSpec{check}, Hooks: []ledger.ValidationHook{}}
 	systemRoot := "C:/fixture/Windows"
@@ -244,6 +248,134 @@ func TestSetupChecks(t *testing.T) {
 		t.Fatalf("doctor omitted held activation: %+v", report)
 	}
 	f.open(t)
+}
+
+func TestSetupChecksPython(t *testing.T) {
+	// checksFiles owns process-wide Git environment variables.
+	for _, row := range []string{"activate", "environment_pair", "unsupported"} {
+		t.Run(row, func(t *testing.T) {
+			f := newSetupFixture(t)
+			input, repo := checksFiles(t, f)
+			w := &input.Workspaces[0]
+			checkRaw, err := os.ReadFile(w.ChecksFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checks, _, err := ledger.LoadWorkspaceChecks(checkRaw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			envRaw, err := os.ReadFile(w.EnvironmentFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			envs, _, err := ledger.LoadEnvironmentPolicy(envRaw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			source := []byte("import unittest\nclass Case(unittest.TestCase):\n    def test_unit(self): pass\n")
+			if err := os.Mkdir(filepath.Join(repo, "suite"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(repo, "suite", "test_unit.py"), source, 0600); err != nil {
+				t.Fatal(err)
+			}
+			template, err := validation.CanaryTemplate("python-unittest", 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := &checks.Checks[0]
+			c.Adapter, c.WorkingDirectory, c.ImportRoots = "python-unittest", "suite", []string{"."}
+			c.DefiningFiles = []ledger.ValidationFile{{Path: "suite/test_unit.py", Mode: "100644", Bytes: int64(len(source)), SHA256: sha256.Sum256(source)}}
+			c.Inventory = []ledger.ValidationInventoryNode{{Package: ".", Name: "test_unit.py::Case.test_unit", Expected: "passed"}}
+			c.Canary = ledger.ValidationCanarySpec{Protocol: "unittest-fail-v1", PackageName: "unittest", File: "dwarf_canary_v1.py", TestName: "test_dwarf_canary_v1", TemplateKind: "testcase-fail-v1", TemplateSHA256: sha256.Sum256(template)}
+			empty, err := (ledger.FileManifest{Format: ledger.FileManifestFormat, Schema: 1, Files: []ledger.ValidationFile{}}).Encode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			emptyHash := ledger.Digest(sha256.Sum256(empty))
+			if row != "environment_pair" {
+				e := &envs.Environments[0]
+				envs.Schema = 2
+				e.GOMAXPROCS, e.Python = 0, &ledger.PythonEnvironmentSpec{CPUUnits: 1}
+				e.LockFiles = []ledger.ValidationFile{}
+				e.DependencyManifestSHA256 = emptyHash
+				e.ToolchainVersion = "declared CPython"
+				root := t.TempDir()
+				program := []byte("stand-in interpreter")
+				if err := os.WriteFile(filepath.Join(root, "python.exe"), program, 0600); err != nil {
+					t.Fatal(err)
+				}
+				manifest := filepath.Join(t.TempDir(), "interpreter.json")
+				built, err := BuildManifest(t.Context(), root, manifest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				e.ToolchainRoot, e.ExecutablePath = filepath.ToSlash(root), filepath.ToSlash(filepath.Join(root, "python.exe"))
+				e.ExecutableSHA256, e.ToolchainManifestSHA256 = sha256.Sum256(program), built.SHA256
+				c.ExecutableID, c.EnvironmentID, e.ExecutableID, e.EnvironmentID = "python", "python", "python", "python"
+				emptyPath := filepath.Join(t.TempDir(), "empty.json")
+				if err := os.WriteFile(emptyPath, empty, 0600); err != nil {
+					t.Fatal(err)
+				}
+				w.ManifestFiles = []string{manifest, emptyPath}
+			}
+			checkRaw, err = checks.Encode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row == "unsupported" {
+				checkRaw = bytes.Replace(checkRaw, []byte(`"adapter":"python-unittest"`), []byte(`"adapter":"pytest-junit"`), 1)
+			}
+			envRaw, err = envs.Encode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(w.ChecksFile, checkRaw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(w.EnvironmentFile, envRaw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			before := f.services.Store.Durable()
+			doc, err := Review(t.Context(), f.services, f.dir, "checks set", inputBytes(t, input))
+			if row != "activate" {
+				want := "check_artifact_invalid"
+				if row == "unsupported" {
+					want = "check_adapter_unsupported"
+				}
+				requireCode(t, err, want)
+				if f.services.Store.Durable() != before {
+					t.Fatal("refused checks published state")
+				}
+				if row == "environment_pair" {
+					var failure *Failure
+					if !errors.As(err, &failure) || failure.Path != "checks.environment_id" {
+						t.Fatalf("pair refusal: %v", err)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			applyFor(t, f, doc)
+			active, err := f.services.Workspace.ActivePolicy(t.Context(), ledger.ActorOwner)
+			if err != nil || len(active.Target.WorkspacePolicies) != 1 || active.Target.WorkspacePolicies[0].CheckPolicyHash != ledger.Digest(sha256.Sum256(checkRaw)) {
+				t.Fatalf("activation: %+v %v", active, err)
+			}
+			for _, artifact := range doc.Artifacts {
+				body, err := f.services.Store.ReadBody(t.Context(), artifact.SHA256)
+				if err != nil || ledger.Digest(sha256.Sum256(body)) != artifact.SHA256 {
+					t.Fatalf("published body: %v", err)
+				}
+			}
+			got, err := f.services.Store.ReadBody(t.Context(), emptyHash)
+			if err != nil || !bytes.Equal(got, empty) {
+				t.Fatalf("empty dependency manifest: %v", err)
+			}
+		})
+	}
 }
 
 func holdChecksActivation(t *testing.T, f *setupFixture, repo string, workspaceID uuid.UUID, active ledger.Digest) {

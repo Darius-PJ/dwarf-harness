@@ -1,5 +1,5 @@
-// Package validation implements C4's synchronous Windows Go engines. It consumes
-// frozen F4-17 values, workspace-owned exact subjects and host-owned body bytes;
+// Package validation implements C4's synchronous Windows validation engines.
+// It consumes frozen F4-17/F4-18 values, exact workspace subjects and host bodies;
 // it appends no records, grants no authority and cannot promote a workspace.
 // New, Run and RunMidTurn refuse unsupported systems before effects. The landing-
 // gate Run is described first; the separate mid-turn backend is described below.
@@ -32,7 +32,7 @@
 // durable terminal bookkeeping and proven native closure. Unconfirmed closure
 // retains the run root/fences for recovery and Release refuses.
 //
-// # Environment and overlay
+// # Go environment and overlay
 //
 // The full toolchain and dependency manifests are verified against real regular
 // files before each attempt; their path sets must match, not merely a sampled
@@ -108,6 +108,108 @@
 // unknown/interrupted inputs otherwise inconclusive, and homogeneous passes or
 // failures retain their respective result.
 //
+// # Python unittest execution
+//
+// The closed adapter pairs are go-test-json/1 and python-unittest/1. As a
+// producer rule, a Go check requires an environment without a python member,
+// and a Python check requires one with that member. Setup, admission and both
+// runner entry points refuse mismatches before effects. Capacity uses the
+// selected environment's ValidationCPUUnits, not an absent gomaxprocs value.
+//
+// Python's order is preflight and adapter digest; template equality; full
+// interpreter manifest and executable hash verification (no Go buildinfo);
+// empty dependency manifest verification, without reading a dependency directory;
+// subject export; lock-file verification before overlay; nonce and canary
+// generation; defining-file overlay; fresh home, temp and bytecode-cache folders;
+// writing driver, plan and canary outside the subject; materialization budget;
+// pin verification; manifest; Prepared; pin recheck; one owned launch and closure;
+// pin and template rehash; frame reduction and reconciliation. The interpreter
+// folder is used in place and never written. A changed lock is lock_changed;
+// missing/differing interpreter files or nonempty dependencies are
+// environment_unavailable; unavailable template/defining bytes are
+// definition_unavailable. These prelaunch refusals are infra_failure with
+// started false, closure not_started and canary not_run.
+//
+// Argv is the absolute pinned interpreter, -I -S -B -u, absolute driver path,
+// absolute plan path; cwd is the check's working directory. The environment is
+// built from nothing: TMP and TEMP name fresh temp, USERPROFILE names fresh home,
+// and declared variables supply literal loader/owner values or home/temp paths.
+// No PATH or PYTHON* variable is passed and no Go controls are synthesized.
+// Defining paths are subject-relative; lock paths, import roots and inventory
+// file names are working-directory-relative. Import roots retain declared order.
+// UnittestNode supplies each file/module/class/method split.
+//
+// The original embedded standard-library driver duplicates stdout to a private
+// non-inheritable descriptor and redirects descriptor 1 to stderr before loading
+// unittest or subject code. It reports sys.implementation.name and the exact
+// sys.version string, compared byte for byte with toolchain_version both inside
+// the driver and by the host, together with PID and isolated/no-site/no-bytecode
+// flags. Exercised support is official Windows 64-bit embeddable CPython 3.15.2.
+// It sets a fresh bytecode-cache prefix before adding import roots first in
+// sys.path. Every inventory name independently checks the imported module's
+// normalized absolute file path and the TestCase class's own module/qualified
+// name. A load error stops all tests. No discovery or load_tests hook is used.
+//
+// Driver, plan and JSON-line frames are not frozen. Frames carry version 1,
+// consecutive seq, nonce and event; events are start, refused, load_error, loaded,
+// test_start, result, test_stop, fixture, driver_error and end. Loaded lists
+// inventory names in order. Frames contain no paths, tracebacks or exception
+// messages except the canary result's message; ordinary output and tracebacks
+// go to stderr. The suite runs inventoried tests followed by the private canary;
+// callback overrides call unittest.TestResult first. End reports tests stopped,
+// base testsRun/failure/error/skip/expected-failure/unexpected-success counts,
+// and code. os._exit preserves code 1 for a completed run, 2 for load errors,
+// 3 for runtime refusal and 4 for an exception outside a test.
+//
+// Within a started/stopped required node, any failure, error, sub_failure,
+// sub_error or unexpected_success is failed; otherwise skip or expected_failure
+// is skipped; otherwise exactly one success is passed. Passing subtests
+// (sub_success) may accompany that success. A success alongside a failing or
+// skipped result, or no terminal result, is invalid. Unstarted nodes are missing;
+// started but unstopped nodes are unfinished.
+//
+// The canary is DwarfCanaryV1.test_dwarf_canary_v1 in the outside-subject module.
+// It deliberately fails with DWARF_UNITTEST_CANARY_V1:<nonce>:<pid>. Exactly one
+// start, one failure result with that exact message, and one stop bind it to
+// both the start-frame PID and the native root. Its start follows the stop of
+// every required node that started, and no required node starts after it;
+// never-started nodes do not obstruct this binding. A marker elsewhere, extra
+// result or error is ambiguous; a wrong marker nonce/PID is unbound. A success,
+// skip or expected failure is passed; no start is missing. Those four states set
+// runner_suspect. Before entry to the test loop the canary is not_run.
+//
+// First-match precedence is:
+//  1. Deadline (timeout), or cancellation/stop with its existing reason.
+//  2. Unproven native closure (recovery_pending).
+//  3. Changed/missing/unreadable defining pins or template (integrity reasons).
+//  4. Output budget exceeded (output_truncated).
+//  5. Malformed frames, identity/order/name errors or counter disagreement
+//     (invalid_output).
+//  6. Refused or mismatched runtime declaration (runtime_mismatch).
+//  7. Load error (unittest_load_error).
+//  8. Driver error (unittest_runner_error).
+//  9. No required start and no fixture frame (no_execution).
+//  10. Canary other than expected_failed (its canary_ reason).
+//  11. A class/module fixture callback outside a test (unittest_fixture_error).
+//  12. Missing/unfinished required node or absent end (terminal_missing).
+//  13. Unknown native exit, disagreement with end code, or code not 1
+//     (exit_mismatch).
+//  14. Any required skip (skipped/required_skipped).
+//  15. Any required failure (failed/required_failed).
+//  16. All required nodes passed (passed/required_passed).
+//
+// Steps 6-8 are infra_failure/not_run if no test started, incomplete otherwise.
+// Steps 2-5 and 10-13 are incomplete when a required node started, no_status
+// otherwise. A fixture can therefore yield no_status with missing nodes and a
+// bound canary, but never masks a suspect canary. Step 9 is no_status.
+// Passing additionally requires R+1 tests run/stopped, one failure (the canary),
+// and zero errors, skips, expected failures and unexpected successes. Counters
+// are cross-checked against callbacks, not used instead of named results.
+// Integrity remains the FileManifest of defining-file pins only; the stored
+// template is reread too. The outside-subject driver, plan and generated canary
+// are not additional pins. Candidate code still runs in the interpreter and a
+// targeted in-process forgery remains outside this accidental-failure detector.
+//
 // # Exact digest preimages
 //
 // All JSON below is compact encoding/json output of typed structs in the stated
@@ -118,8 +220,18 @@
 //
 // adapter_sha256 = SHA-256 of {"schema":1,"runner_sha256":R,
 // "adapter":"go-test-json","adapter_version":1,"template_sha256":T}.
-// R is the current host executable's raw SHA-256; T is SHA-256(CanaryTemplate()).
-// The engine compares the queued adapter digest with AdapterDigest(R).
+// R is the current host executable's raw SHA-256; T is SHA-256 of the template
+// returned by CanaryTemplate("go-test-json", 1). AdapterDigest takes R and the
+// check's adapter pair; unknown pairs return ErrUnsupportedValidation.
+//
+// For python-unittest/1 the adapter preimage is
+// {"schema":1,"runner_sha256":R,"adapter":"python-unittest","adapter_version":1,
+// "template_sha256":T,"driver_sha256":D}, in that order. T and D hash the exact
+// embedded LF template and driver bytes. Its nonce preimage has the same fields
+// as Go's below, with protocol "unittest-fail-v1". The template's literal
+// <nonce> is replaced by the 64 hexadecimal digits N, with no other substitution;
+// canary_sha256 hashes that generated module. Its marker_sha256 hashes exactly
+// DWARF_UNITTEST_CANARY_V1:<N>:<positive canonical decimal PID>, without an LF.
 //
 // nonce_sha256 = SHA-256 of {"protocol":"go-fail-v1","attempt_id":A,
 // "run_id":U,"binding_sha256":B,"template_sha256":T,"nonce":N}.
@@ -136,7 +248,7 @@
 //
 // concrete_environment_sha256 = SHA-256 of
 // {"schema":1,"variables":[{"name":K,"value":V},...]}.
-// Entries include every actual go-tool child environment variable, sorted by
+// Entries include every actual child environment variable, sorted by
 // case-sensitive name; run paths are actual absolute paths, not placeholders.
 // No redaction or normalization is applied to this digest's input bytes.
 //
@@ -160,6 +272,16 @@
 // bodies, separate from artifacts; the latter includes every defining file and
 // the substituted canary. Bodies contains artifact bytes for publication, not
 // fabricated body-store pins. The caller owns publishing and durable retention.
+//
+// For Python the manifest has the same schema/argv/working_directory/environment
+// members and order, followed by plan. Plan's typed JSON member order is nonce,
+// toolchain_version, import_roots, inventory, bytecode_cache, canary. Roots and
+// cache/canary paths are absolute. Each inventory entry is name, file, module,
+// class, method in that order; file is absolute and name is the inventory name.
+// Argv contains the Python flags and the absolute driver/plan paths. events is
+// the exact frame-only stdout pipe, stderr the exact other pipe; stdout kind
+// and report files are unused. Python's OverlayManifest and integrity contain
+// defining files only, never the outside-subject canary.
 //
 // # Mid-turn host build and contained execution
 //

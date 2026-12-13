@@ -4453,12 +4453,12 @@
 //	validation_disabled | unavailable | capacity absent | configure capacity
 //	unsupported_platform | unavailable | native proof unavailable | use supported host
 //	unsupported_adapter | unavailable | adapter version unsupported | install support
-//	lock_changed | infra_failure | a file the environment lists in lock_files differs in the candidate | adopt an environment that matches the changed file, or take the file off the list
-//	runtime_mismatch | infra_failure | the interpreter reports an implementation, version or start mode other than the declared one | correct the declaration or restore the approved interpreter
-//	unittest_load_error | infra_failure | a required test could not be imported from its pinned file, or is not that file's own TestCase method; this includes a test that needs pytest or any package outside the standard library | repair the import or the inventory; a suite that needs pytest is unsupported in this release
-//	unittest_fixture_error | no_status/incomplete | a class or module fixture raised or skipped outside any test, so some required tests did not run or their teardown failed | inspect the retained output and repair the fixture
-//	unittest_runner_error | infra_failure/incomplete | the harness's test driver stopped outside a test | inspect the retained output; report a harness defect if the suite is ordinary
-//	output_truncated | no_status/incomplete | output exceeded the check's output limit | reduce the output or raise the limit within capacity
+//	lock_changed | infra_failure/unavailable | a file the environment lists in lock_files differs in the candidate | adopt an environment that matches the changed file, or take the file off the list
+//	runtime_mismatch | infra_failure/incomplete/unavailable | the interpreter reports an implementation, version or start mode other than the declared one | correct the declaration or restore the approved interpreter
+//	unittest_load_error | infra_failure/unavailable | a required test could not be imported from its pinned file, or is not that file's own TestCase method; this includes a test that needs pytest or any package outside the standard library | repair the import or the inventory; a suite that needs pytest is unsupported in this release
+//	unittest_fixture_error | no_status/incomplete/unavailable | a class or module fixture raised or skipped outside any test, so some required tests did not run or their teardown failed | inspect the retained output and repair the fixture
+//	unittest_runner_error | infra_failure/incomplete/unavailable | the harness's test driver stopped outside a test | inspect the retained output; report a harness defect if the suite is ordinary
+//	output_truncated | no_status/incomplete/unavailable | output exceeded the check's output limit | reduce the output or raise the limit within capacity
 //	incident_executions_unset | unavailable | incident cap absent | configure cap
 //	budget_exhausted | refused | whole plan exceeds incident cap | review cap/plan
 //	nothing_to_reproduce | refused | recorded failures already meet the required count | inspect the incident's evidence

@@ -71,8 +71,12 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 	defer func() { s.midturn.Elapsed = time.Since(began) }()
 	workCtx, cancel := context.WithDeadline(ctx, a.Deadline.Add(-a.StopGrace))
 	defer cancel()
+	expectedTemplate, err := CanaryTemplate(a.Check.Adapter, a.Check.AdapterVersion)
+	if err != nil {
+		return result, err
+	}
 	template, err := r.store.ReadBody(workCtx, a.Check.Canary.TemplateSHA256)
-	if err != nil || !bytes.Equal(template, CanaryTemplate()) || sha256.Sum256(template) != a.Check.Canary.TemplateSHA256 {
+	if err != nil || !bytes.Equal(template, expectedTemplate) || sha256.Sum256(template) != a.Check.Canary.TemplateSHA256 {
 		s.finish.Reason = "definition_unavailable"
 		return result, errors.Join(ErrInvalid, err)
 	}

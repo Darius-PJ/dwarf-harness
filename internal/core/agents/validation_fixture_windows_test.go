@@ -94,11 +94,15 @@ func newValidationFixture(t *testing.T, sources []string, hook bool, handler htt
 	if hook {
 		f.checks.Hooks = append(f.checks.Hooks, ledger.ValidationHook{HookID: "after_write", Event: "observation.committed"})
 	}
+	template, err := validation.CanaryTemplate("go-test-json", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i, source := range sources {
 		id := []string{"first", "second"}[i]
 		raw := []byte(source)
 		f.checks.Required = append(f.checks.Required, id)
-		f.checks.Checks = append(f.checks.Checks, ledger.CheckSpec{CheckID: id, Adapter: "go-test-json", AdapterVersion: 1, ExecutableID: "go", Package: ".", WorkingDirectory: ".", DefiningFiles: []ledger.ValidationFile{{Path: "required_test.go", Mode: "100644", Bytes: int64(len(raw)), SHA256: publish(raw)}}, Inventory: []ledger.ValidationInventoryNode{{Package: "example.test/check", Name: "TestRequired", Expected: "passed"}}, Canary: ledger.ValidationCanarySpec{Protocol: "go-fail-v1", PackageName: "check", File: "dwarf_canary_v1_test.go", TestName: "TestDwarfCanaryV1", TemplateKind: "testing-error-v1", TemplateSHA256: publish(validation.CanaryTemplate())}, EnvironmentID: "go", NetworkGrantRefs: []uuid.UUID{}, SecretGrantRefs: []uuid.UUID{}, WallMS: 900000, OutputBytes: 4 << 20, Processes: 64})
+		f.checks.Checks = append(f.checks.Checks, ledger.CheckSpec{CheckID: id, Adapter: "go-test-json", AdapterVersion: 1, ExecutableID: "go", Package: ".", WorkingDirectory: ".", DefiningFiles: []ledger.ValidationFile{{Path: "required_test.go", Mode: "100644", Bytes: int64(len(raw)), SHA256: publish(raw)}}, Inventory: []ledger.ValidationInventoryNode{{Package: "example.test/check", Name: "TestRequired", Expected: "passed"}}, Canary: ledger.ValidationCanarySpec{Protocol: "go-fail-v1", PackageName: "check", File: "dwarf_canary_v1_test.go", TestName: "TestDwarfCanaryV1", TemplateKind: "testing-error-v1", TemplateSHA256: publish(template)}, EnvironmentID: "go", NetworkGrantRefs: []uuid.UUID{}, SecretGrantRefs: []uuid.UUID{}, WallMS: 900000, OutputBytes: 4 << 20, Processes: 64})
 	}
 	return f
 }

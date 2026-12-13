@@ -16,9 +16,19 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 )
 
-// CanaryTemplate returns the exact public testing-error-v1 definition body.
+// CanaryTemplate returns the exact definition body for a supported adapter pair.
 // Substitution is host-owned; templates supplied by a caller are never executed.
-func CanaryTemplate() []byte { return []byte(canaryTemplate) }
+func CanaryTemplate(adapter string, version int64) ([]byte, error) {
+	if version == 1 {
+		switch adapter {
+		case "go-test-json":
+			return []byte(canaryTemplate), nil
+		case "python-unittest":
+			return []byte(unittestCanaryTemplate), nil
+		}
+	}
+	return nil, ledger.ErrUnsupportedValidation
+}
 
 const canaryTemplate = `package %s
 
@@ -52,19 +62,37 @@ func makeCanary(q ledger.ValidationAttemptQueued, c ledger.CheckSpec) ([]byte, c
 	if err != nil {
 		return nil, binding, ledger.Digest{}, err
 	}
+	if c.Adapter == "python-unittest" {
+		return []byte(strings.ReplaceAll(unittestCanaryTemplate, "<nonce>", binding.Nonce)), binding, sha256.Sum256(preimage), nil
+	}
 	return fmt.Appendf(nil, canaryTemplate, c.Canary.PackageName, strconv.Quote(string(preimage))), binding, sha256.Sum256(preimage), nil
 }
 
-// AdapterDigest binds a host executable to this adapter and its exact template.
-func AdapterDigest(runner ledger.Digest) ledger.Digest {
+// AdapterDigest binds the host executable and exact adapter source bytes.
+func AdapterDigest(runner ledger.Digest, adapter string, version int64) (ledger.Digest, error) {
+	template, err := CanaryTemplate(adapter, version)
+	if err != nil {
+		return ledger.Digest{}, err
+	}
+	if adapter == "python-unittest" {
+		b, _ := json.Marshal(struct {
+			Schema         int           `json:"schema"`
+			RunnerSHA256   ledger.Digest `json:"runner_sha256"`
+			Adapter        string        `json:"adapter"`
+			AdapterVersion int64         `json:"adapter_version"`
+			TemplateSHA256 ledger.Digest `json:"template_sha256"`
+			DriverSHA256   ledger.Digest `json:"driver_sha256"`
+		}{1, runner, adapter, version, sha256.Sum256(template), sha256.Sum256([]byte(unittestDriver))})
+		return sha256.Sum256(b), nil
+	}
 	b, _ := json.Marshal(struct {
 		Schema         int           `json:"schema"`
 		RunnerSHA256   ledger.Digest `json:"runner_sha256"`
 		Adapter        string        `json:"adapter"`
 		AdapterVersion int           `json:"adapter_version"`
 		TemplateSHA256 ledger.Digest `json:"template_sha256"`
-	}{1, runner, "go-test-json", 1, sha256.Sum256(CanaryTemplate())})
-	return sha256.Sum256(b)
+	}{1, runner, "go-test-json", 1, sha256.Sum256(template)})
+	return sha256.Sum256(b), nil
 }
 
 func goArguments(c ledger.CheckSpec) ([]string, error) {

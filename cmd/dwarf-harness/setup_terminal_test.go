@@ -72,8 +72,12 @@ func terminalChecks(t *testing.T, h *setupCLI) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	template, err := validation.CanaryTemplate("go-test-json", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
 	file := ledger.ValidationFile{Path: "go.mod", Mode: "100644", Bytes: int64(len(mod)), SHA256: ledger.Digest(sha256.Sum256(mod))}
-	checks := ledger.WorkspaceChecks{Format: ledger.WorkspaceChecksFormat, Schema: 1, WorkspaceID: id, Revision: 1, Required: []string{"unit"}, Checks: []ledger.CheckSpec{{CheckID: "unit", Adapter: "go-test-json", AdapterVersion: 1, ExecutableID: "go", Package: ".", WorkingDirectory: ".", DefiningFiles: []ledger.ValidationFile{file}, Inventory: []ledger.ValidationInventoryNode{{Package: "example.test/unit", Name: "TestUnit", Expected: "passed"}}, Canary: ledger.ValidationCanarySpec{Protocol: "go-fail-v1", PackageName: "unit", File: "dwarf_canary_v1_test.go", TestName: "TestDwarfCanaryV1", TemplateKind: "testing-error-v1", TemplateSHA256: ledger.Digest(sha256.Sum256(validation.CanaryTemplate()))}, EnvironmentID: "go", NetworkGrantRefs: []uuid.UUID{}, SecretGrantRefs: []uuid.UUID{}, WallMS: 1000, OutputBytes: 4096, Processes: 4}}, Hooks: []ledger.ValidationHook{}}
+	checks := ledger.WorkspaceChecks{Format: ledger.WorkspaceChecksFormat, Schema: 1, WorkspaceID: id, Revision: 1, Required: []string{"unit"}, Checks: []ledger.CheckSpec{{CheckID: "unit", Adapter: "go-test-json", AdapterVersion: 1, ExecutableID: "go", Package: ".", WorkingDirectory: ".", DefiningFiles: []ledger.ValidationFile{file}, Inventory: []ledger.ValidationInventoryNode{{Package: "example.test/unit", Name: "TestUnit", Expected: "passed"}}, Canary: ledger.ValidationCanarySpec{Protocol: "go-fail-v1", PackageName: "unit", File: "dwarf_canary_v1_test.go", TestName: "TestDwarfCanaryV1", TemplateKind: "testing-error-v1", TemplateSHA256: ledger.Digest(sha256.Sum256(template))}, EnvironmentID: "go", NetworkGrantRefs: []uuid.UUID{}, SecretGrantRefs: []uuid.UUID{}, WallMS: 1000, OutputBytes: 4096, Processes: 4}}, Hooks: []ledger.ValidationHook{}}
 	variables := []ledger.ValidationVariable{}
 	if runtime.GOOS == "windows" {
 		root := os.Getenv("SystemRoot")

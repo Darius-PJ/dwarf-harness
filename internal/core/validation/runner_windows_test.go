@@ -184,7 +184,11 @@ func newGoFixture(t *testing.T, required, subjectTest string) goFixture {
 		}
 		return h
 	}
-	canaryHash := publish(CanaryTemplate())
+	template, err := CanaryTemplate("go-test-json", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canaryHash := publish(template)
 	requiredBytes := []byte(required)
 	check := ledger.CheckSpec{CheckID: "required", Adapter: "go-test-json", AdapterVersion: 1, ExecutableID: "go", Package: ".", WorkingDirectory: ".", DefiningFiles: []ledger.ValidationFile{{Path: "required_test.go", Mode: "100644", Bytes: int64(len(requiredBytes)), SHA256: publish(requiredBytes)}}, Inventory: []ledger.ValidationInventoryNode{{Package: "example.test/check", Name: "TestRequired", Expected: "passed"}}, Canary: ledger.ValidationCanarySpec{Protocol: "go-fail-v1", PackageName: "check", File: "dwarf_canary_v1_test.go", TestName: "TestDwarfCanaryV1", TemplateKind: "testing-error-v1", TemplateSHA256: canaryHash}, EnvironmentID: "go", NetworkGrantRefs: []uuid.UUID{}, SecretGrantRefs: []uuid.UUID{}, WallMS: 900000, OutputBytes: 4 << 20, Processes: 64}
 	toolchainRoot, toolchainManifest := pinnedToolchain(t)
@@ -217,7 +221,11 @@ func newGoFixture(t *testing.T, required, subjectTest string) goFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	queued := ledger.ValidationAttemptQueued{ValidationID: uuid.NewV7(), AttemptID: uuid.NewV7(), RunID: uuid.NewV7(), DefinitionID: uuid.NewV7(), Ordinal: 1, Subject: subject.Descriptor(), RunnerSHA256: runnerHash, AdapterSHA256: AdapterDigest(runnerHash), BindingSHA256: sha256.Sum256([]byte("test binding"))}
+	adapter, err := AdapterDigest(runnerHash, check.Adapter, check.AdapterVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued := ledger.ValidationAttemptQueued{ValidationID: uuid.NewV7(), AttemptID: uuid.NewV7(), RunID: uuid.NewV7(), DefinitionID: uuid.NewV7(), Ordinal: 1, Subject: subject.Descriptor(), RunnerSHA256: runnerHash, AdapterSHA256: adapter, BindingSHA256: sha256.Sum256([]byte("test binding"))}
 	a := Attempt{Queued: queued, Subject: subject, Check: check, Environment: env, DependencyRoot: deps}
 	bindAttempt(t, &a)
 	return goFixture{runner: runner, attempt: a, store: store}

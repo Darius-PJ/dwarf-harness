@@ -206,15 +206,19 @@ func verifyTree(ctx context.Context, root string, files []ledger.ValidationFile,
 
 func (r *Runner) overlay(ctx context.Context, subject string, check ledger.CheckSpec, canary []byte) ([]ledger.ValidationFile, []byte, error) {
 	files := slices.Clone(check.DefiningFiles)
-	canaryPath := filepath.ToSlash(filepath.Join(check.WorkingDirectory, check.Package, check.Canary.File))
-	path, err := regularPath(subject, canaryPath, false)
-	if err != nil {
-		return nil, nil, err
+	var canaryPath string
+	var err error
+	if check.Adapter == "go-test-json" {
+		canaryPath = filepath.ToSlash(filepath.Join(check.WorkingDirectory, check.Package, check.Canary.File))
+		path, err := regularPath(subject, canaryPath, false)
+		if err != nil {
+			return nil, nil, err
+		}
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			return nil, nil, fmt.Errorf("reserved canary path exists")
+		}
+		files = append(files, ledger.ValidationFile{Path: canaryPath, Mode: "100644", Bytes: int64(len(canary)), SHA256: sha256.Sum256(canary)})
 	}
-	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-		return nil, nil, fmt.Errorf("reserved canary path exists")
-	}
-	files = append(files, ledger.ValidationFile{Path: canaryPath, Mode: "100644", Bytes: int64(len(canary)), SHA256: sha256.Sum256(canary)})
 	slices.SortFunc(files, func(a, b ledger.ValidationFile) int { return strings.Compare(a.Path, b.Path) })
 	var total int64
 	for _, f := range files {

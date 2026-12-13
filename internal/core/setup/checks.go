@@ -9,6 +9,7 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 	"uuid"
 
@@ -117,6 +118,9 @@ func reviewChecks(ctx context.Context, services Services, state State, raw []byt
 			return err
 		}
 		checks, checkHash, err := ledger.LoadWorkspaceChecks(checkRaw)
+		if errors.Is(err, ledger.ErrUnsupportedValidation) {
+			return checksFailure("check_adapter_unsupported", "workspaces.checks_file", w.WorkspaceID, err)
+		}
 		if err != nil || checks.WorkspaceID != w.WorkspaceID {
 			return checksFailure("check_artifact_invalid", "workspaces.checks_file", w.WorkspaceID, err)
 		}
@@ -125,6 +129,9 @@ func reviewChecks(ctx context.Context, services Services, state State, raw []byt
 			return err
 		}
 		environments, envHash, err := ledger.LoadEnvironmentPolicy(envRaw)
+		if errors.Is(err, ledger.ErrUnsupportedValidation) {
+			return checksFailure("check_adapter_unsupported", "workspaces.environment_file", w.WorkspaceID, err)
+		}
 		if err != nil || environments.WorkspaceID != w.WorkspaceID {
 			return checksFailure("check_artifact_invalid", "workspaces.environment_file", w.WorkspaceID, err)
 		}
@@ -148,19 +155,19 @@ func reviewChecks(ctx context.Context, services Services, state State, raw []byt
 			add(body)
 		}
 		for _, check := range checks.Checks {
-			root := filepath.Join(w.DefiningRoot, filepath.FromSlash(check.WorkingDirectory))
 			for _, file := range check.DefiningFiles {
-				body, err := readDefiningFile(root, file)
+				body, err := readDefiningFile(w.DefiningRoot, file)
 				if err != nil {
 					return checksFailure("check_artifact_invalid", "checks.defining_files", w.WorkspaceID, err)
 				}
 				add(body)
 			}
-			if check.Canary.TemplateSHA256 != add(validation.CanaryTemplate()) {
+			template, err := validation.CanaryTemplate(check.Adapter, check.AdapterVersion)
+			if err != nil || check.Canary.TemplateSHA256 != add(template) {
 				return checksFailure("check_artifact_invalid", "checks.canary.template_sha256", w.WorkspaceID, nil)
 			}
 			if !slices.ContainsFunc(environments.Environments, func(e ledger.EnvironmentSpec) bool {
-				return e.EnvironmentID == check.EnvironmentID && e.ExecutableID == check.ExecutableID
+				return e.EnvironmentID == check.EnvironmentID && e.ExecutableID == check.ExecutableID && (check.Adapter == "python-unittest") == (e.Python != nil)
 			}) {
 				return checksFailure("check_artifact_invalid", "checks.environment_id", w.WorkspaceID, nil)
 			}
@@ -272,21 +279,41 @@ func validateChecksArtifacts(args checksActivationArguments, bodies map[ledger.D
 	}
 	for _, policy := range args.WorkspacePolicies {
 		checks, _, err := ledger.LoadWorkspaceChecks(bodies[policy.CheckPolicyHash])
+		if errors.Is(err, ledger.ErrUnsupportedValidation) {
+			return checksFailure("check_adapter_unsupported", "checks", policy.WorkspaceID, err)
+		}
 		if err != nil || checks.WorkspaceID != policy.WorkspaceID {
 			return checksFailure("check_artifact_invalid", "checks", policy.WorkspaceID, err)
 		}
 		envs, _, err := ledger.LoadEnvironmentPolicy(bodies[policy.EnvironmentPolicyHash])
+		if errors.Is(err, ledger.ErrUnsupportedValidation) {
+			return checksFailure("check_adapter_unsupported", "environment", policy.WorkspaceID, err)
+		}
 		if err != nil || envs.WorkspaceID != policy.WorkspaceID {
 			return checksFailure("check_artifact_invalid", "environment", policy.WorkspaceID, err)
 		}
 		for _, check := range checks.Checks {
 			if !slices.ContainsFunc(envs.Environments, func(e ledger.EnvironmentSpec) bool {
-				return e.EnvironmentID == check.EnvironmentID && e.ExecutableID == check.ExecutableID
+				return e.EnvironmentID == check.EnvironmentID && e.ExecutableID == check.ExecutableID && (check.Adapter == "python-unittest") == (e.Python != nil)
 			}) {
 				return checksFailure("check_artifact_invalid", "checks.environment_id", policy.WorkspaceID, nil)
 			}
-			if !bytes.Equal(bodies[check.Canary.TemplateSHA256], validation.CanaryTemplate()) {
+			template, err := validation.CanaryTemplate(check.Adapter, check.AdapterVersion)
+			if err != nil || !bytes.Equal(bodies[check.Canary.TemplateSHA256], template) {
 				return checksFailure("check_artifact_invalid", "checks.canary", policy.WorkspaceID, nil)
+			}
+			for _, env := range envs.Environments {
+				if env.EnvironmentID != check.EnvironmentID {
+					continue
+				}
+				for _, lock := range env.LockFiles {
+					path := filepath.ToSlash(filepath.Join(check.WorkingDirectory, lock.Path))
+					for _, pin := range check.DefiningFiles {
+						if strings.EqualFold(path, pin.Path) && (lock.SHA256 != pin.SHA256 || lock.Bytes != pin.Bytes) {
+							return checksFailure("check_artifact_invalid", "environment.lock_files", policy.WorkspaceID, nil)
+						}
+					}
+				}
 			}
 			for _, file := range check.DefiningFiles {
 				body, ok := bodies[file.SHA256]
@@ -303,7 +330,12 @@ func validateChecksArtifacts(args checksActivationArguments, bodies map[ledger.D
 				}
 			}
 			for _, digest := range []ledger.Digest{env.ToolchainManifestSHA256, env.DependencyManifestSHA256} {
-				got, err := ledger.LoadFileManifest(bytes.NewReader(bodies[digest]), MaxManifestRows, func(ledger.ValidationFile) error { return nil })
+				got, err := ledger.LoadFileManifest(bytes.NewReader(bodies[digest]), MaxManifestRows, func(ledger.ValidationFile) error {
+					if env.Python != nil && digest == env.DependencyManifestSHA256 {
+						return ledger.ErrInvalid
+					}
+					return nil
+				})
 				if err != nil || got != digest {
 					return checksFailure("check_artifact_invalid", "environment.manifest_sha256", policy.WorkspaceID, err)
 				}

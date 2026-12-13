@@ -47,6 +47,13 @@ func (r *Runner) preflight(a Attempt) error {
 }
 
 func (r *Runner) preflightPins(q ledger.ValidationAttemptQueued, c ledger.CheckSpec, e ledger.EnvironmentSpec) error {
+	adapter, err := AdapterDigest(q.RunnerSHA256, c.Adapter, c.AdapterVersion)
+	if err != nil {
+		return err
+	}
+	if (c.Adapter == "python-unittest") != (e.Python != nil) {
+		return ErrInvalid
+	}
 	if r == nil || !validID(q.ValidationID) || !validID(q.AttemptID) || !validID(q.RunID) || q.BindingSHA256 == (ledger.Digest{}) || c.ExecutableID != e.ExecutableID || c.EnvironmentID != e.EnvironmentID {
 		return ErrInvalid
 	}
@@ -62,10 +69,10 @@ func (r *Runner) preflightPins(q ledger.ValidationAttemptQueued, c ledger.CheckS
 	if err != nil {
 		return err
 	}
-	if sha256.Sum256(check) != q.CheckSHA256 || sha256.Sum256(env) != q.EnvironmentSHA256 || sha256.Sum256(inventory) != q.InventorySHA256 || q.AdapterSHA256 != AdapterDigest(q.RunnerSHA256) {
+	if sha256.Sum256(check) != q.CheckSHA256 || sha256.Sum256(env) != q.EnvironmentSHA256 || sha256.Sum256(inventory) != q.InventorySHA256 || q.AdapterSHA256 != adapter {
 		return ErrInvalid
 	}
-	if c.OutputBytes > r.limits.OutputBytes || c.Processes > r.limits.Processes || c.Processes > int64(^uint32(0)) || e.GOMAXPROCS > r.limits.CPUUnits || e.MemoryReservationBytes > r.limits.MemoryBytes || len(c.DefiningFiles)+1 > r.maxFiles {
+	if c.OutputBytes > r.limits.OutputBytes || c.Processes > r.limits.Processes || c.Processes > int64(^uint32(0)) || e.ValidationCPUUnits() > r.limits.CPUUnits || e.MemoryReservationBytes > r.limits.MemoryBytes || len(c.DefiningFiles)+1 > r.maxFiles {
 		return ErrInvalid
 	}
 	program, err := os.Executable()
@@ -96,13 +103,29 @@ func (r *Runner) Run(ctx context.Context, a Attempt, n Notices) (Result, error) 
 	if err := r.preflight(a); err != nil {
 		return result, err
 	}
-	args, err := goArguments(a.Check)
+	var args []string
+	var err error
+	switch a.Check.Adapter {
+	case "go-test-json":
+		args, err = goArguments(a.Check)
+	case "python-unittest":
+		if a.Check.WallMS > int64((1<<63-1)/time.Millisecond) {
+			err = ledger.ErrUnsupportedValidation
+		}
+	}
+	if err != nil {
+		return result, err
+	}
+	expectedTemplate, err := CanaryTemplate(a.Check.Adapter, a.Check.AdapterVersion)
 	if err != nil {
 		return result, err
 	}
 	template, err := r.store.ReadBody(ctx, a.Check.Canary.TemplateSHA256)
-	if err != nil || !bytes.Equal(template, CanaryTemplate()) || sha256.Sum256(template) != a.Check.Canary.TemplateSHA256 {
-		return result, fmt.Errorf("validation: environment_unavailable")
+	if err != nil || !bytes.Equal(template, expectedTemplate) || sha256.Sum256(template) != a.Check.Canary.TemplateSHA256 {
+		if a.Check.Adapter == "python-unittest" {
+			s.finish.Reason = "definition_unavailable"
+		}
+		return result, fmt.Errorf("validation: %s", s.finish.Reason)
 	}
 	dependencies, err := r.verifyEnvironment(ctx, a.Environment, a.DependencyRoot)
 	if err != nil {
@@ -133,6 +156,7 @@ func (r *Runner) Run(ctx context.Context, a Attempt, n Notices) (Result, error) 
 		s.finish.Reason, s.finish.InputIntegrity = prepared.reason, prepared.integrity
 		return result, err
 	}
+	args = prepared.args
 	canary, binding, nonceHash := prepared.canary, prepared.binding, prepared.nonceHash
 	pins, overlay, env := prepared.pins, prepared.overlay, prepared.env
 	integrity, manifest, metadata := prepared.integrity, prepared.manifest, prepared.metadata
@@ -164,7 +188,13 @@ func (r *Runner) Run(ctx context.Context, a Attempt, n Notices) (Result, error) 
 	}
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(a.Check.WallMS)*time.Millisecond)
 	defer cancel()
-	reducer := newGoReducer(a.Check, binding)
+	var reducer eventReducer
+	switch a.Check.Adapter {
+	case "go-test-json":
+		reducer = newGoReducer(a.Check, binding)
+	case "python-unittest":
+		reducer = newUnittestReducer(a.Check, binding, a.Environment.ToolchainVersion)
+	}
 	collection := &collection{limit: a.Check.OutputBytes - metadata, cancel: cancel, reducer: reducer}
 	var pid int
 	native, runErr := owner.Run(runCtx, gitprocess.Spec{Program: env.program, Args: args, Env: env.values, Dir: filepath.Join(export.Directory(), filepath.FromSlash(a.Check.WorkingDirectory)), Stdout: collectionWriter{collection, true}, Stderr: collectionWriter{collection, false}, Started: func(p int) {
@@ -219,9 +249,14 @@ func (r *Runner) Run(ctx context.Context, a Attempt, n Notices) (Result, error) 
 	} else if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 		stopReason = "timeout"
 	}
-	reconcileGo(reducer, f, stopReason, collection.overflow)
+	switch reducer := reducer.(type) {
+	case *goReducer:
+		reconcileGo(reducer, f, stopReason, collection.overflow)
+	case *unittestReducer:
+		reconcileUnittest(reducer, f, stopReason, collection.overflow)
+	}
 	f.Canary.CanarySHA256, f.Canary.NonceSHA256 = inputs.Started.CanarySHA256, nonceHash
-	if runErr != nil && !errors.Is(runErr, gitprocess.ErrExit) && stopReason == "" && s.safe {
+	if runErr != nil && !errors.Is(runErr, gitprocess.ErrExit) && stopReason == "" && s.safe && (a.Check.Adapter == "go-test-json" || !collection.overflow) {
 		f.Outcome, f.Reason = "incomplete", "invalid_output"
 	}
 	s.artifact("events", collection.stdout.Bytes(), native.IOJoined && !collection.overflow)
@@ -245,10 +280,19 @@ type preparedAttempt struct {
 	env                       environment
 	integrity, reason         string
 	metadata                  int64
+	args                      []string
+	plan                      *unittestPlan
 }
 
 func (r *Runner) prepareAttempt(ctx context.Context, root, subject string, a Attempt, dependencies []ledger.ValidationFile, args []string) (p preparedAttempt, err error) {
-	p.reason, p.integrity = "environment_unavailable", "unavailable"
+	p.reason, p.integrity, p.args = "environment_unavailable", "unavailable", args
+	if a.Check.Adapter == "python-unittest" {
+		cwd := filepath.Join(subject, filepath.FromSlash(a.Check.WorkingDirectory))
+		if _, state := verifyFiles(ctx, cwd, a.Environment.LockFiles, r.limits.MaterializedBytes); state != "verified" {
+			p.reason = "lock_changed"
+			return p, fmt.Errorf("validation: lock files %s", state)
+		}
+	}
 	p.canary, p.binding, p.nonceHash, err = makeCanary(a.Queued, a.Check)
 	if err != nil {
 		return p, err
@@ -258,7 +302,13 @@ func (r *Runner) prepareAttempt(ctx context.Context, root, subject string, a Att
 		p.reason = "definition_unavailable"
 		return p, err
 	}
-	p.env, err = r.prepareEnvironment(ctx, root, subject, a, dependencies)
+	switch a.Check.Adapter {
+	case "go-test-json":
+		p.env, err = r.prepareEnvironment(ctx, root, subject, a, dependencies)
+	case "python-unittest":
+		p.env, p.plan, err = preparePythonEnvironment(root, subject, a, p.binding, p.canary)
+		p.args = []string{"-I", "-S", "-B", "-u", filepath.Join(root, "driver.py"), filepath.Join(root, "plan.json")}
+	}
 	if err != nil {
 		return p, err
 	}
@@ -274,7 +324,8 @@ func (r *Runner) prepareAttempt(ctx context.Context, root, subject string, a Att
 		Argv             []string           `json:"argv"`
 		WorkingDirectory string             `json:"working_directory"`
 		Environment      []concreteVariable `json:"environment"`
-	}{1, append([]string{p.env.program}, args...), filepath.Join(subject, filepath.FromSlash(a.Check.WorkingDirectory)), p.env.variables})
+		Plan             *unittestPlan      `json:"plan,omitempty"`
+	}{1, append([]string{p.env.program}, p.args...), filepath.Join(subject, filepath.FromSlash(a.Check.WorkingDirectory)), p.env.variables, p.plan})
 	if err != nil {
 		return p, err
 	}
@@ -321,13 +372,18 @@ func (r *Runner) materializationBudget(ctx context.Context, root string) error {
 	})
 }
 
+type eventReducer interface {
+	write([]byte)
+	finish()
+}
+
 type collection struct {
 	mu               sync.Mutex
 	stdout, stderr   bytes.Buffer
 	limit, used      int64
 	overflow, sealed bool
 	cancel           context.CancelFunc
-	reducer          *goReducer
+	reducer          eventReducer
 }
 
 type collectionWriter struct {

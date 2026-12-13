@@ -133,6 +133,9 @@ func (s *Service) validationPreflightDefinition(ctx context.Context, ids submiss
 		return plan, validationRefuse("unavailable", "definition_unavailable", "workspace_id")
 	}
 	checks, _, err := ledger.LoadWorkspaceChecks(body)
+	if errors.Is(err, ledger.ErrUnsupportedValidation) {
+		return plan, validationRefuse("unavailable", "unsupported_adapter", "workspace_id")
+	}
 	if err != nil || checks.WorkspaceID != selector.WorkspaceID {
 		return plan, validationRefuse("unavailable", "definition_unavailable", "workspace_id")
 	}
@@ -155,6 +158,9 @@ func (s *Service) validationPreflightDefinition(ctx context.Context, ids submiss
 		return plan, validationRefuse("unavailable", "environment_unavailable", "workspace_id")
 	}
 	environments, _, err := ledger.LoadEnvironmentPolicy(body)
+	if errors.Is(err, ledger.ErrUnsupportedValidation) {
+		return plan, validationRefuse("unavailable", "unsupported_adapter", "workspace_id")
+	}
 	if err != nil || environments.WorkspaceID != selector.WorkspaceID {
 		return plan, validationRefuse("unavailable", "environment_unavailable", "workspace_id")
 	}
@@ -185,10 +191,10 @@ func (s *Service) validationPreflightDefinition(ctx context.Context, ids submiss
 		if check.CheckID == "" {
 			return plan, validationRefuse("unavailable", "definition_unavailable", id)
 		}
-		if environment.EnvironmentID == "" {
+		if environment.EnvironmentID == "" || (check.Adapter == "python-unittest") != (environment.Python != nil) {
 			return plan, validationRefuse("unavailable", "environment_unavailable", check.EnvironmentID)
 		}
-		if check.OutputBytes > plan.resources.OutputBytes || check.Processes > plan.resources.Processes || environment.MemoryReservationBytes > plan.resources.MemoryBytes || environment.GOMAXPROCS > plan.resources.CPUUnits {
+		if check.OutputBytes > plan.resources.OutputBytes || check.Processes > plan.resources.Processes || environment.MemoryReservationBytes > plan.resources.MemoryBytes || environment.ValidationCPUUnits() > plan.resources.CPUUnits {
 			return plan, validationRefuse("unavailable", "capacity_exceeded", id)
 		}
 		refs := []ledger.Digest{check.Canary.TemplateSHA256, environment.ToolchainManifestSHA256, environment.DependencyManifestSHA256}
@@ -223,7 +229,11 @@ func (s *Service) validationPreflightDefinition(ctx context.Context, ids submiss
 		checkBytes, _ := check.CheckPreimage()
 		environmentBytes, _ := plan.environments[i].EnvironmentPreimage()
 		inventory, _ := check.InventoryPreimage()
-		plan.attempts = append(plan.attempts, ledger.ValidationAttemptQueued{Ordinal: int64(i + 1), Subject: plan.request.Subject, CheckSHA256: ledger.Digest(sha256.Sum256(checkBytes)), EnvironmentSHA256: ledger.Digest(sha256.Sum256(environmentBytes)), InventorySHA256: ledger.Digest(sha256.Sum256(inventory)), RunnerSHA256: runner, AdapterSHA256: validation.AdapterDigest(runner)})
+		adapter, err := validation.AdapterDigest(runner, check.Adapter, check.AdapterVersion)
+		if err != nil {
+			return plan, validationRefuse("unavailable", "unsupported_adapter", check.CheckID)
+		}
+		plan.attempts = append(plan.attempts, ledger.ValidationAttemptQueued{Ordinal: int64(i + 1), Subject: plan.request.Subject, CheckSHA256: ledger.Digest(sha256.Sum256(checkBytes)), EnvironmentSHA256: ledger.Digest(sha256.Sum256(environmentBytes)), InventorySHA256: ledger.Digest(sha256.Sum256(inventory)), RunnerSHA256: runner, AdapterSHA256: adapter})
 		if retained != nil {
 			q := plan.attempts[len(plan.attempts)-1]
 			if q.CheckSHA256 != retained.CheckSHA256 || q.EnvironmentSHA256 != retained.EnvironmentSHA256 || q.InventorySHA256 != retained.InventorySHA256 {

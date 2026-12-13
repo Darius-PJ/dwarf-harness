@@ -68,13 +68,21 @@ func (r *Runner) verifyEnvironment(ctx context.Context, spec ledger.EnvironmentS
 	if !found {
 		return nil, ledger.ErrInvalid
 	}
-	info, err := buildinfo.ReadFile(path)
-	if err != nil || info.GoVersion != spec.ToolchainVersion {
-		return nil, ledger.ErrUnsupportedValidation
+	if spec.Python == nil {
+		info, err := buildinfo.ReadFile(path)
+		if err != nil || info.GoVersion != spec.ToolchainVersion {
+			return nil, ledger.ErrUnsupportedValidation
+		}
 	}
 	files, err := r.manifest(ctx, spec.DependencyManifestSHA256)
 	if err != nil {
 		return nil, err
+	}
+	if spec.Python != nil {
+		if len(files) != 0 {
+			return nil, ledger.ErrUnsupportedValidation
+		}
+		return files, nil
 	}
 	if err := verifyTree(ctx, dependencies, files, r.maxFiles); err != nil {
 		return nil, err
