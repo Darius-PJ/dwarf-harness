@@ -205,14 +205,28 @@ func (s *Service) finalize(ctx context.Context, requestID, generationID uuid.UUI
 	if !validID(generationID) {
 		return RequestState{}, ErrInvalid
 	}
-	return s.finalizeRequest(ctx, requestID, generationID, false)
+	return s.finalizeRequest(ctx, requestID, generationID, false, nil)
 }
 
 func (s *Service) noChange(ctx context.Context, requestID uuid.UUID) (RequestState, error) {
-	return s.finalizeRequest(ctx, requestID, uuid.UUID{}, true)
+	return s.finalizeRequest(ctx, requestID, uuid.UUID{}, true, nil)
 }
 
-func (s *Service) finalizeRequest(ctx context.Context, requestID, generationID uuid.UUID, onlyNoChange bool) (state RequestState, err error) {
+// CompletePromotion consumes durable validation facts for a native leader. A
+// zero validation ID permits only the existing equal-tree no-change path.
+func (s *Service) CompletePromotion(ctx context.Context, requestID, generationID, validationID uuid.UUID, requestedSequence uint64) (RequestState, error) {
+	if !validID(requestID) || !validID(generationID) || validationID != (uuid.UUID{}) && (!validID(validationID) || requestedSequence == 0) {
+		return RequestState{}, ErrInvalid
+	}
+	return s.finalizeRequest(ctx, requestID, generationID, validationID == (uuid.UUID{}), &promotionCompletion{validationID, requestedSequence})
+}
+
+type promotionCompletion struct {
+	validationID      uuid.UUID
+	requestedSequence uint64
+}
+
+func (s *Service) finalizeRequest(ctx context.Context, requestID, generationID uuid.UUID, onlyNoChange bool, completion *promotionCompletion) (state RequestState, err error) {
 	if err := s.start(); err != nil {
 		return state, err
 	}
@@ -221,7 +235,7 @@ func (s *Service) finalizeRequest(ctx context.Context, requestID, generationID u
 	r, exists := s.requests[requestID]
 	commonDir := s.workspaces[r.admission.WorkspaceID].CommonDir
 	s.mu.Unlock()
-	if !exists {
+	if !exists || (completion != nil) != r.native {
 		return state, ErrInvalid
 	}
 	unlock, err := s.lockTrain(ctx, r.admission.WorkspaceID)
@@ -263,7 +277,7 @@ func (s *Service) finalizeRequest(ctx context.Context, requestID, generationID u
 		return r.state, &UnavailableError{Reason: "predecessor_not_current"}
 	}
 	if g.DerivedTree == tree {
-		released, err = s.noChangeLocked(ctx, r, witness)
+		released, err = s.noChangeLocked(ctx, w, r, witness, completion)
 		return r.state, err
 	}
 	if onlyNoChange {
@@ -297,6 +311,14 @@ func (s *Service) finalizeRequest(ctx context.Context, requestID, generationID u
 	s.finalizeStep("intent")
 	s.mu.Lock()
 	intent.ActivationRecordHash, err = s.guardActivationIntentLocked(w.ID)
+	if err == nil && completion != nil {
+		var ended bool
+		intent.ValidationWitness, released, ended, err = s.promotionGateLocked(ctx, w, r, *completion, intent.ActivationRecordHash)
+		if ended || err != nil {
+			s.mu.Unlock()
+			return r.state, err
+		}
+	}
 	if err == nil {
 		payload, err = intent.Encode()
 	}
@@ -339,7 +361,7 @@ func (s *Service) finalizeRequest(ctx context.Context, requestID, generationID u
 	return r.state, err
 }
 
-func (s *Service) noChangeLocked(ctx context.Context, r requestState, witness acceptedWitness) (map[string]retainedRef, error) {
+func (s *Service) noChangeLocked(ctx context.Context, w workspaceState, r requestState, witness acceptedWitness, completion *promotionCompletion) (map[string]retainedRef, error) {
 	s.finalizeStep("no_change")
 	g := r.generation
 	p := ledger.PromotionNoChange{RequestID: r.admission.RequestID, GenerationID: g.GenerationID, PredecessorWitnessSeq: int64(witness.sequence), PredecessorCommit: g.PredecessorCommit, PredecessorTree: g.PredecessorTree}
@@ -352,7 +374,25 @@ func (s *Service) noChangeLocked(ctx context.Context, r requestState, witness ac
 		return nil, err
 	}
 	drafts := []ledger.Draft{{Type: ledger.TypePromotionNoChange, TypeVersion: 1, Actor: ledger.ActorCore, ContextID: r.admission.ContextID, Payload: payload}, unpin}
-	return s.finishFinalization(ctx, r.admission.WorkspaceID, drafts, []uuid.UUID{r.admission.RequestID})
+	if completion == nil || completion.validationID == (uuid.UUID{}) {
+		return s.finishFinalization(ctx, r.admission.WorkspaceID, drafts, []uuid.UUID{r.admission.RequestID})
+	}
+	// Even an equal tree cannot ignore a nonzero run supplied by its caller.
+	s.mu.Lock()
+	activation, err := s.guardActivationIntentLocked(w.ID)
+	var released map[string]retainedRef
+	var ended bool
+	if err == nil {
+		_, released, ended, err = s.promotionGateLocked(ctx, w, r, *completion, activation)
+	}
+	if err == nil && !ended {
+		released, err = s.finishFinalizationLocked(ctx, w.ID, drafts, []uuid.UUID{r.admission.RequestID})
+	}
+	s.mu.Unlock()
+	if err == nil {
+		s.finalizeStep("release")
+	}
+	return released, err
 }
 
 func (s *Service) finishFinalization(ctx context.Context, workspaceID uuid.UUID, drafts []ledger.Draft, ended []uuid.UUID) (map[string]retainedRef, error) {
@@ -427,10 +467,30 @@ type promotionRecovery struct {
 	IntentID              uuid.UUID
 }
 
+// PromotionRecoveryResult names every request ended by this recovery call,
+// including failed dependents. PendingRequestID identifies retained work.
+type PromotionRecoveryResult struct {
+	Ended            []RequestState
+	PendingRequestID uuid.UUID
+	Pending          string
+	IntentID         uuid.UUID
+}
+
+// ReconcilePromotions uses only Open's private native writer-fence certificate.
+// It never executes validation or issues a canonical compare-and-swap.
+func (s *Service) ReconcilePromotions(ctx context.Context, workspaceID uuid.UUID) (result PromotionRecoveryResult, err error) {
+	_, err = s.reconcilePromotionPhase(ctx, workspaceID, nil, &result)
+	return result, err
+}
+
 // reconcilePromotions is bookkeeping, never execution restart. Open supplies
 // the pre-intent work set; an unresolved intent can be revisited after a missing
 // prerequisite is restored. A completed phase without an intent does nothing.
-func (s *Service) reconcilePromotions(ctx context.Context, workspaceID uuid.UUID, writers *writerQuiescence) (result promotionRecovery, err error) {
+func (s *Service) reconcilePromotions(ctx context.Context, workspaceID uuid.UUID, writers *writerQuiescence) (promotionRecovery, error) {
+	return s.reconcilePromotionPhase(ctx, workspaceID, writers, nil)
+}
+
+func (s *Service) reconcilePromotionPhase(ctx context.Context, workspaceID uuid.UUID, writers *writerQuiescence, report *PromotionRecoveryResult) (result promotionRecovery, err error) {
 	if err := s.start(); err != nil {
 		return result, err
 	}
@@ -444,11 +504,32 @@ func (s *Service) reconcilePromotions(ctx context.Context, workspaceID uuid.UUID
 	}
 	s.mu.Lock()
 	w := s.workspaces[workspaceID]
+	w.revisions = cloneRevisions(w.revisions)
 	phase := s.recoveryPending[workspaceID]
 	intent, hasIntent := s.intents[workspaceID]
+	before := append([]uuid.UUID(nil), s.trains[workspaceID]...)
+	certified := s.promotionFence != nil
 	s.mu.Unlock()
 	released := make(map[string]retainedRef)
 	defer func() {
+		if report != nil {
+			s.mu.Lock()
+			for _, id := range before {
+				r := s.requests[id]
+				if r.ending != "" {
+					report.Ended = append(report.Ended, r.state)
+				}
+			}
+			report.Pending, report.IntentID = result.Pending, result.IntentID
+			if result.Pending != "" {
+				if hasIntent {
+					report.PendingRequestID = intent.RequestID
+				} else if len(before) != 0 {
+					report.PendingRequestID = before[0]
+				}
+			}
+			s.mu.Unlock()
+		}
 		unlock()
 		for ref, retained := range released {
 			_, _, _ = s.git.repository(context.WithoutCancel(ctx), s.colony, w.CommonDir, nil, []int{0}, "update-ref", "-d", "--end-of-options", ref, retained.object)
@@ -461,7 +542,10 @@ func (s *Service) reconcilePromotions(ctx context.Context, workspaceID uuid.UUID
 	if hasIntent {
 		result.IntentID = intent.IntentID
 		s.mu.Lock()
-		proven := s.writersQuiescent(workspaceID, writers)
+		proven := certified
+		if report == nil && !s.requests[intent.RequestID].native {
+			proven = s.writersQuiescent(workspaceID, writers)
+		}
 		s.mu.Unlock()
 		if !proven {
 			pending = &UnavailableError{Reason: "writer_unfenced"}
@@ -528,8 +612,13 @@ func (s *Service) reconcilePromotions(ctx context.Context, workspaceID uuid.UUID
 }
 
 func (s *Service) reconcileIntent(ctx context.Context, w workspaceState, intent ledger.FinalizationIntended) (map[string]retainedRef, bool, error) {
-	if err := s.integrationReady(ctx, w); err != nil {
-		return nil, false, err
+	s.mu.Lock()
+	r := s.requests[intent.RequestID]
+	s.mu.Unlock()
+	if !r.native {
+		if err := s.integrationReady(ctx, w); err != nil {
+			return nil, false, err
+		}
 	}
 	if err := s.canonicalPreflight(ctx, w, intent.PredecessorCommit, intent.TargetCommit, intent.TargetTree); err != nil {
 		return nil, false, err
@@ -538,9 +627,6 @@ func (s *Service) reconcileIntent(ctx context.Context, w workspaceState, intent 
 	if err != nil {
 		return nil, false, err
 	}
-	s.mu.Lock()
-	r := s.requests[intent.RequestID]
-	s.mu.Unlock()
 	switch {
 	case commit == intent.PredecessorCommit && tree == intent.PredecessorTree:
 		s.mu.Lock()
@@ -552,6 +638,11 @@ func (s *Service) reconcileIntent(ctx context.Context, w workspaceState, intent 
 		s.mu.Unlock()
 		return refs, false, err
 	case commit == intent.TargetCommit && tree == intent.TargetTree:
+		if r.native {
+			if err := s.recoverPromotionProof(ctx, w, r, intent); err != nil {
+				return nil, false, err
+			}
+		}
 		s.finalizeStep("durability")
 		if err := s.hardenCanonicalStorage(ctx, w, intent.TargetCommit, intent.TargetTree); err != nil {
 			return nil, false, err
@@ -639,6 +730,9 @@ func (s *Service) applyFinalizationRecord(drafts []ledger.Draft, at int, seq uin
 	next := old
 	switch d.Type {
 	case ledger.TypeFinalizationIntended:
+		if old.native && intent.ValidationWitness == nil {
+			return errors.New("native intent requires a validation witness")
+		}
 		if unresolved || old.intent != nil || s.usedIntents[intent.IntentID] || intent.TargetCommit != g.DerivedCommit || intent.TargetTree != g.DerivedTree {
 			return errors.New("intent repeats, overlaps or differs from generation")
 		}

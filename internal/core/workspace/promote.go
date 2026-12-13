@@ -3,22 +3,53 @@ package workspace
 import (
 	"context"
 	"os"
+	"uuid"
 )
 
-// RequestPromotion returns an admitted ID's state, or checks a new request
-// through reservation and availability. C2's no_validator is unconditional:
-// this call never captures, appends, queues, retries or changes a ref.
+// RequestPromotion returns an admitted ID's state or admits one native request.
+// Without Native it refuses no_validator, without capture or admission.
 func (s *Service) RequestPromotion(ctx context.Context, r Request) (RequestState, error) {
 	if err := s.start(); err != nil {
 		return RequestState{}, err
 	}
 	defer s.ops.Done()
-	_, token, state, err := s.beginRequest(ctx, r)
+	plan, token, state, err := s.beginRequest(ctx, r)
 	if err != nil || token == nil {
 		return state, err
 	}
-	defer token.release()
-	return RequestState{}, &UnavailableError{Reason: "no_validator"}
+	if r.Native == nil {
+		token.release()
+		return RequestState{}, &UnavailableError{Reason: "no_validator"}
+	}
+	return s.admit(ctx, plan, token)
+}
+
+// PromotionSnapshot contains copied record facts for Core's coordinator.
+// It is not a disclosure authorization or a validation verdict.
+type PromotionSnapshot struct {
+	State           RequestState
+	Native          bool
+	GenerationID    uuid.UUID
+	IntentPending   bool
+	RecoveryPending bool
+}
+
+// PromotionState reads an admitted request without Git, bodies or validation.
+func (s *Service) PromotionState(requestID uuid.UUID) (PromotionSnapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.usableLocked(); err != nil {
+		return PromotionSnapshot{}, err
+	}
+	r, ok := s.requests[requestID]
+	if !ok {
+		return PromotionSnapshot{}, ErrUnknownRequest
+	}
+	result := PromotionSnapshot{State: r.state, Native: r.native, IntentPending: r.intent != nil && r.ending == "", RecoveryPending: s.recoveryPending[r.admission.WorkspaceID]}
+	if r.generation != nil {
+		result.GenerationID = r.generation.GenerationID
+	}
+	return result, nil
 }
 
 func (s *Service) workspaceReady(ctx context.Context, w workspaceState) error {

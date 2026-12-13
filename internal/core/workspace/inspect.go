@@ -9,6 +9,7 @@ import (
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger/appender"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/ledgerstore"
 )
 
 var errInspectionReadOnly = errors.New("workspace: inspection is read-only")
@@ -24,6 +25,9 @@ type inspectionStore struct{ inspectionReader }
 
 func (inspectionStore) Append(context.Context, []ledger.Draft) (appender.Committed, error) {
 	return appender.Committed{}, errInspectionReadOnly
+}
+func (inspectionStore) SubmitAt(context.Context, uint64, ledger.Draft, []ledger.Draft) (ledgerstore.Receipt, error) {
+	return ledgerstore.Receipt{}, errInspectionReadOnly
 }
 func (inspectionStore) PublishBody(context.Context, io.Reader) (ledger.Digest, int64, error) {
 	return ledger.Digest{}, 0, errInspectionReadOnly

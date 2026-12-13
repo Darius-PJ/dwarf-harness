@@ -526,7 +526,10 @@
 // after closure and restart. Changed bindings give ErrRequestMismatch. An ID
 // being admitted gives request_in_flight immediately. Other refusals consume no
 // ID and write nothing. RequestState exposes only the context's own submission,
-// lineage, checkpoint, failed local request and terminal conflict report.
+// lineage, checkpoint, failed local request and terminal conflict report. A
+// rejected validation adds FailureOutcome, Reason and ValidationID. PromotionState
+// is record-only: it adds Native, the current GenerationID, IntentPending and
+// RecoveryPending, and gives ErrUnknownRequest for an unknown admitted ID.
 //
 // The latest admitted request is the scratch's head. A root has no prior head;
 // a successor names the unfailed head and keeps its lineage at checkpoint n+1.
@@ -542,9 +545,12 @@
 // head, then reserves exclusion, checkpoint slot and bytes. Under the exclusion
 // it rechecks usability, scratch and head before availability or capture.
 // Availability proceeds through Git, pinned inputs, workspace, scratch and
-// anchor. RequestPromotion then unconditionally returns no_validator, with no
-// seam a test could satisfy, and releases without retaining a slot. It never
-// captures, records or moves refs.
+// anchor. With nil Request.Native, RequestPromotion returns no_validator and
+// releases without retaining a slot, capture or record. Native holds an ephemeral
+// PromotionAuthorization: the exact schema-13 submission and a Preflight callback.
+// It is never stored or compared. A native producer must be owner and bind the
+// submission's context, workspace, head and restart to the request. Core checks
+// the command origin, expected revision and F7 binding; workspace does not.
 //
 // # Admission
 //
@@ -558,6 +564,24 @@
 // and retains the ref for Open. Only acknowledgement transfers the slot with
 // keepSlot, under the service lock. Endings free each slot once after their
 // acknowledgement; Open restores counts, never checking the current K policy.
+//
+// Native admission shares that capture and publication. Its single commit is
+// [ledger.command, promotion_admitted, body_pin, promotion_receipt]. RequestID
+// is the command ID. Command and receipt carry the owner, full origin and that
+// operation ID, with no turn or body refs. Admission and pin retain F2-06's
+// envelopes. The exact PromotionSubmission.Encode bytes supply the digest.
+//
+// After capture, up to three plans call Preflight without mu, train or pool
+// locks. Under mu only in-memory checks, head/provenance planning and tentative
+// replay precede SubmitAt(T): the command is T+1 and admission T+2. ErrTailMoved
+// rolls the projection back and retries without recapture; a third moved tail
+// returns busy ledger_tail. Refusals release capture and reservation; a callback
+// error is returned unchanged when cleanup succeeds. ErrCommandMismatch becomes
+// ErrRequestMismatch. Uncertain/poisoned writes retain capture for replay and
+// poison the service. A Duplicate never installs tentative state: release it
+// and return the original equal-binding request. If the ledger's original is
+// missing from the projection, ErrPoisoned wraps InconsistentError at its first
+// sequence. Success transfers the slot and records the acknowledged admission.
 //
 // # The train and generations
 //
@@ -579,6 +603,11 @@
 // their manifests in ending order, never their conflict reports. Surviving
 // foreign lineages rebuild over changed predecessors; they are not ended.
 // A repeated integrate with nothing to do records nothing and runs no merge.
+// PreparePromotion shares the derivation body but prepares only train[0]. It
+// returns a copied State, current Generation and NoChange tree-equality fact.
+// An empty train returns a zero request ID; blocked work returns its existing
+// cause. No later request receives a generation until the leader ends. The
+// windowed integrate entrance remains unexported for mechanical tests.
 //
 // One journalled rule set checks F2-06 at append and Open: bindings, identities,
 // lineage/head/baseline, historical input digests, format-sized Git IDs,
@@ -590,11 +619,11 @@
 //
 // # Mechanical finalization (F2-08, frozen D123)
 //
-// finalize and noChange are unexported and package-test-only until C4; the
-// product's unconditional no_validator is unchanged. Under lockTrain they bind
-// the leading live request, its current clean generation and successful local
-// parent. The latest promotion_accepted is the workspace's witness; subsequent
-// canonical predecessors must match its sequence, commit and tree. A generation
+// finalize and noChange remain unexported for receipt-less package tests;
+// RequestPromotion with nil authorization still answers no_validator. Under
+// lockTrain they bind the leading live request, its current clean generation and
+// successful local parent. The latest promotion_accepted is the workspace's
+// witness; subsequent canonical predecessors must match its sequence, commit and tree. A generation
 // built over a train predecessor stays current when that exact generation has
 // since become the latest accepted witness. A main moved outside that witness
 // blocks publication rather than reanchoring.
@@ -651,6 +680,92 @@
 // No path retries update-ref, capture, integration or validation. Completed
 // bookkeeping without an unresolved intent is a no-op. This conditional C2
 // proof does not fence unknown processes or grandchildren; that belongs to C10.
+//
+// # Native finalization (F2-20, frozen D196)
+//
+// CompletePromotion takes request, current generation and validation IDs plus
+// the validation.requested sequence, never a supplied verdict or preflight.
+// A zero validation ID permits only the existing equal-tree no-change path;
+// otherwise not_no_change leaves it live. A nonzero run is gated even for an
+// equal tree. Changed trees share the mechanical preflights, intent, CAS,
+// durability and acceptance path, including its finalizeStep boundaries.
+//
+// The one F4-17 v1 consumer reads only the named run: requested, queued, started,
+// finished, evidence and ended. Completion starts After=requestedSequence-2,
+// the boundary before its command; it verifies the first returned commit starts
+// at requestedSequence-1 and the requested record there has the named ID.
+// A bad locator, including ErrCursor, poisons with InconsistentError. Recovery
+// starts at the log's beginning. Both physically read complete commits through
+// the durable tail, logically bound by the run's ending or recovery witness.
+// Recovery stops at the first commit whose Last reaches the witness sequence;
+// records above that sequence never count. EOF before the bound is inconsistent.
+// This commit alignment is required because Reader rejects inside-commit cursors.
+//
+// Passing requires the live leader's clean current generation, successful local
+// parent and accepted predecessor at main; a promotion trigger bound to its
+// admission sequence/hash and context; field-for-field descriptor equality;
+// no incident or reproduction plan; the current activation hash; exactly one
+// ordered attempt per active required check, with each adapter's CheckPreimage
+// digest (Go and Python alike); a start and frozen passed finish for each; and a
+// finished ending with no unlaunched checks and one matching, earlier evidence
+// per attempt. Each evidence binds validation, subject, check and binding digest,
+// includes that attempt, and is passed with positive passes and no failures.
+// No visibility, display Gate, midturn_* record, another run's facts or evidence
+// after the ending can satisfy this gate. Descriptor construction and source
+// lookup are shared with ResolveValidationSubject, never a nested resolver call.
+//
+// Verdict order: changed activation is held requirements_changed without an
+// append, even for a failed old run; no ending is validation_pending; complete
+// proof passes; a finished required failure rejects validation_failed with
+// required_check_failed; other nonpassing proof rejects validation_unavailable.
+// cancelled is renamed validation_cancelled. Other ending outcomes interrupted
+// and unavailable pass through. For a finished nonpassing attempt, its reason
+// passes through: required_skipped, no_execution, terminal_missing, cached_output,
+// invalid_output, canary_passed, canary_missing, canary_ambiguous, canary_unbound,
+// exit_mismatch, input_changed, input_missing, integrity_unavailable, build_failed,
+// environment_unavailable, definition_unavailable, launch_failed, timeout,
+// promotion_cancelled, interrupted, superseded, authority_lost, shutdown,
+// recovery_pending, eligibility_held, lock_changed, runtime_mismatch,
+// unittest_load_error, unittest_fixture_error, unittest_runner_error,
+// output_truncated and subject_unavailable; cancelled is renamed as above.
+// required_passed is success, not a refusal; required_failed maps to
+// required_check_failed only for the finished required-failure verdict. Flaky,
+// inconclusive or other nonpassing evidence without its own reason uses
+// validation_nonpassing; absent/incomplete bound proof uses evidence_unavailable.
+// Any passed-through reason must match [a-z][a-z0-9_]* in at most 64 bytes;
+// otherwise it becomes validation_nonpassing, never success.
+//
+// Completion owns ops then lockTrain. Git preflights run without mu; the gate,
+// active-policy body read, guardActivationIntentLocked, activation comparison,
+// witness/intent encoding and intent append share one mu section. No agents
+// callback or lock is taken. After unlocking mu, the existing guarded update,
+// hardening and acceptance run; only terminal acknowledgement frees slots.
+// The train unlock precedes retained-ref release. Rejection uses the same
+// ending/suffix/unpin machinery, with core actor and the request context.
+//
+// Replay classifies native requests only by the trailing receipt and enforces
+// its four-record shape, identities and digest. Other ledger.command records
+// remain outside workspace's rules. A native intent must carry its validation
+// witness, but Open never joins F4 proof or builds a validation projection.
+// validation_failed and validation_unavailable replay as rejected; the latter
+// permits absent generation and validation IDs. Earlier conflict,
+// dependency_failed, cancelled and interrupted refuse reason/validation members;
+// unknown outcomes remain unknown_failure. Producers record both activation
+// hash and validation witness on every native intent.
+//
+// ReconcilePromotions takes no caller proof. Only successful non-inspection Open
+// can mint its private certificate from the real exclusive store, process-root
+// ownership, supported tree proof and positive reconciliation of every prior
+// Git run, with nothing unconfirmed. Unsupported tree proof mints none; an
+// unresolved intent remains writer_unfenced. Native target-tip bookkeeping
+// re-reads the recorded witness and activation hashes through the same consumer:
+// no current checks, bodies, settings, engine or read authority. Missing proof
+// leaves proof_unavailable. Old main ends interrupted; a third main stays
+// finalization_pending; neither issues a canonical update. The result names
+// every ended request (including dependent suffixes) and any pending request
+// with its cause. Repeated completed reconciliation writes nothing. Pre-intent
+// interruptions use only Open's recoveryPending phase; Close appends nothing.
+// The private reconcilePromotions retains its cooperative test proof.
 //
 // # Request retention and replay sweep
 //
@@ -741,7 +856,8 @@
 // Close drains operations, logical writers and outstanding physical leases,
 // rejects later service calls with ErrClosed, and is idempotent. Existing writers
 // may still finish their leased tools and observation while shutdown waits.
-// The host closes the store separately.
+// Close appends no pre-intent promotion ending; the next Open marks it for
+// explicit ReconcilePromotions bookkeeping. The host closes the store separately.
 // appender.ErrUncertain or appender.ErrPoisoned poisons the service: every later
 // call except Close returns ErrPoisoned. Recovery requires the host to recover
 // the store and open a new service, never an in-memory guess about a commit.
@@ -759,8 +875,8 @@
 //
 // RequestActivation, ReplaceActivation and CancelActivation are owner commands;
 // ActivationStatus and ActivePolicy are inert owner-only views. Actor states
-// authority, authenticated by C3. C2 still answers no_validator after activation:
-// retained check and environment bodies have identity, not executable meaning.
+// authority, authenticated by C3. A nil promotion authorization still answers
+// no_validator after activation. Activation alone does not execute checks.
 // No activation path admits promotion, takes a train lock or performs Git work.
 // AdvanceActivation evaluates that native guard once; inspection mode refuses.
 //

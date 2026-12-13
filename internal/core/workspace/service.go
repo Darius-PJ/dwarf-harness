@@ -18,10 +18,12 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger/appender"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/gitprocess"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/ledgerstore"
 )
 
 type workspaceStore interface {
 	appender.Appender
+	SubmitAt(context.Context, uint64, ledger.Draft, []ledger.Draft) (ledgerstore.Receipt, error)
 	PublishBody(context.Context, io.Reader) (ledger.Digest, int64, error)
 	ReadBody(context.Context, ledger.Digest) ([]byte, error)
 	LogDir() string
@@ -98,6 +100,7 @@ type Service struct {
 	witnesses                       map[uuid.UUID]acceptedWitness
 	usedIntents                     map[uuid.UUID]bool
 	recoveryPending                 map[uuid.UUID]bool
+	promotionFence                  *promotionRecoveryCertificate
 	activations                     map[uuid.UUID]activationState
 	activationInFlight              map[uuid.UUID]bool
 	activationIdentities            map[uuid.UUID]bool
@@ -268,12 +271,15 @@ func openServiceMode(ctx context.Context, store workspaceStore, colonyDir string
 	}
 	report = s.reconcile(ctx)
 	report.ProcessClosures = s.processClosures(reconciled)
+	if _, realStore := store.(*ledgerstore.Store); realStore {
+		s.mintPromotionFence(reconciled)
+	}
 	opened = true
 	return s, report, nil
 }
 
 func workspaceConsumption() ledger.Consumption {
-	return ledger.Consumption{ledger.TypeWorkspaceRegistered: {1}, ledger.TypeCaptureInputsPinned: {1}, ledger.TypeScratchCreated: {1}, ledger.TypeScratchClosed: {1}, ledger.TypeScratchChanged: {1}, ledger.TypeScratchMergeBack: {1}, ledger.TypeBodyPin: {1}, ledger.TypeBodyUnpin: {1}, ledger.TypePromotionAdmitted: {1}, ledger.TypeGenerationDerived: {1}, ledger.TypePromotionFailed: {1}, ledger.TypeFinalizationIntended: {1}, ledger.TypePromotionAccepted: {1}, ledger.TypePromotionNoChange: {1}, ledger.TypePolicyActivationRequested: {1}, ledger.TypePolicyActivationHoldChanged: {1}, ledger.TypePolicyActivationEnded: {1}, ledger.TypePolicyActivated: {1}}
+	return ledger.Consumption{ledger.TypeCommand: {1}, ledger.TypePromotionReceipt: {1}, ledger.TypeWorkspaceRegistered: {1}, ledger.TypeCaptureInputsPinned: {1}, ledger.TypeScratchCreated: {1}, ledger.TypeScratchClosed: {1}, ledger.TypeScratchChanged: {1}, ledger.TypeScratchMergeBack: {1}, ledger.TypeBodyPin: {1}, ledger.TypeBodyUnpin: {1}, ledger.TypePromotionAdmitted: {1}, ledger.TypeGenerationDerived: {1}, ledger.TypePromotionFailed: {1}, ledger.TypeFinalizationIntended: {1}, ledger.TypePromotionAccepted: {1}, ledger.TypePromotionNoChange: {1}, ledger.TypePolicyActivationRequested: {1}, ledger.TypePolicyActivationHoldChanged: {1}, ledger.TypePolicyActivationEnded: {1}, ledger.TypePolicyActivated: {1}}
 }
 
 func validID(id uuid.UUID) bool   { return id[6]>>4 == 7 && id[8]&0xc0 == 0x80 }

@@ -20,6 +20,15 @@ type Request struct {
 	WorkspaceID uuid.UUID
 	Head        uuid.UUID
 	RestartFrom uuid.UUID
+	Native      *PromotionAuthorization `json:"-"`
+}
+
+// PromotionAuthorization is an ephemeral admission authorization from Core.
+// Preflight runs without workspace locks and returns the tail it authorized.
+// It and Submission are never retained or included in workspace identity.
+type PromotionAuthorization struct {
+	Submission ledger.PromotionSubmission
+	Preflight  func(context.Context) (uint64, error)
 }
 
 // RequestState contains only the requesting context's submission and outcome.
@@ -33,6 +42,8 @@ type RequestState struct {
 	FailedRequest  uuid.UUID
 	ConflictReport ledger.Digest
 	FailureOutcome string
+	Reason         string
+	ValidationID   uuid.UUID
 }
 
 // Cancellation identifies one admitted request. Actor states authority, not
@@ -141,6 +152,7 @@ const (
 	RequestCancelled        = "cancelled"
 	RequestInterrupted      = "interrupted"
 	RequestUnknownFailure   = "unknown_failure"
+	RequestRejected         = "rejected"
 )
 
 type requestState struct {
@@ -150,6 +162,7 @@ type requestState struct {
 	generation *ledger.GenerationDerived
 	sequence   uint64
 	intent     *ledger.FinalizationIntended
+	native     bool
 }
 
 func (r requestState) successful() bool {
@@ -331,6 +344,36 @@ func (s *Service) applyRequestRecord(drafts []ledger.Draft, at int, seq uint64, 
 	d := drafts[at]
 	bad := func(detail string) error { return errors.New(detail) }
 	switch d.Type {
+	case ledger.TypePromotionReceipt:
+		if len(drafts) != 4 || at != 3 || drafts[0].Type != ledger.TypeCommand || drafts[1].Type != ledger.TypePromotionAdmitted || drafts[2].Type != ledger.TypeBodyPin {
+			return bad("native admission requires command, admission, pin and receipt")
+		}
+		p, err := ledger.DecodePromotionReceipt(d.Payload)
+		if err != nil {
+			return err
+		}
+		command, err := ledger.DecodeCommand(drafts[0].Payload)
+		if err != nil {
+			return err
+		}
+		o, args := p.Submission.Origin, p.Submission.Arguments
+		for _, envelope := range []ledger.Draft{drafts[0], d} {
+			if envelope.Actor != ledger.ActorOwner || envelope.AgentID != o.AgentID || envelope.ExecutionSessionID != o.SessionID || envelope.ContextID != o.ContextID || envelope.OperationID != p.CommandID || envelope.TurnID != (uuid.UUID{}) || len(envelope.BodyRefs) != 0 || envelope.MeasurementPath != "" {
+				return bad("native command or receipt envelope")
+			}
+		}
+		a, err := ledger.DecodePromotionAdmitted(drafts[1].Payload)
+		if err != nil {
+			return err
+		}
+		if command.CommandID != p.CommandID || command.SubmissionSHA256 != p.SubmissionSHA256 || a.RequestID != p.CommandID || p.EffectSequence != int64(seq-2) || a.WorkspaceID != args.WorkspaceID || a.ParentRequestID != args.Head || a.RestartFrom != args.RestartFrom || a.ContextID != o.ContextID {
+			return bad("native receipt differs from command or admission")
+		}
+		old := s.requests[a.RequestID]
+		next := old
+		next.native = true
+		s.requests[a.RequestID] = next
+		*journal = append(*journal, func() { s.requests[a.RequestID] = old })
 	case ledger.TypePromotionAdmitted:
 		p, err := ledger.DecodePromotionAdmitted(d.Payload)
 		if err != nil {
@@ -528,6 +571,18 @@ func (s *Service) applyRequestRecord(drafts []ledger.Draft, at int, seq uint64, 
 			}
 		}
 		switch p.Outcome {
+		case ledger.FailedConflict, ledger.FailedDependencyFailed, ledger.FailedCancelled, ledger.FailedInterrupted:
+			if p.Reason != "" || p.ValidationID != (uuid.UUID{}) {
+				return bad("earlier failure carries validation members")
+			}
+		}
+		switch p.Outcome {
+		case ledger.FailedValidationFailed, ledger.FailedValidationUnavailable:
+			if d.Actor != ledger.ActorCore {
+				return bad("validation failure requires core")
+			}
+			next.state.State, next.state.FailureOutcome = RequestRejected, p.Outcome
+			next.state.Reason, next.state.ValidationID = p.Reason, p.ValidationID
 		case ledger.FailedConflict:
 			if d.Actor != ledger.ActorCore || old.generation == nil || old.generation.GenerationID != p.GenerationID || old.generation.Outcome != ledger.GenerationConflict || s.trains[a.WorkspaceID][0] != p.RequestID {
 				return bad("conflict failure requires the leading current conflict")

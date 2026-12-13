@@ -54,10 +54,10 @@ func TestOpenRefusesNewerConsumedVersions(t *testing.T) {
 	// Keep this contract-derived set independent of the production consume map:
 	// deleting an entry must not silently delete its regression row.
 	types := []string{
-		ledger.TypeBodyPin, ledger.TypeBodyUnpin,
+		ledger.TypeCommand, ledger.TypeBodyPin, ledger.TypeBodyUnpin,
 		ledger.TypeWorkspaceRegistered, ledger.TypeCaptureInputsPinned,
 		ledger.TypeScratchCreated, ledger.TypeScratchClosed,
-		ledger.TypePromotionAdmitted, ledger.TypeGenerationDerived, ledger.TypePromotionFailed,
+		ledger.TypePromotionAdmitted, ledger.TypePromotionReceipt, ledger.TypeGenerationDerived, ledger.TypePromotionFailed,
 		ledger.TypeScratchChanged, ledger.TypeScratchMergeBack,
 		ledger.TypeFinalizationIntended, ledger.TypePromotionAccepted, ledger.TypePromotionNoChange,
 		ledger.TypePolicyActivationRequested, ledger.TypePolicyActivationHoldChanged,
@@ -67,7 +67,7 @@ func TestOpenRefusesNewerConsumedVersions(t *testing.T) {
 	if len(consume) != len(types) {
 		t.Errorf("consumed type coverage: got %d types, want %d", len(consume), len(types))
 	}
-	versions := []ledger.TypeVersion{{Type: ledger.TypeCommand, Version: 1}, {Type: ledger.TypeBodiesCollected, Version: 1}}
+	versions := []ledger.TypeVersion{{Type: ledger.TypeBodiesCollected, Version: 1}}
 	for _, kind := range types {
 		if _, ok := consume[kind]; !ok {
 			t.Errorf("missing consumption declaration for %s", kind)
@@ -104,9 +104,40 @@ func TestOpenRefusesNewerConsumedVersions(t *testing.T) {
 					draft.Payload = encoded(t, ledger.BodyUnpin{PinID: pin})
 				}
 			}
-			committed, err := store.Append(context.Background(), []ledger.Draft{draft})
-			if err != nil {
-				t.Fatal(err)
+			var committed appender.Committed
+			if kind == ledger.TypeCommand {
+				draft.TypeVersion = 1
+				draft.Payload = encoded(t, ledger.Command{CommandID: uuid.NewV7(), SubmissionSHA256: ledger.Digest{1}})
+				receipt, err := store.Submit(context.Background(), draft, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				committed = receipt.Committed
+				reader, err := ledger.OpenReader(store.LogDir(), ledger.ReadOptions{Colony: store.Colony(), Through: store.Durable(), AllTypes: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				original, err := reader.Next()
+				closeErr := reader.Close()
+				if err != nil || closeErr != nil {
+					t.Fatal(errors.Join(err, closeErr))
+				}
+				if err := store.Close(); err != nil {
+					t.Fatal(err)
+				}
+				// Use activationGoldenPrefix's raw-log pattern for a future command.
+				draft.TypeVersion = 2
+				record := original.Records[0]
+				data, _, err := ledger.EncodeCommit(ledger.Genesis(), ledger.CommitHeader{ColonyID: record.ColonyID, CommitID: record.CommitID, EventTimeNS: record.EventTimeNS, ClockHeld: record.ClockHeld}, []ledger.Draft{draft})
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeTestFile(t, filepath.Join(store.LogDir(), ledger.SegmentName(1)), data)
+			} else {
+				committed, err = store.Append(context.Background(), []ledger.Draft{draft})
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
 			s, report, err := openService(context.Background(), store, colony, serviceConfig(), serviceDeps{})
 			if s != nil {

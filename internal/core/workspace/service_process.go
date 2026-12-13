@@ -58,6 +58,25 @@ func (s *Service) processClosures(reconciled gitprocess.Report) []ProcessClosure
 	return out
 }
 
+// Only Open can mint this after the real store and process Owner have acquired
+// their exclusive fences and every prior process container has been reconciled.
+type promotionRecoveryCertificate struct{}
+
+func (s *Service) mintPromotionFence(report gitprocess.Report) {
+	if s.processes == nil || !s.treeProof || !report.TreeProofSupported || len(report.Pending) != 0 || report.Reservations != 0 {
+		return
+	}
+	if _, unconfirmed := s.git.proofRecord(); unconfirmed {
+		return
+	}
+	for _, closed := range report.Closed {
+		if !validID(closed.RunID) || !validProcessProof(closed.Proof) {
+			return
+		}
+	}
+	s.promotionFence = &promotionRecoveryCertificate{}
+}
+
 func validProcessProof(proof string) bool {
 	return proof == "live" || proof == "retained_job" || proof == "name_absent"
 }

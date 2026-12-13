@@ -49,6 +49,103 @@ func (s *Service) validationCurrent(ctx context.Context, v ValidationSubject) er
 	return nil
 }
 
+// generationDescriptor constructs only the record-derived part. Its caller
+// holds the train lock and supplies a copied workspace revision map.
+func generationDescriptor(w workspaceState, r requestState) (ledger.ValidationSubject, error) {
+	a, g := r.admission, r.generation
+	if g == nil || g.Outcome != ledger.GenerationClean {
+		return ledger.ValidationSubject{}, ErrRevision
+	}
+	input, ok := w.revisions[g.InputsRevision]
+	if !ok {
+		return ledger.ValidationSubject{}, ErrRevision
+	}
+	return ledger.ValidationSubject{
+		Kind: "generation", WorkspaceID: w.ID, ObjectFormat: w.ObjectFormat,
+		Commit: g.DerivedCommit, Tree: g.DerivedTree,
+		CaptureInputsRevision: g.InputsRevision, CaptureInputsSHA256: input.digest,
+		SourceManifestSHA256: a.ManifestSHA256, RequestID: a.RequestID, CaptureID: a.CaptureID,
+		SubmissionTree: a.SealedTree, SubmissionBase: a.DeltaBaseTree,
+		GenerationID: g.GenerationID, PredecessorRequestID: g.PredecessorRequestID, PredecessorGenerationID: g.PredecessorGenerationID,
+		PredecessorWitnessSeq: g.PredecessorWitnessSeq, PredecessorCommit: g.PredecessorCommit, PredecessorTree: g.PredecessorTree, IntegrationRules: g.IntegrationRules,
+	}, nil
+}
+
+// validationSourceRecords adds the exact F2 source identities, without bodies,
+// Git or a nested train acquisition. Recovery bounds it by its witness.
+func (s *Service) validationSourceRecords(ctx context.Context, d ledger.ValidationSubject, sourceSeq uint64, generationID uuid.UUID, through uint64) (ledger.ValidationSubject, error) {
+	reader, err := ledger.OpenReader(s.store.LogDir(), ledger.ReadOptions{Colony: s.store.Colony(), Through: s.store.Durable(), Consume: workspaceConsumption()})
+	if err != nil {
+		return d, err
+	}
+	defer reader.Close()
+	for {
+		if err := ctx.Err(); err != nil {
+			return d, err
+		}
+		commit, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return d, err
+		}
+		for _, record := range commit.Records {
+			if record.Seq > through {
+				continue
+			}
+			match := record.Seq == sourceSeq && sourceSeq != 0
+			if d.Kind == "canonical" && sourceSeq == 0 && record.Type == ledger.TypeWorkspaceRegistered {
+				registered, err := ledger.DecodeWorkspaceRegistered(record.Payload)
+				if err != nil {
+					return d, err
+				}
+				match = registered.WorkspaceID == d.WorkspaceID
+			}
+			if d.Kind == "generation" && record.Type == ledger.TypePromotionAdmitted {
+				admitted, err := ledger.DecodePromotionAdmitted(record.Payload)
+				if err != nil {
+					return d, err
+				}
+				match = admitted.RequestID == d.RequestID
+			}
+			if match {
+				if record.Seq > math.MaxInt64 {
+					return d, ErrInvalid
+				}
+				d.SourceSequence = int64(record.Seq)
+				d.SourceRecordHash, err = ledger.ParseDigest(record.Hash)
+				if err != nil {
+					return d, err
+				}
+			}
+			if generationID != (uuid.UUID{}) && record.Type == ledger.TypeGenerationDerived {
+				g, err := ledger.DecodeGenerationDerived(record.Payload)
+				if err != nil {
+					return d, err
+				}
+				if g.GenerationID == generationID {
+					if record.Seq > math.MaxInt64 {
+						return d, ErrInvalid
+					}
+					d.GenerationSequence = int64(record.Seq)
+					d.GenerationHash, err = ledger.ParseDigest(record.Hash)
+					if err != nil {
+						return d, err
+					}
+				}
+			}
+		}
+		if commit.Last >= through {
+			break
+		}
+	}
+	if d.SourceSequence == 0 || generationID != (uuid.UUID{}) && d.GenerationSequence == 0 {
+		return d, ErrInvalid
+	}
+	return d, nil
+}
+
 // ResolveValidationSubject reads acknowledged F2 state only. It never captures,
 // admits, integrates or finalizes work. A newer scratch edit is not a new source.
 func (s *Service) ResolveValidationSubject(ctx context.Context, selector ValidationSelector) (ValidationSubject, error) {
@@ -162,84 +259,18 @@ func (s *Service) ResolveValidationSubject(ctx context.Context, selector Validat
 		if !found {
 			return result, ErrRevision
 		}
-		d.Commit, d.Tree = g.DerivedCommit, g.DerivedTree
-		d.CaptureInputsRevision = g.InputsRevision
-		input, ok := w.revisions[g.InputsRevision]
-		if !ok {
-			return result, ErrRevision
+		d, err = generationDescriptor(w, request)
+		if err != nil {
+			return result, err
 		}
-		d.CaptureInputsSHA256 = input.digest
-		d.SourceManifestSHA256, d.RequestID, d.CaptureID = a.ManifestSHA256, a.RequestID, a.CaptureID
-		d.SubmissionTree, d.SubmissionBase = a.SealedTree, a.DeltaBaseTree
-		d.GenerationID, d.PredecessorRequestID, d.PredecessorGenerationID = g.GenerationID, g.PredecessorRequestID, g.PredecessorGenerationID
-		d.PredecessorWitnessSeq, d.PredecessorCommit, d.PredecessorTree, d.IntegrationRules = g.PredecessorWitnessSeq, g.PredecessorCommit, g.PredecessorTree, g.IntegrationRules
 		generationID = g.GenerationID
 		sourceRef = "refs/dwarf-harness/generations/" + g.GenerationID.String()
 	default:
 		return result, ErrInvalid
 	}
-	reader, err := ledger.OpenReader(s.store.LogDir(), ledger.ReadOptions{Colony: s.store.Colony(), Through: s.store.Durable(), Consume: workspaceConsumption(), AllTypes: true})
+	d, err = s.validationSourceRecords(ctx, d, sourceSeq, generationID, s.store.Durable())
 	if err != nil {
 		return result, err
-	}
-	defer reader.Close()
-	for {
-		if err := ctx.Err(); err != nil {
-			return result, err
-		}
-		commit, err := reader.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return result, err
-		}
-		for _, record := range commit.Records {
-			match := record.Seq == sourceSeq && sourceSeq != 0
-			if selector.Kind == "canonical" && sourceSeq == 0 && record.Type == ledger.TypeWorkspaceRegistered {
-				registered, err := ledger.DecodeWorkspaceRegistered(record.Payload)
-				if err != nil {
-					return result, err
-				}
-				match = registered.WorkspaceID == w.ID
-			}
-			if selector.Kind == "generation" && record.Type == ledger.TypePromotionAdmitted {
-				admitted, err := ledger.DecodePromotionAdmitted(record.Payload)
-				if err != nil {
-					return result, err
-				}
-				match = admitted.RequestID == selector.RequestID
-			}
-			if match {
-				if record.Seq > math.MaxInt64 {
-					return result, ErrInvalid
-				}
-				d.SourceSequence = int64(record.Seq)
-				d.SourceRecordHash, err = ledger.ParseDigest(record.Hash)
-				if err != nil {
-					return result, err
-				}
-			}
-			if generationID != (uuid.UUID{}) && record.Type == ledger.TypeGenerationDerived {
-				g, err := ledger.DecodeGenerationDerived(record.Payload)
-				if err != nil {
-					return result, err
-				}
-				if g.GenerationID == generationID {
-					if record.Seq > math.MaxInt64 {
-						return result, ErrInvalid
-					}
-					d.GenerationSequence = int64(record.Seq)
-					d.GenerationHash, err = ledger.ParseDigest(record.Hash)
-					if err != nil {
-						return result, err
-					}
-				}
-			}
-		}
-	}
-	if d.SourceSequence == 0 || generationID != (uuid.UUID{}) && d.GenerationSequence == 0 {
-		return result, ErrInvalid
 	}
 	revision, ok := w.revisions[d.CaptureInputsRevision]
 	if !ok || revision.digest != d.CaptureInputsSHA256 {

@@ -12,25 +12,58 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 )
 
-// integrate has no product caller before C4. Its per-workspace exclusion must
-// also cover later finalization and cancellation; admissions may append behind it.
+// PromotionPreparation is a copied leader result. A zero State.RequestID means
+// there is no leader; a conflict has a terminal State and no Generation.
+type PromotionPreparation struct {
+	State      RequestState
+	Generation ledger.GenerationDerived
+	NoChange   bool
+}
+
+// PreparePromotion prepares only the live leader, never its waiting suffix.
+func (s *Service) PreparePromotion(ctx context.Context, workspaceID uuid.UUID) (PromotionPreparation, error) {
+	return s.prepareTrain(ctx, workspaceID, true)
+}
+
+// integrate retains the mechanical generation window for package tests.
 func (s *Service) integrate(ctx context.Context, workspaceID uuid.UUID) error {
+	_, err := s.prepareTrain(ctx, workspaceID, false)
+	return err
+}
+
+func (s *Service) prepareTrain(ctx context.Context, workspaceID uuid.UUID, leaderOnly bool) (result PromotionPreparation, err error) {
 	if err := s.start(); err != nil {
-		return err
+		return result, err
 	}
 	defer s.ops.Done()
 	if !validID(workspaceID) {
-		return ErrInvalid
+		return result, ErrInvalid
 	}
 	release, err := s.lockTrain(ctx, workspaceID)
 	if err != nil {
-		return err
+		return result, err
 	}
 	defer release()
+	var leader uuid.UUID
+	defer func() {
+		if leaderOnly && leader != (uuid.UUID{}) {
+			s.mu.Lock()
+			r := s.requests[leader]
+			result.State = r.state
+			if r.generation != nil {
+				result.Generation = *r.generation
+				result.NoChange = r.generation.Outcome == ledger.GenerationClean && r.generation.DerivedTree == r.generation.PredecessorTree
+			}
+			s.mu.Unlock()
+		}
+	}()
 	for {
 		s.mu.Lock()
 		w := s.workspaces[workspaceID]
 		train := slices.Clone(s.trains[workspaceID])
+		if len(train) != 0 {
+			leader = train[0]
+		}
 		err := s.usableLocked()
 		if err == nil {
 			if _, pending := s.intents[workspaceID]; pending {
@@ -42,28 +75,32 @@ func (s *Service) integrate(ctx context.Context, workspaceID uuid.UUID) error {
 		}
 		s.mu.Unlock()
 		if err != nil {
-			return err
+			return result, err
 		}
 		if err := s.integrationReady(ctx, w); err != nil {
-			return err
+			return result, err
 		}
 		if s.pool.profile == nil {
-			return &UnavailableError{Reason: "no_capacity_profile"}
+			return result, &UnavailableError{Reason: "no_capacity_profile"}
 		}
 		commit, tree, err := s.mainTip(ctx, w)
 		if err != nil {
-			return err
+			return result, err
 		}
 		s.mu.Lock()
 		witness := s.witnesses[workspaceID]
 		matches := s.witnessMatches(workspaceID, int64(witness.sequence), commit, tree)
 		s.mu.Unlock()
 		if !matches {
-			return &UnavailableError{Reason: "predecessor_not_current"}
+			return result, &UnavailableError{Reason: "predecessor_not_current"}
 		}
 		var previousRequest, previousGeneration uuid.UUID
 		restart := false
-		for position, id := range train[:min(len(train), s.pool.profile.GenerationWindow)] {
+		window := s.pool.profile.GenerationWindow
+		if leaderOnly {
+			window = 1
+		}
+		for position, id := range train[:min(len(train), window)] {
 			s.mu.Lock()
 			r := s.requests[id]
 			scratch := s.scratches[r.admission.ScratchID].Scratch
@@ -72,10 +109,13 @@ func (s *Service) integrate(ctx context.Context, workspaceID uuid.UUID) error {
 			if g == nil || g.PredecessorCommit != commit {
 				derived, err := s.derive(ctx, w, scratch, r, previousRequest, previousGeneration, commit, tree)
 				if err != nil {
-					return err
+					return result, err
 				}
 				if err := s.recordGeneration(ctx, w, r, &derived, position == 0); err != nil {
-					return err
+					return result, err
+				}
+				if leaderOnly {
+					return result, nil
 				}
 				// Re-read the train and main after every acknowledged derivation.
 				restart = true
@@ -83,10 +123,13 @@ func (s *Service) integrate(ctx context.Context, workspaceID uuid.UUID) error {
 			}
 			if g.Outcome == ledger.GenerationConflict {
 				if position != 0 {
-					return nil
+					return result, nil
 				}
 				if err := s.recordGeneration(ctx, w, r, nil, true); err != nil {
-					return err
+					return result, err
+				}
+				if leaderOnly {
+					return result, nil
 				}
 				restart = true
 				break
@@ -95,7 +138,7 @@ func (s *Service) integrate(ctx context.Context, workspaceID uuid.UUID) error {
 			commit, tree = g.DerivedCommit, g.DerivedTree
 		}
 		if !restart {
-			return nil
+			return result, nil
 		}
 	}
 }
@@ -220,6 +263,10 @@ func unpinDraft(pin, contextID uuid.UUID) (ledger.Draft, error) {
 }
 
 func (s *Service) endingDrafts(r requestState, outcome string, actor ledger.Actor, contextID, generation uuid.UUID) ([]ledger.Draft, []uuid.UUID, error) {
+	return s.failureDrafts(r, ledger.PromotionFailed{RequestID: r.admission.RequestID, Outcome: outcome, GenerationID: generation}, actor, contextID)
+}
+
+func (s *Service) failureDrafts(r requestState, first ledger.PromotionFailed, actor ledger.Actor, contextID uuid.UUID) ([]ledger.Draft, []uuid.UUID, error) {
 	ended := []uuid.UUID{r.admission.RequestID}
 	for _, id := range s.trains[r.admission.WorkspaceID] {
 		a := s.requests[id].admission
@@ -229,10 +276,10 @@ func (s *Service) endingDrafts(r requestState, outcome string, actor ledger.Acto
 	}
 	var drafts []ledger.Draft
 	for i, id := range ended {
-		p := ledger.PromotionFailed{RequestID: id, Outcome: outcome, GenerationID: generation}
+		p := first
 		endingActor, endingContext := actor, contextID
 		if i != 0 {
-			p.Outcome, p.GenerationID, p.FailedRequestID = ledger.FailedDependencyFailed, uuid.UUID{}, r.admission.RequestID
+			p = ledger.PromotionFailed{RequestID: id, Outcome: ledger.FailedDependencyFailed, FailedRequestID: r.admission.RequestID}
 			endingActor, endingContext = ledger.ActorCore, s.requests[id].admission.ContextID
 		}
 		payload, err := p.Encode()
