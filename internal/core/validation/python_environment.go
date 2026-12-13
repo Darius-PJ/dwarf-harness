@@ -28,21 +28,30 @@ type unittestPlan struct {
 	Canary           string             `json:"canary"`
 }
 
-func preparePythonEnvironment(root, subject string, a Attempt, binding canaryBinding, canary []byte) (environment, *unittestPlan, error) {
+func preparePythonEnvironment(root, subject string, a Attempt, binding canaryBinding, canary []byte, sandbox bool) (environment, *unittestPlan, error) {
 	var result environment
-	state := filepath.Join(root, "state")
-	if err := os.Mkdir(state, 0700); err != nil {
-		return result, nil, err
-	}
 	paths := map[string]string{}
-	for _, name := range []string{"home", "temp", "bytecode"} {
-		path := filepath.Join(state, name)
-		if err := os.Mkdir(path, 0700); err != nil {
+	if sandbox {
+		for _, name := range []string{"home", "temp", "bytecode"} {
+			paths[name] = "work:state/" + name
+		}
+	} else {
+		state := filepath.Join(root, "state")
+		if err := os.Mkdir(state, 0700); err != nil {
 			return result, nil, err
 		}
-		paths[name] = path
+		for _, name := range []string{"home", "temp", "bytecode"} {
+			path := filepath.Join(state, name)
+			if err := os.Mkdir(path, 0700); err != nil {
+				return result, nil, err
+			}
+			paths[name] = path
+		}
 	}
-	vars := []concreteVariable{{"TMP", paths["temp"]}, {"TEMP", paths["temp"]}, {"USERPROFILE", paths["home"]}}
+	vars := []concreteVariable{{"USERPROFILE", paths["home"]}}
+	if !sandbox {
+		vars = append(vars, concreteVariable{"TMP", paths["temp"]}, concreteVariable{"TEMP", paths["temp"]})
+	}
 	for _, v := range a.Environment.Variables {
 		value := paths[v.RunPath]
 		if v.Value != nil {
@@ -59,20 +68,43 @@ func preparePythonEnvironment(root, subject string, a Attempt, binding canaryBin
 		return result, nil, err
 	}
 	result = environment{program: a.Environment.ExecutablePath, variables: vars, digest: sha256.Sum256(body)}
-	for _, v := range vars {
-		result.values = append(result.values, v.Name+"="+v.Value)
+	if sandbox {
+		program, err := filepath.Rel(a.Environment.ToolchainRoot, a.Environment.ExecutablePath)
+		if err != nil {
+			return result, nil, err
+		}
+		result.program = "py/" + filepath.ToSlash(program)
+	} else {
+		for _, v := range vars {
+			result.values = append(result.values, v.Name+"="+v.Value)
+		}
 	}
 	plan := &unittestPlan{Nonce: binding.Nonce, ToolchainVersion: a.Environment.ToolchainVersion, BytecodeCache: paths["bytecode"], Canary: filepath.Join(root, a.Check.Canary.File)}
 	cwd := filepath.Join(subject, filepath.FromSlash(a.Check.WorkingDirectory))
+	if sandbox {
+		cwd = filepath.Join("..", "s", filepath.FromSlash(a.Check.WorkingDirectory))
+		plan.BytecodeCache, plan.Canary = "../state/bytecode", a.Check.Canary.File
+	}
 	for _, path := range a.Check.ImportRoots {
-		plan.ImportRoots = append(plan.ImportRoots, filepath.Join(cwd, filepath.FromSlash(path)))
+		value := filepath.Join(cwd, filepath.FromSlash(path))
+		if sandbox {
+			value = filepath.ToSlash(value)
+		}
+		plan.ImportRoots = append(plan.ImportRoots, value)
 	}
 	for _, node := range a.Check.Inventory {
 		file, module, class, method, ok := ledger.UnittestNode(node.Name, a.Check.ImportRoots)
 		if !ok {
 			return result, nil, ledger.ErrInvalid
 		}
-		plan.Inventory = append(plan.Inventory, unittestPlanNode{node.Name, filepath.Join(cwd, filepath.FromSlash(file)), module, class, method})
+		value := filepath.Join(cwd, filepath.FromSlash(file))
+		if sandbox {
+			value = filepath.ToSlash(value)
+		}
+		plan.Inventory = append(plan.Inventory, unittestPlanNode{node.Name, value, module, class, method})
+	}
+	if sandbox {
+		return result, plan, nil
 	}
 	body, err = json.Marshal(plan)
 	if err != nil {

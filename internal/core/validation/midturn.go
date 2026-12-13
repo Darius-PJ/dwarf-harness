@@ -37,7 +37,8 @@ type MidTurnBinding struct {
 }
 
 // MidTurnInputs is detached from the running attempt. Prepared durably records
-// intent before the host build; Started observes only the native test binary.
+// intent before any process; Started observes the suspended sandbox root, either
+// the compiled Go suite or the staged Python interpreter.
 type MidTurnInputs struct {
 	Inputs
 	MidTurnBinding
@@ -75,8 +76,9 @@ func (r Result) MidTurn() (MidTurnFacts, bool) {
 	return facts, true
 }
 
-// RunMidTurn builds on the host, runs only the compiled suite under containment,
-// then converts its output on the host. It records nothing and grants nothing.
+// RunMidTurn runs declared checks under containment. Go builds and converts on
+// the host; Python runs wholly in the sandbox with a private interpreter copy.
+// It records nothing and grants nothing.
 func (r *Runner) RunMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNotices) (Result, error) {
 	return r.runMidTurn(ctx, a, n)
 }

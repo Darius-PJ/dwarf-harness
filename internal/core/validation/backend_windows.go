@@ -38,7 +38,12 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 	if ctx == nil || a.Captured == nil || a.Bind == nil || a.StopGrace <= 0 || a.StopGrace%time.Millisecond != 0 || a.Deadline.IsZero() {
 		return result, ErrInvalid
 	}
-	if a.Check.Adapter != "go-test-json" || a.Check.AdapterVersion != 1 {
+	python := false
+	switch {
+	case a.Check.Adapter == "go-test-json" && a.Check.AdapterVersion == 1:
+	case a.Check.Adapter == "python-unittest" && a.Check.AdapterVersion == 1:
+		python = true
+	default:
 		return result, ErrAdapterUnsupported
 	}
 	q := ledger.ValidationAttemptQueued{ValidationID: a.ValidationID, AttemptID: a.AttemptID, RunID: a.RunID,
@@ -47,9 +52,13 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 	if err := r.preflightPins(q, a.Check, a.Environment); err != nil {
 		return result, err
 	}
-	pattern, err := goTestPattern(a.Check)
-	if err != nil {
-		return result, errors.Join(ErrAdapterUnsupported, err)
+	var pattern string
+	var err error
+	if !python {
+		pattern, err = goTestPattern(a.Check)
+		if err != nil {
+			return result, errors.Join(ErrAdapterUnsupported, err)
+		}
 	}
 	if a.Check.WallMS > int64((1<<63-1)/time.Millisecond) {
 		return result, ErrInvalid
@@ -59,7 +68,7 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 	if wall <= 0 {
 		return result, context.DeadlineExceeded
 	}
-	if int64(wall) > (1<<63-1)/a.Environment.GOMAXPROCS {
+	if int64(wall) > (1<<63-1)/a.Environment.ValidationCPUUnits() {
 		return result, ErrInvalid
 	}
 	s := &resultState{safe: true, bodies: map[ledger.Digest][]byte{}, midturn: &MidTurnFacts{State: "not_started"}}
@@ -139,9 +148,12 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 		return result, errors.Join(ErrInvalid, err)
 	}
 	binary := filepath.Join(host, "suite.exe")
-	buildArgs := []string{"test", "-c", "-vet=off", "-json", "-p=1", "-o", binary, a.Check.Package}
+	var buildArgs []string
+	if !python {
+		buildArgs = []string{"test", "-c", "-vet=off", "-json", "-p=1", "-o", binary, a.Check.Package}
+	}
 	attempt := Attempt{Queued: q, Check: a.Check, Environment: a.Environment, DependencyRoot: a.DependencyRoot}
-	p, err := r.prepareAttempt(workCtx, host, subject, attempt, dependencies, buildArgs)
+	p, err := r.prepareAttempt(workCtx, host, subject, attempt, dependencies, buildArgs, true)
 	if err != nil {
 		s.finish.Reason, s.finish.InputIntegrity = p.reason, p.integrity
 		return result, err
@@ -155,6 +167,35 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 		CanarySHA256: sha256.Sum256(p.canary), NonceSHA256: p.nonceHash, ConcreteEnvironmentSHA256: p.env.digest},
 		MaterializedManifest: a.Captured.MaterializedManifest(), OverlayManifest: bytes.Clone(p.overlay)}
 	s.finish.InputIntegrity = p.integrity
+	var request winexec.Request
+	if python {
+		nativeWall := min(wall, time.Until(a.Deadline)-a.StopGrace).Truncate(time.Millisecond)
+		if nativeWall <= 0 {
+			return result, context.DeadlineExceeded
+		}
+		request, err = r.pythonMidTurnRequest(workCtx, a, p, subject, files, nativeWall, remaining, n.Started)
+		if err != nil {
+			return result, err
+		}
+		for _, file := range append(slices.Clone(request.Files), request.WorkSeeds...) {
+			if !file.Directory {
+				facts.StagedFiles++
+			}
+			if file.Source != nil {
+				facts.StagedBytes += file.Source.Bytes
+			} else {
+				facts.StagedBytes += uint64(len(file.Data))
+			}
+		}
+		facts.InputBytes, err = winexec.ChargedInput(request)
+		if err != nil {
+			return result, err
+		}
+		if facts.InputBytes > uint64(r.limits.MaterializedBytes) || len(request.Files)+len(request.WorkSeeds) > r.maxFiles {
+			return result, ErrNativeCapacity
+		}
+		request.Limits.InputBytes = facts.InputBytes
+	}
 	if n.Prepared != nil {
 		if err := n.Prepared(workCtx, MidTurnInputs{Inputs: cloneInputs(*s.inputs), MidTurnBinding: bindingFacts, BindingSHA256: q.BindingSHA256, NativeDirectory: nativeRoot}); err != nil {
 			return result, err
@@ -175,7 +216,7 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 		}
 		s.finish.InputIntegrity = "unavailable"
 		if s.safe {
-			// Host copies, not writable child work, are the pinned build inputs.
+			// Integrity describes the staged host copy, not writable child work.
 			actual, integrity := verifyFiles(context.WithoutCancel(ctx), subject, p.pins, r.limits.MaterializedBytes)
 			s.finish.InputIntegrity = integrity
 			templateNow, templateErr := r.store.ReadBody(context.WithoutCancel(ctx), a.Check.Canary.TemplateSHA256)
@@ -192,98 +233,116 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 		if reconcile != nil {
 			reconcile()
 		}
-		s.artifact("stdout", stdout, outputComplete)
+		if !python {
+			s.artifact("stdout", stdout, outputComplete)
+		}
 		s.artifact("stderr", stderr, outputComplete)
 		s.artifact("events", events, outputComplete)
 		s.artifact("manifest", p.manifest, true)
 		slices.SortFunc(s.finish.Artifacts, func(a, b ledger.ValidationArtifact) int { return strings.Compare(a.Kind, b.Kind) })
 	}()
-	build := hostCommand(workCtx, filepath.Join(host, "b"), p.env.program, buildArgs, filepath.Join(subject, filepath.FromSlash(a.Check.WorkingDirectory)), p.env.values, nil, remaining, a.StopGrace, a.Check.Processes)
-	facts.HostBuild = build.elapsed
-	remaining -= int64(len(build.stdout) + len(build.stderr))
-	stdout, stderr = append(stdout, build.stdout...), append(stderr, build.stderr...)
-	s.safe = build.closed
-	outputComplete = build.complete
-	if build.pid != 0 {
-		s.finish.Started = true
-		applyHostFinish(&s.finish, build)
-		s.finish.RequiredResults = newGoReducer(a.Check, p.binding).results()
-		bindCanaryResult(&s.finish, a.Check, p)
-	}
-	if !build.closed || build.err != nil || build.result.ExitCode != 0 {
-		reducer := newGoReducer(a.Check, p.binding)
-		reducer.write(build.stdout)
-		reducer.finish()
+	var converter string
+	var converterHash ledger.Digest
+	if !python {
+		build := hostCommand(workCtx, filepath.Join(host, "b"), p.env.program, buildArgs, filepath.Join(subject, filepath.FromSlash(a.Check.WorkingDirectory)), p.env.values, nil, remaining, a.StopGrace, a.Check.Processes)
+		facts.HostBuild = build.elapsed
+		remaining -= int64(len(build.stdout) + len(build.stderr))
+		stdout, stderr = append(stdout, build.stdout...), append(stderr, build.stderr...)
+		s.safe = build.closed
+		outputComplete = build.complete
 		if build.pid != 0 {
-			reconcile = func() {
-				reconcileGo(reducer, &s.finish, hostStopReason(ctx, workCtx), build.overflow)
-				bindCanaryResult(&s.finish, a.Check, p)
+			s.finish.Started = true
+			applyHostFinish(&s.finish, build)
+			s.finish.RequiredResults = newGoReducer(a.Check, p.binding).results()
+			bindCanaryResult(&s.finish, a.Check, p)
+		}
+		if !build.closed || build.err != nil || build.result.ExitCode != 0 {
+			reducer := newGoReducer(a.Check, p.binding)
+			reducer.write(build.stdout)
+			reducer.finish()
+			if build.pid != 0 {
+				reconcile = func() {
+					reconcileGo(reducer, &s.finish, hostStopReason(ctx, workCtx), build.overflow)
+					bindCanaryResult(&s.finish, a.Check, p)
+				}
 			}
+			events = bytes.Clone(build.stdout)
+			// Build events already occupy stdout; retain one body, not two charges.
+			stdout = nil
+			bindCanaryResult(&s.finish, a.Check, p)
+			if build.closed && build.pid != 0 {
+				return result, nil
+			}
+			return result, build.err
 		}
-		events = bytes.Clone(build.stdout)
-		// Build events already occupy stdout; retain one body, not two charges.
-		stdout = nil
-		bindCanaryResult(&s.finish, a.Check, p)
-		if build.closed && build.pid != 0 {
-			return result, nil
+		converterStarted := time.Now()
+		var hit bool
+		var provision hostRun
+		converter, converterHash, hit, provision = r.converter(workCtx, a, p.env, host, &remaining)
+		facts.ConverterLookup, facts.ConverterCacheHit, facts.ConverterBuild = time.Since(converterStarted), hit, provision.elapsed
+		stdout, stderr = append(stdout, provision.stdout...), append(stderr, provision.stderr...)
+		s.safe = s.safe && provision.closed
+		outputComplete = outputComplete && provision.complete
+		if provision.err != nil {
+			s.finish.Outcome, s.finish.Reason = "incomplete", "invalid_output"
+			if !s.safe {
+				s.finish.Reason, s.finish.ClosureProof = "recovery_pending", "unconfirmed"
+			}
+			s.finish.RequiredResults = newGoReducer(a.Check, p.binding).results()
+			bindCanaryResult(&s.finish, a.Check, p)
+			return result, provision.err
 		}
-		return result, build.err
-	}
-	converterStarted := time.Now()
-	converter, converterHash, hit, provision := r.converter(workCtx, a, p.env, host, &remaining)
-	facts.ConverterLookup, facts.ConverterCacheHit, facts.ConverterBuild = time.Since(converterStarted), hit, provision.elapsed
-	stdout, stderr = append(stdout, provision.stdout...), append(stderr, provision.stderr...)
-	s.safe = s.safe && provision.closed
-	outputComplete = outputComplete && provision.complete
-	if provision.err != nil {
-		s.finish.Outcome, s.finish.Reason = "incomplete", "invalid_output"
-		if !s.safe {
-			s.finish.Reason, s.finish.ClosureProof = "recovery_pending", "unconfirmed"
+		files = mergeOverlayFiles(files, p.pins)
+		if err := verifyTree(workCtx, subject, files, r.maxFiles); err != nil {
+			return result, err
 		}
-		s.finish.RequiredResults = newGoReducer(a.Check, p.binding).results()
-		bindCanaryResult(&s.finish, a.Check, p)
-		return result, provision.err
-	}
-	files = mergeOverlayFiles(files, p.pins)
-	if err := verifyTree(workCtx, subject, files, r.maxFiles); err != nil {
-		return result, err
-	}
-	binaryHash, binaryBytes, err := fileDigest(workCtx, binary, r.limits.MaterializedBytes)
-	if err != nil {
-		return result, errors.Join(ErrNativeCapacity, err)
-	}
-	nativeWall := min(wall, time.Until(a.Deadline)-a.StopGrace).Truncate(time.Millisecond)
-	if nativeWall <= 0 {
-		return result, context.DeadlineExceeded
-	}
-	request := winexec.Request{Program: "suite.exe", Files: []winexec.InputFile{{Path: "suite.exe", Source: nativeSource(binary, uint64(binaryBytes), binaryHash)}},
-		Args:      []string{"-test.v=test2json", "-test.run=" + pattern, "-test.timeout=" + nativeWall.String(), "-test.count=1", "-test.paniconexit0"},
-		Directory: winexec.TreePath{Tree: "work", Path: filepath.ToSlash(filepath.Join("s", a.Check.WorkingDirectory, a.Check.Package))}, Deadline: a.Deadline,
-		Limits: winexec.Limits{Wall: nativeWall, UserCPU: nativeWall * time.Duration(a.Environment.GOMAXPROCS), CPUPercent: uint32(max(int64(1), min(int64(100), a.Environment.GOMAXPROCS*100/int64(runtime.NumCPU())))),
-			JobCommitBytes: uint64(a.Environment.MemoryReservationBytes), Processes: uint32(a.Check.Processes), InputBytes: ^uint64(0), OutputBytes: uint64(max(remaining, 1)), StopGrace: a.StopGrace},
-		Started: n.Started}
-	for _, file := range files {
-		path, pathErr := regularPath(subject, file.Path, false)
-		if pathErr != nil {
-			return result, pathErr
+		binaryHash, binaryBytes, err := fileDigest(workCtx, binary, r.limits.MaterializedBytes)
+		if err != nil {
+			return result, errors.Join(ErrNativeCapacity, err)
 		}
-		request.WorkSeeds = append(request.WorkSeeds, winexec.InputFile{Path: "s/" + file.Path, Source: nativeSource(path, uint64(file.Bytes), file.SHA256)})
-		facts.StagedBytes += uint64(file.Bytes)
+		nativeWall := min(wall, time.Until(a.Deadline)-a.StopGrace).Truncate(time.Millisecond)
+		if nativeWall <= 0 {
+			return result, context.DeadlineExceeded
+		}
+		request = winexec.Request{Program: "suite.exe", Files: []winexec.InputFile{{Path: "suite.exe", Source: nativeSource(binary, uint64(binaryBytes), binaryHash)}},
+			Args:      []string{"-test.v=test2json", "-test.run=" + pattern, "-test.timeout=" + nativeWall.String(), "-test.count=1", "-test.paniconexit0"},
+			Directory: winexec.TreePath{Tree: "work", Path: filepath.ToSlash(filepath.Join("s", a.Check.WorkingDirectory, a.Check.Package))}, Deadline: a.Deadline,
+			Limits: winexec.Limits{Wall: nativeWall, UserCPU: nativeWall * time.Duration(a.Environment.ValidationCPUUnits()), CPUPercent: uint32(max(int64(1), min(int64(100), a.Environment.ValidationCPUUnits()*100/int64(runtime.NumCPU())))),
+				JobCommitBytes: uint64(a.Environment.MemoryReservationBytes), Processes: uint32(a.Check.Processes), InputBytes: ^uint64(0), OutputBytes: uint64(max(remaining, 1)), StopGrace: a.StopGrace},
+			Started: n.Started}
+		for _, file := range files {
+			path, pathErr := regularPath(subject, file.Path, false)
+			if pathErr != nil {
+				return result, pathErr
+			}
+			request.WorkSeeds = append(request.WorkSeeds, winexec.InputFile{Path: "s/" + file.Path, Source: nativeSource(path, uint64(file.Bytes), file.SHA256)})
+			facts.StagedBytes += uint64(file.Bytes)
+		}
+		facts.StagedBytes += uint64(binaryBytes)
+		facts.StagedFiles = len(files) + 1
+		var directories []winexec.InputFile
+		request.Variables, directories = testVariables(a.Environment)
+		request.WorkSeeds = append(request.WorkSeeds, directories...)
+		facts.InputBytes, err = winexec.ChargedInput(request)
+		if err != nil {
+			return result, err
+		}
+		if facts.InputBytes > uint64(r.limits.MaterializedBytes) || facts.StagedFiles+len(directories) > r.maxFiles {
+			return result, ErrNativeCapacity
+		}
+		request.Limits.InputBytes = facts.InputBytes
+	} else {
+		nativeWall := min(wall, time.Until(a.Deadline)-a.StopGrace).Truncate(time.Millisecond)
+		if nativeWall <= 0 {
+			return result, context.DeadlineExceeded
+		}
+		request.Limits.Wall = nativeWall
+		request.Limits.UserCPU = nativeWall * time.Duration(a.Environment.ValidationCPUUnits())
 	}
-	facts.StagedBytes += uint64(binaryBytes)
-	facts.StagedFiles = len(files) + 1
-	var directories []winexec.InputFile
-	request.Variables, directories = testVariables(a.Environment)
-	request.WorkSeeds = append(request.WorkSeeds, directories...)
-	facts.InputBytes, err = winexec.ChargedInput(request)
-	if err != nil {
-		return result, err
-	}
-	if facts.InputBytes > uint64(r.limits.MaterializedBytes) || facts.StagedFiles+len(directories) > r.maxFiles {
-		return result, ErrNativeCapacity
-	}
-	request.Limits.InputBytes = facts.InputBytes
 	receipt, nativeErr := executor.Run(workCtx, request)
+	if python && receipt.RootPID == 0 && hostStopReason(ctx, workCtx) == "" && receipt.Outcome != winexec.Canceled && receipt.Outcome != winexec.TimedOut && receipt.Outcome != winexec.Shutdown {
+		s.finish.Reason = "launch_failed"
+	}
 	if receipt.State == winexec.NotAdmitted {
 		return result, nativeErr
 	}
@@ -297,16 +356,23 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 		s.cleanup = func() error { _, err := recoverMidTurn(context.Background(), nativeRoot, rootID); return err }
 	}
 	facts.WorkingDirectoryLength = len(utf16.Encode([]rune(receipt.WorkingDirectory))) + 1
-	for _, file := range append(slices.Clone(request.Files), request.WorkSeeds...) {
-		tree := "work"
-		if file.Path == request.Program {
-			tree = "input"
+	for i, files := range [][]winexec.InputFile{request.Files, request.WorkSeeds} {
+		tree := "input"
+		if i == 1 {
+			tree = "work"
 		}
-		length := len(utf16.Encode([]rune(filepath.Join(nativeRoot, "runs", receipt.RunID.String(), tree, filepath.FromSlash(file.Path))))) + 1
-		facts.LongestStagedPath = max(facts.LongestStagedPath, length)
+		for _, file := range files {
+			length := len(utf16.Encode([]rune(filepath.Join(nativeRoot, "runs", receipt.RunID.String(), tree, filepath.FromSlash(file.Path))))) + 1
+			facts.LongestStagedPath = max(facts.LongestStagedPath, length)
+		}
 	}
 	remaining -= int64(len(receipt.Stdout) + len(receipt.Stderr))
-	stdout, stderr = append(stdout, receipt.Stdout...), append(stderr, receipt.Stderr...)
+	if python {
+		events = receipt.Stdout
+	} else {
+		stdout = append(stdout, receipt.Stdout...)
+	}
+	stderr = append(stderr, receipt.Stderr...)
 	outputComplete = outputComplete && receipt.OutputComplete
 	diagnostic := struct {
 		winexec.Receipt
@@ -318,6 +384,7 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 	facts.Receipt = facts.Receipt[:min(int64(len(facts.Receipt)), max(remaining, 0))]
 	remaining -= int64(len(facts.Receipt))
 	if receipt.RootPID != 0 {
+		s.finish.Started = true
 		s.finish.RootPID, s.finish.ProcessRunID = int64(receipt.RootPID), receipt.RunID
 		s.finish.RootExited, s.finish.TreeClosed, s.finish.IOJoined = receipt.RootExited, receipt.TreeExited, receipt.IOJoined
 		s.finish.ClosureProof = "unconfirmed"
@@ -331,9 +398,18 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 			s.finish.ExitCode = &code
 		}
 	}
-	reducer := newGoReducer(a.Check, p.binding)
-	conversionOK := false
-	if remaining > 0 && workCtx.Err() == nil {
+	if python && receipt.RootPID == 0 {
+		return result, errors.Join(nativeErr, err)
+	}
+	var reducer eventReducer
+	conversionOK := python
+	if python {
+		reducer = newUnittestReducer(a.Check, p.binding, a.Environment.ToolchainVersion)
+		reducer.write(events)
+	} else {
+		reducer = newGoReducer(a.Check, p.binding)
+	}
+	if !python && remaining > 0 && workCtx.Err() == nil {
 		relative, pathErr := filepath.Rel(r.runsRoot, converter)
 		if pathErr == nil {
 			_, pathErr = regularPath(r.runsRoot, filepath.ToSlash(relative), false)
@@ -360,7 +436,12 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 		if receipt.Outcome == winexec.Canceled || receipt.Outcome == winexec.Shutdown {
 			stop = "cancelled"
 		}
-		reconcileGo(reducer, &s.finish, stop, !outputComplete || !conversionOK || !facts.ReceiptComplete)
+		switch reducer := reducer.(type) {
+		case *goReducer:
+			reconcileGo(reducer, &s.finish, stop, !outputComplete || !conversionOK || !facts.ReceiptComplete)
+		case *unittestReducer:
+			reconcileUnittest(reducer, &s.finish, stop, !outputComplete || !facts.ReceiptComplete)
+		}
 		bindCanaryResult(&s.finish, a.Check, p)
 		if !s.safe {
 			s.finish.Outcome, s.finish.Reason, s.finish.ClosureProof = "incomplete", "recovery_pending", "unconfirmed"
@@ -376,6 +457,61 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 		nativeErr = nil
 	}
 	return result, errors.Join(nativeErr, err)
+}
+
+func (r *Runner) pythonMidTurnRequest(ctx context.Context, a MidTurnAttempt, p preparedAttempt, subject string, files []ledger.ValidationFile, wall time.Duration, remaining int64, started func(int)) (winexec.Request, error) {
+	request := winexec.Request{Program: p.env.program, Args: p.args,
+		Directory: winexec.TreePath{Tree: "work", Path: filepath.ToSlash(filepath.Join("s", filepath.FromSlash(a.Check.WorkingDirectory)))},
+		Variables: pythonVariables(a.Environment), Deadline: a.Deadline, Started: started,
+		Limits: winexec.Limits{Wall: wall, UserCPU: wall * time.Duration(a.Environment.ValidationCPUUnits()), CPUPercent: uint32(max(int64(1), min(int64(100), a.Environment.ValidationCPUUnits()*100/int64(runtime.NumCPU())))),
+			JobCommitBytes: uint64(a.Environment.MemoryReservationBytes), Processes: uint32(a.Check.Processes), InputBytes: ^uint64(0), OutputBytes: uint64(max(remaining, 1)), StopGrace: a.StopGrace}}
+	toolchain, err := r.manifest(ctx, a.Environment.ToolchainManifestSHA256)
+	if err != nil {
+		return request, err
+	}
+	for _, file := range toolchain {
+		path, err := regularPath(a.Environment.ToolchainRoot, file.Path, false)
+		if err != nil {
+			return request, err
+		}
+		request.Files = append(request.Files, winexec.InputFile{Path: "py/" + file.Path, Source: nativeSource(path, uint64(file.Bytes), file.SHA256)})
+	}
+	files = mergeOverlayFiles(files, p.pins)
+	if err := verifyTree(ctx, subject, files, r.maxFiles); err != nil {
+		return request, err
+	}
+	for _, file := range files {
+		path, err := regularPath(subject, file.Path, false)
+		if err != nil {
+			return request, err
+		}
+		request.WorkSeeds = append(request.WorkSeeds, winexec.InputFile{Path: "s/" + file.Path, Source: nativeSource(path, uint64(file.Bytes), file.SHA256)})
+	}
+	plan, err := json.Marshal(p.plan)
+	if err != nil {
+		return request, err
+	}
+	request.WorkSeeds = append(request.WorkSeeds,
+		winexec.InputFile{Path: "r/driver.py", Data: []byte(unittestDriver)},
+		winexec.InputFile{Path: "r/plan.json", Data: plan},
+		winexec.InputFile{Path: "r/" + a.Check.Canary.File, Data: p.canary},
+		winexec.InputFile{Path: "state/home", Directory: true},
+		winexec.InputFile{Path: "state/temp", Directory: true},
+		winexec.InputFile{Path: "state/bytecode", Directory: true})
+	return request, nil
+}
+
+func pythonVariables(e ledger.EnvironmentSpec) []winexec.Variable {
+	variables := []winexec.Variable{{Name: "USERPROFILE", Path: &winexec.TreePath{Tree: "work", Path: "state/home"}}}
+	for _, v := range e.Variables {
+		variable := winexec.Variable{Name: v.Name, Value: v.Value}
+		if v.Value == nil {
+			variable.Path = &winexec.TreePath{Tree: "work", Path: "state/" + v.RunPath}
+		}
+		variables = append(variables, variable)
+	}
+	slices.SortFunc(variables, func(a, b winexec.Variable) int { return strings.Compare(a.Name, b.Name) })
+	return variables
 }
 
 func bindCanaryResult(f *ledger.ValidationAttemptFinished, c ledger.CheckSpec, p preparedAttempt) {

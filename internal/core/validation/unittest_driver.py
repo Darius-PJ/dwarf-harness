@@ -102,6 +102,16 @@ def main():
     global _nonce
     with open(sys.argv[1], encoding="utf-8") as source:
         plan = json.load(source)
+    directory = os.path.dirname(os.path.abspath(sys.argv[1]))
+
+    def plan_path(value):
+        return value if os.path.isabs(value) else os.path.normpath(os.path.join(directory, value))
+
+    plan["import_roots"] = [plan_path(value) for value in plan["import_roots"]]
+    for node in plan["inventory"]:
+        node["file"] = plan_path(node["file"])
+    plan["bytecode_cache"] = plan_path(plan["bytecode_cache"])
+    plan["canary"] = plan_path(plan["canary"])
     _nonce = plan["nonce"]
     result = Result({})
     try:

@@ -141,7 +141,12 @@
 //
 // The original embedded standard-library driver duplicates stdout to a private
 // non-inheritable descriptor and redirects descriptor 1 to stderr before loading
-// unittest or subject code. It reports sys.implementation.name and the exact
+// unittest or subject code. Immediately after reading the plan it resolves each
+// relative import root, inventory file, bytecode-cache and canary path against
+// the directory of the plan's absolute path, using abspath, dirname, isabs, join
+// and normpath only, never realpath. Absolute values remain exactly as supplied.
+// Resolution precedes the start frame; the per-name file check stays per name.
+// It reports sys.implementation.name and the exact
 // sys.version string, compared byte for byte with toolchain_version both inside
 // the driver and by the host, together with PID and isolated/no-site/no-bytecode
 // flags. Exercised support is official Windows 64-bit embeddable CPython 3.15.2.
@@ -248,9 +253,14 @@
 //
 // concrete_environment_sha256 = SHA-256 of
 // {"schema":1,"variables":[{"name":K,"value":V},...]}.
-// Entries include every actual child environment variable, sorted by
-// case-sensitive name; run paths are actual absolute paths, not placeholders.
-// No redaction or normalization is applied to this digest's input bytes.
+// For gate runs, entries include every supplied child environment variable,
+// sorted by case-sensitive name; run paths are actual absolute paths, not
+// placeholders. No redaction or normalization is applied to these input bytes.
+// Go mid-turn uses its host build's environment. Python mid-turn instead hashes
+// its request variables in the manifest's work-tree form below, with the same
+// schema, member order and name ordering. It cannot hash sandbox absolute paths,
+// which the executor allocates only after Prepared. The executor's fixed
+// environment block is not part of either the request-variable digest or list.
 //
 // # Manifest artifact and retained bytes
 //
@@ -273,7 +283,7 @@
 // the substituted canary. Bodies contains artifact bytes for publication, not
 // fabricated body-store pins. The caller owns publishing and durable retention.
 //
-// For Python the manifest has the same schema/argv/working_directory/environment
+// For gate Python the manifest has the same schema/argv/working_directory/environment
 // members and order, followed by plan. Plan's typed JSON member order is nonce,
 // toolchain_version, import_roots, inventory, bytecode_cache, canary. Roots and
 // cache/canary paths are absolute. Each inventory entry is name, file, module,
@@ -283,23 +293,46 @@
 // and report files are unused. Python's OverlayManifest and integrity contain
 // defining files only, never the outside-subject canary.
 //
+// Mid-turn Python keeps those members and order, but describes the request:
+// argv starts with "py/<executable path below toolchain_root>", then -I -S -B -u,
+// then the driver and plan relative to the working directory. Clean
+// "s/<working_directory>" has one "../" per element, followed by "r/driver.py"
+// or "r/plan.json"; for "." these are "../r/driver.py" and "../r/plan.json".
+// working_directory is "work:" plus that cleaned s path. Environment entries
+// remain name/value pairs sorted by name: literals are unchanged, USERPROFILE
+// is "work:state/home", and each declared run_path is "work:state/<run_path>".
+// The "work:" prefix denotes the request's TreePath, not a literal child value.
+// The executor supplies its fixed variables separately. The plan is exactly
+// the staged JSON: roots "../s/<working_directory>/<root>", inventory files
+// "../s/<working_directory>/<file>", bytecode_cache "../state/bytecode", canary
+// the generated file's name. These relative paths are cleaned and use forward
+// slashes. For working_directory "suite" and root ".", for example, argv ends
+// "../../r/driver.py", "../../r/plan.json"; cwd is "work:s/suite", import root
+// "../s/suite", and a file test_required.py becomes "../s/suite/test_required.py".
+// Its nonce and toolchain_version are unchanged. Native absolute paths and the
+// resulting child environment appear in the host-private native receipt.
+//
 // # Mid-turn host build and contained execution
 //
 // RunMidTurn consumes an opaque workspace.CapturedScratch, not a proposal or a
 // live scratch path. It shares the gate's pin verification, overlay, environment,
-// canary, inventory selection, reducer and outcome precedence. Only go-test-json
-// v1 is supported; other adapters return ErrAdapterUnsupported before effects.
-// It appends no records. Its caller owns lane admission and durable start/finish.
+// canary, inventory selection, reducer and outcome precedence. A closed switch
+// supports go-test-json/1 and python-unittest/1; any other pair returns
+// ErrAdapterUnsupported before effects. It appends no records. Its caller owns
+// lane admission and durable start/finish. Both recipes use the defined backend
+// token windows-host-build-appcontainer-run-v1. The token does not imply a host
+// build: Python has none. Its native pass proof and closure over every launched
+// stage are the same rules; there is no new token or gitprocess fallback.
 //
 // The caller's Bind function receives the locked native-root identity, runner
 // and adapter digests, materialized-manifest digest, wall and stop grace before
 // canary generation. Prepared receives the resulting binding and detached inputs
-// before any build. Started describes the suspended sandbox PID before resume;
-// Finish.Started is already true if the host build started. A compiler failure
+// before any process. Started describes the suspended sandbox PID before resume.
+// For Go, Finish.Started is already true if the host build started. A compiler failure
 // uses the existing infra_failure/build_failed path with canary not_run and
 // native state not_started. No sandbox process exists in that case.
 //
-// A fresh host source/dependency/state copy builds with the pinned cmd/go:
+// Go's fresh host source/dependency/state copy builds with the pinned cmd/go:
 // test -c -vet=off -json -p=1 -o <host>/suite.exe <package>.
 // Its ticket-17 Owner must close positively before the sandbox can launch.
 // A test2json binary is built from that same pinned toolchain with a host Owner
@@ -310,7 +343,7 @@
 // A retained cache entry must be regular and match its SHA-256 before every
 // execution; an invalid published entry is refused, never repaired or replaced.
 //
-// Only suite.exe is sealed input. The verified source copy, including defining
+// For Go, only suite.exe is sealed input. The verified source copy, including defining
 // files, canary and testdata, streams into writable work/s. The child runs at its
 // package directory with -test.v=test2json, the same -test.run selection,
 // -test.timeout, -test.count=1 and -test.paniconexit0. No Go executable, toolchain
@@ -320,22 +353,62 @@
 // work itself when no home is declared. Literals and equal-native loader values
 // stay unchanged. No host home, PATH or ambient credential is inherited.
 //
-// The bound wall is recorded before the host build. Native wall is reduced again
+// Python verifies the placed interpreter and empty dependency manifest before
+// creating its run root. The host copies CapturedScratch, opens the unchanged
+// executor and calls Bind before generating the canary. Lock files on the copy
+// are verified before the defining-file overlay; materialization budget, pins
+// and manifest follow. No driver, plan, canary or state folder is written under
+// the host area. Every interpreter manifest row streams through a FileSource as
+// sealed input "py/<row path>", with its byte count and SHA-256 verified again
+// while staging. Program names the staged executable itself, with no wrapper.
+// The subject after overlay streams into work/s. Only r/driver.py, r/plan.json,
+// r/<canary file> and empty state/home, state/temp and state/bytecode directories
+// join those work seeds. No other files are staged. The canary stays outside the
+// subject and its overlay manifest. The child runs at work/s/<working_directory>.
+//
+// Python's request contains USERPROFILE at work/state/home and the declared
+// literal or work/state/<run_path> variables, ordered by name. No PATH, PYTHON*
+// or Go control is added. TMP and TEMP are the executor's, and Windows points
+// them at the container's own temp. state/temp exists only for a declared temp
+// run_path. LOCALAPPDATA and DWARF_WORK, like TMP and TEMP, are executor-reserved;
+// a declaration of a reserved name is refused before any process.
+//
+// Python charges the complete staged request and counts files plus directory
+// seeds before Prepared. Then come Prepared, pin recheck, overlay artifact,
+// one executor.Run and closure. Finish.Started follows the receipt's root PID;
+// no process means infra_failure/launch_failed with canary not_run and closure
+// not_started, unless cancellation or deadline preserves the not-started return.
+// The native state remains the receipt's. There is no host Owner, build,
+// converter or conversion; all Python statements, including startup, execute
+// inside the AppContainer. Each check gets its own sealed interpreter copy.
+//
+// The bound wall is recorded before preparation. Native wall is reduced again
 // at launch to leave StopGrace before the deadline, never exceeding that binding.
-// UserCPU is native wall times GOMAXPROCS; CPUPercent is the corresponding fraction
-// of NumCPU, rounded down and clamped to [1,100]. Job commitment is the declared memory
-// reservation; the process limit is the check's. ChargedInput includes the binary
-// and source bytes plus the executor's unchanged argv/path/environment overhead,
-// and must fit per_job.materialized_bytes. ErrNativeCapacity is a refusal before
-// native admission, not a fallback. Memory, process and aggregate user-CPU usage
+// UserCPU is native wall times ValidationCPUUnits (GOMAXPROCS for Go, cpu_units
+// for Python); CPUPercent is the corresponding fraction of NumCPU, rounded down
+// and clamped to [1,100]. Job commitment is the declared memory reservation;
+// the process limit is the check's. ChargedInput includes Go's binary and source,
+// or Python's interpreter, subject and three run files, plus the executor's
+// unchanged argv/path/environment overhead. It must fit per_job.materialized_bytes,
+// and staged files plus directory seeds must fit the profile's file count.
+// ErrNativeCapacity is a refusal before native admission, not a fallback;
+// Python's charge is known before Prepared, while Go's check follows its build.
+// Memory, process and aggregate user-CPU usage
 // at or above their native limit changes a nonpass reason to checks_native_limit.
 // These comparisons are best effort: commitment peaks are native counters,
 // TotalProcesses is cumulative rather than a denial count, and Job CPU kill may
 // overshoot. They neither prove a denial nor turn a nonpass into a pass.
 //
+// Python's mid-turn limits differ from the gate: tests needing the null device
+// (os.devnull or subprocess.DEVNULL), network, a host tool or a file outside the
+// copied tree, or real-path resolution, can fail only mid-turn. TEMP is the
+// container's. The sandbox root is deeper, so a working directory or path near
+// Windows' 260 UTF-16-unit limit can fail only mid-turn. Only the landing gate
+// decides eligibility.
+//
 // # Mid-turn streams, facts and retention
 //
-// Successful build JSON is diagnostic stdout, never fed to the test reducer.
+// For Go, successful build JSON is diagnostic stdout, never fed to the test reducer.
 // Failed-build JSON alone supplies that attempt's package start/terminal.
 // Otherwise cached test2json -p <inventory-import-path> -t converts native stdout
 // under a host Owner; only that converted stream reaches the reducer.
@@ -343,18 +416,34 @@
 // or package pass is invented. A crash, incomplete conversion, truncated output,
 // missing canary or missing required terminal remains nonpassing under the shared
 // precedence; cancellation/deadline wins. Native stderr is diagnostic only.
+//
+// Python feeds receipt.Stdout unchanged to newUnittestReducer and reconciles
+// with reconcileUnittest after closure. Its artifacts are overlay, integrity,
+// events (that exact stdout), stderr (the exact stderr) and manifest; no stdout
+// artifact or conversion exists. Stderr is ordinary output, including any
+// interpreter startup diagnostic: nothing is filtered, matched or stripped.
+// It consumes the output budget like every byte. An incomplete stream or native
+// receipt reaches reconciliation as output_truncated; stop and integrity retain
+// their existing precedence. The canary PID must equal both the start frame and
+// the native root PID. HostBuild, ConverterBuild, ConverterLookup and Conversion
+// remain zero; native timing and staging figures are recorded as for Go.
+//
 // The aggregate output budget covers retained host/native stdout, stderr,
-// converted events, metadata and the native receipt; overflow retains a bounded
-// prefix with incomplete evidence. Post-closure integrity rechecks the host build
-// pins and template, not mutable work files. No work/profile files are collected.
+// events, metadata and the native receipt; overflow retains a bounded prefix
+// with incomplete evidence. Post-closure integrity rechecks the staged host
+// copy's pins and template (only defining-file pins for Python), not mutable work files. A Python test
+// changing its work-copy pins is not detected mid-turn; the gate rehashes in
+// place. The work-tree driver, plan and canary remain writable, the same A1
+// residual as at the gate (tickets 22 and 46). No work/profile files are collected.
 //
 // MidTurn returns validation-owned facts, never a winexec type. Receipt is an
 // unfrozen, host-private encoding/json diagnostic: native Receipt fields plus
 // Limits, with Stdout/Stderr omitted as bytes (null); the byte streams are retained
 // only as artifacts. ReceiptComplete says whether its entire encoding fit.
 // Exit facts describe the sandbox if launched, otherwise the host build. Closure
-// proof is the conjunction over suite build, converter build, sandbox and conversion:
-// any unconfirmed stage makes the attempt incomplete/recovery_pending with
+// proof is the conjunction over stages actually launched: Go's suite build,
+// converter build, sandbox and conversion, or Python's sandbox alone. Any
+// unconfirmed stage makes the attempt incomplete/recovery_pending with
 // unconfirmed proof, retaining its Owner fence and refusing Release. A closed
 // sandbox with sealed output may still pass while native cleanup is pending;
 // live closure does not mean reusable resources. A retained cleanup failure does

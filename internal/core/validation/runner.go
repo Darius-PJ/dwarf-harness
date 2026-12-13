@@ -151,7 +151,7 @@ func (r *Runner) Run(ctx context.Context, a Attempt, n Notices) (Result, error) 
 		s.finish.Reason = "subject_unavailable"
 		return result, err
 	}
-	prepared, err := r.prepareAttempt(ctx, root, export.Directory(), a, dependencies, args)
+	prepared, err := r.prepareAttempt(ctx, root, export.Directory(), a, dependencies, args, false)
 	if err != nil {
 		s.finish.Reason, s.finish.InputIntegrity = prepared.reason, prepared.integrity
 		return result, err
@@ -284,7 +284,7 @@ type preparedAttempt struct {
 	plan                      *unittestPlan
 }
 
-func (r *Runner) prepareAttempt(ctx context.Context, root, subject string, a Attempt, dependencies []ledger.ValidationFile, args []string) (p preparedAttempt, err error) {
+func (r *Runner) prepareAttempt(ctx context.Context, root, subject string, a Attempt, dependencies []ledger.ValidationFile, args []string, sandbox bool) (p preparedAttempt, err error) {
 	p.reason, p.integrity, p.args = "environment_unavailable", "unavailable", args
 	if a.Check.Adapter == "python-unittest" {
 		cwd := filepath.Join(subject, filepath.FromSlash(a.Check.WorkingDirectory))
@@ -302,12 +302,19 @@ func (r *Runner) prepareAttempt(ctx context.Context, root, subject string, a Att
 		p.reason = "definition_unavailable"
 		return p, err
 	}
+	cwd := filepath.Join(subject, filepath.FromSlash(a.Check.WorkingDirectory))
 	switch a.Check.Adapter {
 	case "go-test-json":
 		p.env, err = r.prepareEnvironment(ctx, root, subject, a, dependencies)
 	case "python-unittest":
-		p.env, p.plan, err = preparePythonEnvironment(root, subject, a, p.binding, p.canary)
+		p.env, p.plan, err = preparePythonEnvironment(root, subject, a, p.binding, p.canary, sandbox)
 		p.args = []string{"-I", "-S", "-B", "-u", filepath.Join(root, "driver.py"), filepath.Join(root, "plan.json")}
+		if sandbox {
+			directory := filepath.ToSlash(filepath.Join("s", filepath.FromSlash(a.Check.WorkingDirectory)))
+			prefix := strings.Repeat("../", len(strings.Split(directory, "/")))
+			p.args = []string{"-I", "-S", "-B", "-u", prefix + "r/driver.py", prefix + "r/plan.json"}
+			cwd = "work:" + directory
+		}
 	}
 	if err != nil {
 		return p, err
@@ -325,7 +332,7 @@ func (r *Runner) prepareAttempt(ctx context.Context, root, subject string, a Att
 		WorkingDirectory string             `json:"working_directory"`
 		Environment      []concreteVariable `json:"environment"`
 		Plan             *unittestPlan      `json:"plan,omitempty"`
-	}{1, append([]string{p.env.program}, p.args...), filepath.Join(subject, filepath.FromSlash(a.Check.WorkingDirectory)), p.env.variables, p.plan})
+	}{1, append([]string{p.env.program}, p.args...), cwd, p.env.variables, p.plan})
 	if err != nil {
 		return p, err
 	}

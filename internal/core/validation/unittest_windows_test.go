@@ -57,7 +57,7 @@ func pythonManifest(root string) ([]byte, error) {
 	return manifestBytes(files)
 }
 
-func newUnittestFixture(t *testing.T, toolchain string, manifest []byte, source, candidate string, names []string) goFixture {
+func newUnittestFixture(t *testing.T, toolchain string, manifest []byte, source, candidate string, names []string, materializedBytes int64) goFixture {
 	t.Helper()
 	ctx := t.Context()
 	root, err := filepath.EvalSymlinks(t.TempDir())
@@ -87,7 +87,7 @@ func newUnittestFixture(t *testing.T, toolchain string, manifest []byte, source,
 		}
 	})
 	capacity := workspace.ProvisionalCapacityProfile()
-	capacity.Validation = &workspace.ValidationCapacity{Lanes: 1, QueuedJobs: 1, JobsPerPair: 1, MaterializedBytes: 1 << 24, OutputBytes: 4 << 20, MemoryBytes: 1 << 30, Processes: 64, CPUUnits: 2, PerJob: workspace.ValidationResources{MaterializedBytes: 1 << 24, OutputBytes: 4 << 20, MemoryBytes: 1 << 30, Processes: 64, CPUUnits: 2}}
+	capacity.Validation = &workspace.ValidationCapacity{Lanes: 1, QueuedJobs: 1, JobsPerPair: 1, MaterializedBytes: materializedBytes, OutputBytes: 4 << 20, MemoryBytes: 1 << 30, Processes: 64, CPUUnits: 2, PerJob: workspace.ValidationResources{MaterializedBytes: materializedBytes, OutputBytes: 4 << 20, MemoryBytes: 1 << 30, Processes: 64, CPUUnits: 2}}
 	ws, _, err := workspace.Open(ctx, store, colony, workspace.Config{Capacity: &capacity})
 	if err != nil {
 		t.Fatal(err)
@@ -205,7 +205,7 @@ func TestUnittestAdmissibility(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			f := newUnittestFixture(t, pythonFixture.root, pythonFixture.manifest, row.source, "raise RuntimeError('candidate test must be replaced')\n", row.names)
+			f := newUnittestFixture(t, pythonFixture.root, pythonFixture.manifest, row.source, "raise RuntimeError('candidate test must be replaced')\n", row.names, 1<<24)
 			result, err := f.runner.Run(t.Context(), f.attempt, Notices{})
 			t.Cleanup(func() {
 				if err := result.Release(); err != nil {
@@ -290,7 +290,7 @@ func TestUnittestPrelaunch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			f := newUnittestFixture(t, root, manifest, "import unittest\nclass Case(unittest.TestCase):\n    def test_a(self): pass\n", "candidate\n", []string{"Case.test_a"})
+			f := newUnittestFixture(t, root, manifest, "import unittest\nclass Case(unittest.TestCase):\n    def test_a(self): pass\n", "candidate\n", []string{"Case.test_a"}, 1<<24)
 			want := "environment_unavailable"
 			switch row {
 			case "interpreter":
