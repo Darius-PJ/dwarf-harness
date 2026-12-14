@@ -84,6 +84,10 @@ func (v *view) Do(ctx context.Context, command session.Command) (session.Command
 		request.Arguments = launcher.ContextStatus{}
 	case session.PromotionRequest:
 		request.Arguments = launcher.PromotionRequest(a)
+	case session.PromotionStatus:
+		request.Arguments = launcher.PromotionStatus(a)
+	case session.PromotionCancel:
+		request.Arguments = launcher.PromotionCancel(a)
 	case session.ServiceStatus:
 		request.Arguments = launcher.ServiceStatus(a)
 	case session.ServiceOutages:
@@ -153,6 +157,9 @@ func (v *view) Do(ctx context.Context, command session.Command) (session.Command
 		out.Outcome = "accepted"
 	}
 	out.Data, err = nativeResult(response.Result)
+	if promotion, ok := out.Data.(session.PromotionResult); ok && err == nil {
+		out.Outcome = promotion.Outcome
+	}
 	return out, err
 }
 
@@ -289,6 +296,14 @@ func nativeValidation(p launcher.ValidationView) session.ValidationView {
 	}
 	return out
 }
+func nativePromotion(p launcher.PromotionView) session.PromotionView {
+	checks := nativeValidation(launcher.ValidationView{Checks: p.Checks}).Checks
+	if checks == nil {
+		checks = []session.ValidationCheckView{}
+	}
+	return session.PromotionView{RequestID: p.RequestID, State: p.State, Phase: p.Phase, Reason: p.Reason, Visibility: p.Visibility, WorkspaceID: p.WorkspaceID, ValidationID: p.ValidationID, FailedRequestID: p.FailedRequestID, Checks: checks, CheckStopping: p.CheckStopping, ThroughSequence: uint64(p.ThroughSequence)}
+}
+
 func nativeTurn(p launcher.TurnView) (session.TurnView, error) {
 	out := session.TurnView{TurnID: p.TurnID, State: p.State, Reason: p.Reason, ModelCalls: p.ModelCalls, ToolDispatches: p.ToolDispatches, BoundSequence: uint64(p.BoundSequence), OwnerVersion: p.OwnerVersion, OperationID: p.OperationID, Generation: p.Generation, SavedPhase: p.SavedPhase, ResumeState: p.ResumeState, WaitReason: p.WaitReason, DeadlineUTCNS: p.DeadlineUTCNS}
 	for _, row := range p.Pending {
@@ -385,6 +400,25 @@ func nativeService(p launcher.ServiceView) (session.ServiceView, error) {
 }
 func nativeResult(value any) (any, error) {
 	switch p := value.(type) {
+	case launcher.PromotionStatusResult:
+		out := make([]session.PromotionView, 0, len(p.Views))
+		for _, view := range p.Views {
+			out = append(out, nativePromotion(view))
+		}
+		return out, nil
+	case launcher.PromotionResult:
+		outcome := ""
+		switch p.Outcome {
+		case "accepted":
+			outcome = "cancelled"
+		case "too_late":
+			outcome = "too_late"
+		case "applied":
+			outcome = "already_terminal"
+		default:
+			return nil, launcher.ErrProtocol
+		}
+		return session.PromotionResult{RequestID: p.RequestID, Outcome: outcome, View: nativePromotion(p.View)}, nil
 	case launcher.ValidationView:
 		return nativeValidation(p), nil
 	case launcher.TurnView:

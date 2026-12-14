@@ -81,6 +81,33 @@
 // origin. They are never described as applied; resolved successes keep the
 // ordinary command line.
 //
+// /send promotion.request takes workspace_id, head and optional restart_from,
+// with a context expectation. Only head permits the canonical all-zero UUID.
+// Success prints admitted with request, receipt and effect identities, never
+// accepted as a landing; an immediate promotion.status reads that request.
+// /send promotion.status takes optional request_id; promotion.cancel requires
+// it. Both omit expected. Cancel prints cancelled, too_late or already_terminal,
+// and the resulting view, without receipt or effect sequences.
+//
+// Attach, reconnect and gap snapshots queue a no-ID promotion.status for every
+// enabled context, showing live requests and the latest ended request. A page
+// advance or fired Wake queues at most one pending sweep per context that has
+// shown a live landing. No event type or timer is added. A formerly live request
+// absent from that sweep is read once by ID. Changes in state, phase, reason,
+// visibility or check_stopping print; these reads do not start model work.
+// A refused sweep stops that context's tracking until attach or a promotion
+// command. Tracking and queue changes occur on the output runner only.
+//
+// Promotion views print only fields Session supplies, including a coordinator
+// reason when present on a sealed view. Released checks reuse validation's node
+// rendering. Reasons use PromotionCauseFor's fixed cause and owner action,
+// separate from host refusal codes, with existing validation advice or a fixed
+// generic action for pass-through reasons. Without a reason, a live
+// recovery_pending or requirements_refresh_required view prints its phase's
+// owner action; other views derive no cause. Recovery advice never claims
+// acceptance, and requirements_changed asks for cancellation, not unbuilt
+// requirements refresh.
+//
 // Held sends show session.ErrEligibilityHeld's fixed class and the copied gate's
 // state, reason, version, operation and through-sequence. The same gate appears
 // at attachment, on /status <turn>, on context.status sent through /send, and on

@@ -179,7 +179,9 @@ func describe(err error) string {
 		if remote.State != "" {
 			detail += " state=" + remote.State
 		}
-		if next, ok := terminal.ValidationNext(remote.Reason); ok {
+		if promotion, ok := terminal.PromotionCauseFor(remote.Reason); ok {
+			cause = promotion
+		} else if next, ok := terminal.ValidationNext(remote.Reason); ok {
 			cause.Next = next
 		}
 		return detail + ": " + cause.Cause + "; next: " + cause.Next

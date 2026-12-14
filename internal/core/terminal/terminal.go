@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -81,6 +82,7 @@ type runner struct {
 	origins         map[uuid.UUID]lineIDs
 	finalPrinted    map[uuid.UUID]bool // Retained across reconnects, released when Run ends.
 	cursors         map[cursorKey]eventCursor
+	promotions      map[uuid.UUID]*promotionTracking
 	paused          bool
 	finals          int
 	inflight        int
@@ -133,6 +135,17 @@ type turnState struct {
 	liveEpoch  uint64
 }
 
+type promotionTracking struct {
+	session uuid.UUID
+	shown   map[uuid.UUID]promotionShown
+	stopped bool
+}
+
+type promotionShown struct {
+	view    session.PromotionView
+	missing bool
+}
+
 type cursorKey struct{ agent, session uuid.UUID }
 
 type eventCursor struct {
@@ -156,15 +169,17 @@ type outageListing struct {
 }
 
 type job struct {
-	session    session.Session
-	command    session.Command
-	ids        lineIDs
-	notice     session.Event
-	final      bool
-	connection *connectionState
-	reconnect  bool
-	cursors    map[cursorKey]eventCursor
-	sweep      bool
+	session          session.Session
+	command          session.Command
+	ids              lineIDs
+	notice           session.Event
+	final            bool
+	connection       *connectionState
+	reconnect        bool
+	cursors          map[cursorKey]eventCursor
+	sweep            bool
+	promotionSweep   bool
+	promotionChanged bool
 }
 
 type input struct {
@@ -353,7 +368,7 @@ func (j job) mutation() bool {
 		return false
 	}
 	switch j.command.Operation {
-	case "turn.status", "context.status", "service.status", "service.outages", "validation.status":
+	case "turn.status", "context.status", "service.status", "service.outages", "validation.status", "promotion.status":
 		return false
 	default:
 		return true
@@ -449,6 +464,7 @@ func (r *runner) snapshot(a *Agent, snapshot session.Snapshot) {
 	}
 	r.say(lineIDs{agent: a.AgentID}, "snapshot", fmt.Sprintf("through_seq=%d", snapshot.ThroughSequence))
 	r.cursors[cursorKey{a.AgentID, a.SessionID}] = eventCursor{through: snapshot.ThroughSequence, have: true}
+	r.attachPromotions(a)
 	for turn, t := range r.turns {
 		if t.ids.agent == a.AgentID && !t.ended && !listed[turn] {
 			r.queueStatus(t.ids)
@@ -781,6 +797,9 @@ func (r *runner) prepare(ids lineIDs, command session.Command) {
 
 func (r *runner) queue(ids lineIDs, command session.Command) {
 	if r.enabled(ids) {
+		if strings.HasPrefix(command.Operation, "promotion.") {
+			r.promotionTracking(ids).stopped = false
+		}
 		r.pending = append(r.pending, job{command: command, ids: ids})
 	}
 }
@@ -801,6 +820,97 @@ func (r *runner) queueStatus(ids lineIDs) {
 	}
 	if r.agents[ids.agent] != nil && r.owners[ids.context] == ids.agent {
 		r.pending = append(r.pending, job{ids: ids, sweep: true, command: session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "turn.status", Arguments: session.TurnStatus{TurnID: ids.turn}}})
+	}
+}
+
+func (r *runner) promotionTracking(ids lineIDs) *promotionTracking {
+	if r.promotions == nil {
+		r.promotions = make(map[uuid.UUID]*promotionTracking)
+	}
+	state := r.promotions[ids.context]
+	sessionID := r.agents[ids.agent].SessionID
+	if state == nil || state.session != sessionID {
+		state = &promotionTracking{session: sessionID, shown: make(map[uuid.UUID]promotionShown)}
+		r.promotions[ids.context] = state
+	}
+	return state
+}
+
+func (r *runner) attachPromotions(a *Agent) {
+	for _, c := range a.Contexts {
+		ids := lineIDs{agent: a.AgentID, context: c.ContextID}
+		r.promotionTracking(ids).stopped = false
+		r.queuePromotionStatus(ids, uuid.UUID{}, false)
+	}
+}
+
+func promotionLive(v session.PromotionView) bool {
+	return v.State == "pending" || v.State == "finalizing" || v.CheckStopping
+}
+
+func (r *runner) wakePromotions(a *Agent) {
+	for _, c := range a.Contexts {
+		ids := lineIDs{agent: a.AgentID, context: c.ContextID}
+		state := r.promotionTracking(ids)
+		if state.stopped {
+			continue
+		}
+		for _, shown := range state.shown {
+			if promotionLive(shown.view) {
+				r.queuePromotionStatus(ids, uuid.UUID{}, true)
+				break
+			}
+		}
+	}
+}
+
+// Only pending reads are deduplicated: a wake during an in-flight read owes
+// one further read, otherwise a completion just past that read could be lost.
+func (r *runner) queuePromotionStatus(ids lineIDs, request uuid.UUID, changed bool) {
+	if r.agents[ids.agent] == nil || r.owners[ids.context] != ids.agent || r.promotionTracking(ids).stopped {
+		return
+	}
+	for i := range r.pending {
+		j := &r.pending[i]
+		if j.promotionSweep && j.ids == ids && j.command.Arguments.(session.PromotionStatus).RequestID == request {
+			j.promotionChanged = j.promotionChanged && changed
+			return
+		}
+	}
+	r.pending = append(r.pending, job{ids: ids, promotionSweep: true, promotionChanged: changed, command: session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "promotion.status", Arguments: session.PromotionStatus{RequestID: request}}})
+}
+
+func (r *runner) showPromotion(ids lineIDs, v session.PromotionView, changed bool) {
+	state := r.promotionTracking(ids)
+	previous, found := state.shown[v.RequestID]
+	old := previous.view
+	if !changed || !found || old.State != v.State || old.Phase != v.Phase || old.Reason != v.Reason || old.Visibility != v.Visibility || old.CheckStopping != v.CheckStopping {
+		r.writeService(renderPromotionView(ids, v))
+	}
+	previous.view = v
+	state.shown[v.RequestID] = previous
+}
+
+func (r *runner) promotionStatus(j job, views []session.PromotionView) {
+	state := r.promotionTracking(j.ids)
+	listed := make(map[uuid.UUID]bool)
+	for _, v := range views {
+		listed[v.RequestID] = true
+		if j.command.Arguments.(session.PromotionStatus).RequestID == (uuid.UUID{}) {
+			shown := state.shown[v.RequestID]
+			shown.missing = false
+			state.shown[v.RequestID] = shown
+		}
+		r.showPromotion(j.ids, v, j.promotionChanged)
+	}
+	if j.command.Arguments.(session.PromotionStatus).RequestID == (uuid.UUID{}) {
+		for id, shown := range state.shown {
+			if !listed[id] && promotionLive(shown.view) && !shown.missing {
+				shown.missing = true
+				state.shown[id] = shown
+				r.queuePromotionStatus(j.ids, id, false)
+			}
+		}
 	}
 }
 
@@ -919,6 +1029,7 @@ func (r *runner) reconnected(answer reconnectAnswer, err error) {
 		key := cursorKey{a.AgentID, a.SessionID}
 		if cursor := r.cursors[key]; cursor.have {
 			r.say(lineIDs{agent: a.AgentID}, "resumed", fmt.Sprintf("after_seq=%d", cursor.through))
+			r.attachPromotions(a)
 		} else {
 			snapshot := answer.snapshots[key]
 			if snapshot.err != nil {
@@ -994,6 +1105,14 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 		}
 	}
 	if err != nil {
+		if j.promotionSweep {
+			state := r.promotionTracking(j.ids)
+			if state.stopped {
+				return
+			}
+			state.stopped = true
+			r.pending = slices.DeleteFunc(r.pending, func(p job) bool { return p.promotionSweep && p.ids == j.ids })
+		}
 		r.say(j.ids, "refused:", operation+" "+r.describe(err))
 		if view, ok := result.Data.(session.EligibilityView); ok {
 			r.eligibilityView(j.ids, &view)
@@ -1013,7 +1132,30 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 		}
 		return
 	}
+	if operation == "promotion.request" {
+		var request uuid.UUID
+		switch v := result.Data.(type) {
+		case session.PromotionResult:
+			if result.Outcome == "admitted" {
+				request = v.RequestID
+			}
+		case session.MutationView:
+			if v.State == "resolved" && result.Outcome == "accepted" {
+				request = v.RequestID
+			}
+		}
+		if request != (uuid.UUID{}) {
+			r.say(j.ids, "command", fmt.Sprintf("promotion.request admitted request=%s receipt=%d effect=%d", request, result.ReceiptSequence, result.EffectSequence))
+			r.queuePromotionStatus(j.ids, request, false)
+			return
+		}
+	}
 	switch v := result.Data.(type) {
+	case []session.PromotionView:
+		r.promotionStatus(j, v)
+	case session.PromotionResult:
+		r.say(j.ids, "command", fmt.Sprintf("promotion.cancel %s request=%s", v.Outcome, v.RequestID))
+		r.showPromotion(j.ids, v.View, false)
 	case finalAnswer:
 		if v.finished {
 			r.say(j.ids, "final (durable):", v.text)
@@ -1165,7 +1307,7 @@ func (r *runner) cursor(connection *connectionState, key cursorKey) (eventCursor
 func (r *runner) pump(connection *connectionState, a *Agent) {
 	defer r.wg.Done()
 	key := cursorKey{a.AgentID, a.SessionID}
-	recovered := false
+	recovered, woken := false, false
 	for {
 		cursor, ok := r.cursor(connection, key)
 		if !ok {
@@ -1202,18 +1344,23 @@ func (r *runner) pump(connection *connectionState, a *Agent) {
 			}
 			return
 		}
+		refreshPromotions := woken || page.ThroughSequence > cursor.through
 		if !r.post(connection, func() {
 			for _, e := range page.Events {
 				r.event(e)
 			}
 			r.cursors[key] = eventCursor{through: page.ThroughSequence, have: true}
+			if refreshPromotions {
+				r.wakePromotions(a)
+			}
 		}) {
 			return
 		}
-		recovered = false
+		recovered, woken = false, false
 		if page.ThroughSequence == cursor.through {
 			select {
 			case <-page.Wake:
+				woken = true
 			case <-connection.ctx.Done():
 				return
 			}

@@ -107,6 +107,7 @@ type projection struct {
 	paidChildren         map[uuid.UUID]int
 	toolChildren         map[uuid.UUID]int
 	loopTurns            map[uuid.UUID]loopTurnState
+	dispatchedInputs     map[ledger.Origin]loopDispatchedInput
 	loopTools            map[uuid.UUID]loopToolState
 	owners               map[uuid.UUID]continuationState
 	noticeCursors        map[scopeKey][]ledger.ContinuationNoticeCursor
@@ -142,6 +143,7 @@ func newProjection() projection {
 		paidCredentials: map[uuid.UUID]ledger.RuntimeCredentialChanged{},
 		paidAttempts:    map[uuid.UUID]paidAttempt{}, paidChildren: map[uuid.UUID]int{},
 		toolChildren: map[uuid.UUID]int{}, loopTurns: map[uuid.UUID]loopTurnState{}, loopTools: map[uuid.UUID]loopToolState{},
+		dispatchedInputs: map[ledger.Origin]loopDispatchedInput{},
 		owners:           map[uuid.UUID]continuationState{},
 		noticeCursors:    map[scopeKey][]ledger.ContinuationNoticeCursor{},
 		paidHotLimit:     128,

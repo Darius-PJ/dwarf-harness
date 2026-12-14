@@ -126,7 +126,15 @@ func renderValidationView(ids lineIDs, v session.ValidationView) string {
 	if v.State == "recovery_pending" {
 		out.WriteString(render(label, "next", "restart Core to retry recovery"))
 	}
-	for _, check := range v.Checks {
+	renderValidationChecks(&out, label, v.Checks)
+	for _, check := range v.NotLaunched {
+		out.WriteString(render(label, "check", "name="+check+" not_launched reason="+v.Reason))
+	}
+	return out.String()
+}
+
+func renderValidationChecks(out *strings.Builder, label string, checks []session.ValidationCheckView) {
+	for _, check := range checks {
 		out.WriteString(render(label, "check", fmt.Sprintf("name=%s outcome=%s reason=%s", check.CheckID, check.Outcome, check.Reason)))
 		if check.Reason == "environment_unavailable" {
 			out.WriteString(render(label, "next", fmt.Sprintf("place the dependency seed for environment %s and verify its pinned toolchain", check.EnvironmentID)))
@@ -141,8 +149,38 @@ func renderValidationView(ids lineIDs, v session.ValidationView) string {
 			out.WriteString(render(label, "required", fmt.Sprintf("%d more nodes omitted", check.MoreNodes)))
 		}
 	}
-	for _, check := range v.NotLaunched {
-		out.WriteString(render(label, "check", "name="+check+" not_launched reason="+v.Reason))
+}
+
+// Session owns disclosure. A sealed view may still carry a coordinator cause;
+// render only the fields actually supplied, without deriving hidden details.
+func renderPromotionView(ids lineIDs, v session.PromotionView) string {
+	label := ids.label()
+	var out strings.Builder
+	status := fmt.Sprintf("request=%s state=%s phase=%s visibility=%s", v.RequestID, v.State, v.Phase, v.Visibility)
+	if v.Reason != "" {
+		status += " reason=" + v.Reason
 	}
+	if v.WorkspaceID != (uuid.UUID{}) {
+		status += " workspace=" + v.WorkspaceID.String()
+	}
+	if v.ValidationID != (uuid.UUID{}) {
+		status += " validation=" + v.ValidationID.String()
+	}
+	if v.FailedRequestID != (uuid.UUID{}) {
+		status += " failed_request=" + v.FailedRequestID.String()
+	}
+	if v.CheckStopping {
+		status += " check_stopping=true"
+	}
+	out.WriteString(render(label, "promotion", status))
+	if v.Reason != "" {
+		cause, _ := PromotionCauseFor(v.Reason)
+		out.WriteString(render(label, "cause", cause.Cause+"; next: "+cause.Next))
+	} else if promotionLive(v) {
+		if cause, ok := promotionPhaseCause(v.Phase); ok {
+			out.WriteString(render(label, "next", cause.Next))
+		}
+	}
+	renderValidationChecks(&out, label, v.Checks)
 	return out.String()
 }

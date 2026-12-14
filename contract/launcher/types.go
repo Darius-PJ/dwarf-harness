@@ -155,6 +155,33 @@ type PromotionRequest struct {
 	Head        uuid.UUID `json:"head"`
 	RestartFrom uuid.UUID `json:"restart_from,omitzero"`
 }
+type PromotionStatus struct {
+	RequestID uuid.UUID `json:"request_id,omitzero"`
+}
+type PromotionCancel struct {
+	RequestID uuid.UUID `json:"request_id"`
+}
+type PromotionStatusResult struct {
+	Views []PromotionView `json:"views"`
+}
+type PromotionResult struct {
+	RequestID uuid.UUID     `json:"request_id"`
+	Outcome   string        `json:"outcome"`
+	View      PromotionView `json:"view"`
+}
+type PromotionView struct {
+	RequestID       uuid.UUID             `json:"request_id"`
+	State           string                `json:"state"`
+	Phase           string                `json:"phase"`
+	Reason          string                `json:"reason,omitempty"`
+	Visibility      string                `json:"visibility"`
+	WorkspaceID     uuid.UUID             `json:"workspace_id,omitzero"`
+	ValidationID    uuid.UUID             `json:"validation_id,omitzero"`
+	FailedRequestID uuid.UUID             `json:"failed_request_id,omitzero"`
+	Checks          []ValidationCheckView `json:"checks"`
+	CheckStopping   bool                  `json:"check_stopping"`
+	ThroughSequence int64                 `json:"through_sequence"`
+}
 type TurnStatus struct {
 	TurnID uuid.UUID `json:"turn_id"`
 }

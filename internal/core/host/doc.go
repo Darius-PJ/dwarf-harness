@@ -19,6 +19,20 @@
 // releases its waits and subscriptions without stopping its turns; closing a
 // client-side agent view alone does not retire those host resources.
 //
+// promotion.request stays F7-bound; resolved/accepted reports its native
+// admission, never canonical acceptance. promotion.status is a passive ordered
+// list of originating-context views. promotion.cancel uses the native-state
+// class: readiness, submission accounting and a background delivery context,
+// with its command ID but no F7 bind or receipt. Session cancelled/too_late/
+// already_terminal map to wire accepted/too_late/applied respectively.
+//
+// Workspace busy and unavailable errors carry only a validated lowercase reason
+// token and their typed class. Workspace refusals map to unavailable with only
+// that reason, never a path, detail or native error text. Malformed reasons omit
+// detail; unauthorized stays content-free. Oversized views refuse too_large.
+// Pending promotion recovery leaves startup ready with its workspace fenced;
+// unclassified reconciliation errors still fail startup.
+//
 // The draft decoder closes malformed frames, including malformed known-operation
 // arguments, with protocol_error. Unknown operations and binding/command/expected
 // presence errors are per-request refusals and keep the connection usable.

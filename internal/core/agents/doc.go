@@ -1260,7 +1260,8 @@
 // three attempts. Exhaustion returns retryable ledger_tail busy, never the
 // internal stale-continuation sentinel. The first durable stop still wins.
 // Status queries require current turn.inspect and carry no receipts;
-// promotion.request stays the owner's unavailable RequestPromotion path.
+// promotion.request admits the owner's native schema-13 capture for the
+// validated sequential coordinator, not a completed landing.
 // FinalText reads a finished turn's durable answer through the loop's own
 // final-message read, only for a turn result recorded for the Session's agent
 // and session and only with its context's current private.read chain;
@@ -1566,8 +1567,21 @@
 // repeated/terminal cancellation writes no receipt. Once intent exists it is
 // too_late. Closing a view or cancelling its turn never cancels a promotion.
 //
+// A natural turn of an origin with a native promotion request writes schema 3:
+// schema 2's input members plus promotion_results and
+// promotion_through_sequence. Results retain the origin's ending sequence,
+// record hash, request ID and coarse state in ledger order, within the input
+// bounds. The prompt shows only request IDs and coarse states. Selection verifies
+// the native origin and ending against the replayed projection. Its cursor comes
+// from the latest turn's input whose first paid dispatch intent committed; a
+// pre-dispatch refusal consumes nothing. Replay retains that input reference,
+// not a second persistent cursor. Other origins keep schema 1 or 2. A landing
+// ending starts no turn or paid call.
+//
 // Host recovery reconciles validations before each workspace's promotions, then
 // StartPromotions opens dispatch with any pending workspace cause retained.
+// Startup continues while pending validation recovery also fences promotion
+// admission with process_recovery_pending.
 // Restart never reruns interrupted checks or reopens interrupted requests.
 // StopValidations is the single stop entrance: freeze promotion dispatch, close
 // validation Owners, then await already-begun finalizers before workspace closes.
@@ -1604,9 +1618,14 @@
 // Run roots are validation/runs/<last 8 hex digits of run_id>, with subject/,
 // state/ and processes/ beneath them. Dependency seeds are owner-populated,
 // read-only validation/dependencies/<first 16 lowercase hex digits of
-// dependency_manifest_sha256>. The engine verifies the complete manifest pin
-// before every launch; it never infers an ambient module cache or downloads a
-// missing seed. A missing or mismatched seed is environment_unavailable.
+// dependency_manifest_sha256>. Go manifest pins are verified once per process,
+// root and manifest digest, with metadata rechecks before later attempts, as
+// package validation documents; a Python interpreter is verified each time.
+// The landing Go route keeps its build-cache seed at validation/runs/g<64 hex>;
+// a building attempt temporarily holds seed-* beneath its run root. See package
+// validation for the seed recipe, verification and cold fallback. The engine
+// never infers an ambient module cache or downloads a missing dependency seed;
+// a missing or mismatched dependency seed is environment_unavailable.
 //
 // Source resolution holds no lease. Completed evidence remains an audit of its
 // exact recorded tree after that source is released, but a stale terminal guard
@@ -1623,8 +1642,9 @@
 // precedes credential binding. It reconciles recorded native Owners, records
 // interruption/closure and removes safely closed leftover roots, never executing
 // checks. Unconfirmed closure or failed root cleanup keeps the batch stopping
-// and fences new validation until restart retries recovery, without blocking
-// unrelated turns. StopValidations records stopping before cancellation, joins
+// and fences new validation and promotion admission (process_recovery_pending)
+// until restart retries recovery, without blocking startup or unrelated turns.
+// StopValidations records stopping before cancellation, joins
 // live Owners, then permits service closure.
 // Recovery cannot infer a proof from a removed native fence. A crash after
 // fence removal but before Core's closure commit remains quarantined.

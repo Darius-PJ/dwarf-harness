@@ -968,8 +968,8 @@ func TestViewRefusalLines(t *testing.T) {
 	view.send(t, fmt.Sprintf(`/send {"schema":1,"command_id":%q,"context_id":%q,"operation":"promotion.request","expected":{"kind":"context","id":%q,"revision":%d},"arguments":{"workspace_id":%q,"head":%q}}`, uuid.NewV7(), row.ContextID, row.ContextID, row.ContextRevision, uuid.NewV7(), uuid.NewV7()))
 	promotion := view.until(t, "refused: promotion.request")
 	binding := view.until(t, "state=bound")
-	if !strings.Contains(promotion, "unavailable") || strings.Contains(promotion+binding, "applied") || strings.Contains(promotion+binding, "accepted") {
-		t.Fatal("unavailable promotion was described as applied", promotion, binding)
+	if !strings.Contains(promotion, "validation_disabled") || !strings.Contains(promotion, "validation_capacity") || strings.Contains(promotion+binding, "applied") || strings.Contains(promotion+binding, "accepted") {
+		t.Fatal("disabled promotion lost its cause or was described as applied", promotion, binding)
 	}
 	kill, err := os.FindProcess(child.PID)
 	if err != nil {

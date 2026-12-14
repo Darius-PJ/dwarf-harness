@@ -219,6 +219,9 @@ func checkShape(n *node, typ reflect.Type) error {
 			if child == nil && optional {
 				continue
 			}
+			if typ == reflect.TypeFor[PromotionRequest]() && key == "head" && child != nil && child.kind == 's' && child.text == (uuid.UUID{}).String() {
+				continue
+			}
 			if err := checkShape(child, field.Type); err != nil {
 				return err
 			}

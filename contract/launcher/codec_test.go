@@ -75,6 +75,8 @@ func TestRoundTrip(t *testing.T) {
 	status := HostStatusResult{HostID: testID(3), ColonyID: testID(2), State: "ready", LifecycleRevision: 3, Startup: &StartupSummary{Conditions: []string{"previous_host_unclean"}, Credentials: []CredentialVersion{{testID(4), "synthetic", testID(5), 0}}}}
 	status.Startup.Validation = &ValidationStartup{Disabled: "validation_disabled", Requests: []ValidationRecovery{{ValidationID: testID(24), State: "interrupted", Reason: "host_restart"}}, More: 2}
 	validation := ValidationView{ValidationID: testID(24), State: "failed", Visibility: "released", Reason: "check_failed", Gate: "failed", Checks: []ValidationCheckView{{CheckID: "unit", Outcome: "failed", Nodes: []ValidationNode{{Package: "example", Name: "TestBehavior", Outcome: "fail"}}}}}
+	landing := PromotionView{RequestID: testID(9), State: "rejected", Phase: "terminal", Reason: "required_check_failed", Visibility: "released", WorkspaceID: testID(10), ValidationID: testID(24), Checks: validation.Checks, ThroughSequence: 17}
+	heldLanding := PromotionView{RequestID: testID(11), State: "pending", Phase: "recovery_pending", Reason: "finalization_pending", Visibility: "sealed", WorkspaceID: testID(10), Checks: []ValidationCheckView{}, ThroughSequence: 17}
 	turn := TurnView{TurnID: testID(8), State: "running", Reason: "", BoundSequence: 10, OwnerVersion: 1, Generation: 1, Pending: []Pending{}, DeadlineUTCNS: 100}
 	eligibility := EligibilityView{State: "eligible", Reason: "ready", Version: 1, ThroughSequence: 10}
 	service := ServiceView{AgentID: testID(4), State: "available", Active: []ServiceCauseView{}, Pending: []ServiceCauseView{}, Unsupported: []ServiceCauseView{}, ThroughSequence: 10}
@@ -113,6 +115,10 @@ func TestRoundTrip(t *testing.T) {
 		{"message.send", MessageSend{testID(8), "hello", []ArtifactRef{{10, digest, 5}}}, mutation, "context"},
 		{"turn.cancel", TurnCancel{testID(8)}, mutation, "continuation"},
 		{"promotion.request", PromotionRequest{WorkspaceID: testID(10), Head: testID(11)}, mutation, "context"},
+		{"promotion.request", PromotionRequest{WorkspaceID: testID(10)}, mutation, "context"},
+		{"promotion.status", PromotionStatus{}, PromotionStatusResult{Views: []PromotionView{landing, heldLanding}}, ""},
+		{"promotion.status", PromotionStatus{RequestID: testID(9)}, PromotionStatusResult{Views: []PromotionView{landing}}, ""},
+		{"promotion.cancel", PromotionCancel{RequestID: testID(9)}, PromotionResult{RequestID: testID(9), Outcome: "applied", View: landing}, ""},
 		{"turn.status", TurnStatus{testID(8)}, turn, ""},
 		{"context.status", ContextStatus{}, ContextView{ContextID: testID(6), Revision: 1, Turns: []TurnView{turn}, ThroughSeq: 10, Eligibility: &eligibility, Service: &service}, ""},
 		{"session.events", SessionEvents{0, 128}, EventPage{events, 17, testID(12)}, ""},
@@ -265,6 +271,43 @@ func TestRefusals(t *testing.T) {
 			t.Fatalf("got %v", err)
 		}
 	})
+	for _, row := range []struct {
+		op     string
+		args   any
+		member string
+	}{
+		{"promotion.request", PromotionRequest{WorkspaceID: testID(10), RestartFrom: testID(11)}, "workspace_id"},
+		{"promotion.request", PromotionRequest{WorkspaceID: testID(10), RestartFrom: testID(11)}, "restart_from"},
+		{"promotion.status", PromotionStatus{RequestID: testID(9)}, "request_id"},
+		{"promotion.cancel", PromotionCancel{RequestID: testID(9)}, "request_id"},
+		{"turn.cancel", TurnCancel{TurnID: testID(8)}, "turn_id"},
+	} {
+		t.Run("zero_"+row.op+"_"+row.member, func(t *testing.T) {
+			t.Parallel()
+			request := Request{Envelope: testEnvelope("request"), RPCID: 1, Operation: row.op, Arguments: row.args, Binding: &Binding{testID(2), testID(4), testID(5), testID(6)}}
+			spec, _ := LookupOperation(row.op)
+			if spec.NeedsCommandID {
+				request.CommandID = testID(9)
+			}
+			if spec.NeedsExpected {
+				id := testID(6)
+				if row.op == "turn.cancel" {
+					id = testID(8)
+				}
+				request.Expected = &Expected{spec.ExpectedKinds[0], id, 1}
+			}
+			raw := mustEncode(t, request, "")
+			prefix := []byte(`"` + row.member + `":"`)
+			at := bytes.Index(raw, prefix) + len(prefix)
+			if at < len(prefix) {
+				t.Fatal("missing UUID member")
+			}
+			copy(raw[at:at+36], "00000000-0000-0000-0000-000000000000")
+			if _, err := Decode(raw, ""); err == nil {
+				t.Fatal("accepted zero outside promotion head")
+			}
+		})
+	}
 	hello := string(mustEncode(t, testHello(), ""))
 	rows := []struct{ name, raw string }{
 		{"duplicate_plain", strings.Replace(hello, `"kind":"hello"`, `"kind":"hello","kind":"hello"`, 1)},

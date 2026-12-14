@@ -227,6 +227,13 @@ func (r *reader) id(n *node, path string) uuid.UUID {
 	return id
 }
 
+func (r *reader) promotionHead(n *node, path string) uuid.UUID {
+	if n != nil && n.kind == 's' && n.text == (uuid.UUID{}).String() {
+		return uuid.UUID{}
+	}
+	return r.id(n, path)
+}
+
 func (r *reader) digest(n *node, path string) ledger.Digest {
 	if r.err != nil {
 		return ledger.Digest{}

@@ -19,15 +19,30 @@ import (
 )
 
 type loopInputObject struct {
-	Schema        int                               `json:"schema"`
-	Kind          string                            `json:"kind"`
-	Origin        ledger.Origin                     `json:"origin"`
-	TurnID        uuid.UUID                         `json:"turn_id"`
-	Text          string                            `json:"text"`
-	Artifacts     []ledger.ArtifactRef              `json:"artifacts"`
-	OtherWork     []string                          `json:"other_work"`
-	TaskResults   []loopTaskResult                  `json:"task_results,omitzero"`
-	NoticeCursors []ledger.ContinuationNoticeCursor `json:"notice_cursors,omitzero"`
+	Schema                   int                               `json:"schema"`
+	Kind                     string                            `json:"kind"`
+	Origin                   ledger.Origin                     `json:"origin"`
+	TurnID                   uuid.UUID                         `json:"turn_id"`
+	Text                     string                            `json:"text"`
+	Artifacts                []ledger.ArtifactRef              `json:"artifacts"`
+	OtherWork                []string                          `json:"other_work"`
+	TaskResults              []loopTaskResult                  `json:"task_results,omitzero"`
+	NoticeCursors            []ledger.ContinuationNoticeCursor `json:"notice_cursors,omitzero"`
+	PromotionResults         []loopPromotionResult             `json:"promotion_results,omitzero"`
+	PromotionThroughSequence *uint64                           `json:"promotion_through_sequence,omitempty"`
+}
+
+type loopPromotionResult struct {
+	SourceSequence   uint64        `json:"source_sequence"`
+	SourceRecordHash ledger.Digest `json:"source_record_hash"`
+	RequestID        uuid.UUID     `json:"request_id"`
+	State            string        `json:"state"`
+}
+
+type loopDispatchedInput struct {
+	turn     uuid.UUID
+	input    ledger.ObjectRef
+	sequence uint64
 }
 
 type loopTaskResult struct {
@@ -487,7 +502,13 @@ func (r *loopRuntime) render(ctx context.Context, t *loopTurn, input *loopInputO
 	if err := r.selectLoopNotices(ctx, reads, t, input); err != nil {
 		return request, nil, err
 	}
+	if err := r.selectLoopPromotions(ctx, reads, t, input); err != nil {
+		return request, nil, err
+	}
 	if err := renderLoopNotices(&contextText, *input); err != nil {
+		return request, nil, err
+	}
+	if err := renderLoopPromotions(&contextText, *input); err != nil {
 		return request, nil, err
 	}
 	contextText.WriteString("\nOwner input:\n")
@@ -607,6 +628,132 @@ func (r *loopRuntime) selectLoopNotices(ctx context.Context, reads *historyReadS
 	})
 }
 
+// The only cursor source is an input whose first paid dispatch committed.
+// Read that object outside agents locks, then recheck the replayed pointer.
+func (r *loopRuntime) selectLoopPromotions(ctx context.Context, reads *historyReadSet, t *loopTurn, input *loopInputObject) error {
+	s := r.service
+	ids := submissionIDs{t.origin.AgentID, t.origin.SessionID, t.origin.ContextID}
+	for range 2 {
+		var prior loopDispatchedInput
+		native := false
+		s.mu.Lock()
+		err := s.prepareHistoryLocked(ctx, reads, &ids, true, func(*historyReadSet) error {
+			prior, native = s.p.dispatchedInputs[t.origin], false
+			for _, p := range s.p.promotions {
+				if p.receipt != nil && p.origin == t.origin {
+					native = true
+					break
+				}
+			}
+			return nil
+		})
+		s.mu.Unlock()
+		if err != nil || !native {
+			return err
+		}
+		var after uint64
+		if prior.sequence != 0 {
+			previous, err := s.readLoopInput(ctx, t.origin, prior.input)
+			if err != nil {
+				return err
+			}
+			if previous.TurnID != prior.turn {
+				return ErrIntegrity
+			}
+			if previous.Schema == 3 {
+				after = *previous.PromotionThroughSequence
+			}
+		}
+		changed := false
+		s.mu.Lock()
+		err = s.prepareHistoryLocked(ctx, reads, &ids, true, func(*historyReadSet) error {
+			changed = s.p.dispatchedInputs[t.origin] != prior
+			if changed {
+				return nil
+			}
+			input.Schema = 3
+			if input.TaskResults == nil {
+				input.TaskResults = []loopTaskResult{}
+			}
+			if input.NoticeCursors == nil {
+				input.NoticeCursors = []ledger.ContinuationNoticeCursor{}
+			}
+			input.PromotionResults = []loopPromotionResult{}
+			input.PromotionThroughSequence = new(s.p.through)
+			var results []loopPromotionResult
+			for id, p := range s.p.promotions {
+				if p.receipt != nil && p.origin == t.origin && p.endedSequence > after {
+					results = append(results, loopPromotionResult{p.endedSequence, p.endedHash, id, p.state})
+				}
+			}
+			slices.SortFunc(results, func(a, b loopPromotionResult) int {
+				if a.SourceSequence < b.SourceSequence {
+					return -1
+				}
+				if a.SourceSequence > b.SourceSequence {
+					return 1
+				}
+				return 0
+			})
+			size := len(modelJSON(*input))
+			if size > maxObjectBytes {
+				return ErrTooLarge
+			}
+			through := after
+			for _, result := range results {
+				size += len(modelJSON(result)) + 1
+				if len(input.PromotionResults) == s.limits.MaxSelectedObjects || size > maxObjectBytes {
+					*input.PromotionThroughSequence = through
+					break
+				}
+				input.PromotionResults = append(input.PromotionResults, result)
+				through = result.SourceSequence
+				if len(input.PromotionResults) == s.limits.MaxSelectedObjects {
+					*input.PromotionThroughSequence = through
+				}
+			}
+			return s.verifyLoopPromotions(*input)
+		})
+		s.mu.Unlock()
+		if err != nil || !changed {
+			return err
+		}
+	}
+	return ErrUnavailable
+}
+
+func (s *Service) verifyLoopPromotions(input loopInputObject) error {
+	if input.PromotionThroughSequence == nil || *input.PromotionThroughSequence > s.p.through {
+		return ErrIntegrity
+	}
+	for _, result := range input.PromotionResults {
+		p, found := s.p.promotions[result.RequestID]
+		if !found || p.receipt == nil || p.origin != input.Origin || p.endedSequence != result.SourceSequence || p.endedHash != result.SourceRecordHash || p.state != result.State || result.SourceSequence > *input.PromotionThroughSequence {
+			return ErrIntegrity
+		}
+	}
+	return nil
+}
+
+func renderLoopPromotions(out *strings.Builder, input loopInputObject) error {
+	if input.Schema != 3 || len(input.PromotionResults) == 0 {
+		return nil
+	}
+	const heading = "\nLanding results:\n"
+	if out.Len() > providers.RequestLimit-len(heading) {
+		return ErrTooLarge
+	}
+	out.WriteString(heading)
+	for _, result := range input.PromotionResults {
+		line := "- " + result.RequestID.String() + " " + result.State + "\n"
+		if len(line) > providers.RequestLimit-out.Len() {
+			return ErrTooLarge
+		}
+		out.WriteString(line)
+	}
+	return nil
+}
+
 // A current task assignment is necessary but not read permission. Root file
 // authority or private context inspection is checked before scratch readiness.
 func (s *Service) loopNoticeAuthority(ctx context.Context, reads *historyReadSet, origin ledger.Origin, selection loopNoticeSelection) error {
@@ -638,7 +785,7 @@ func (s *Service) loopNoticeAuthority(ctx context.Context, reads *historyReadSet
 }
 
 func renderLoopNotices(out *strings.Builder, input loopInputObject) error {
-	if input.Schema != 2 || len(input.TaskResults) == 0 {
+	if input.Schema < 2 || len(input.TaskResults) == 0 {
 		return nil
 	}
 	const heading = "\nTask scratch results:\n"
@@ -693,11 +840,17 @@ func (s *Service) readLoopInput(ctx context.Context, origin ledger.Origin, ref l
 	if input.Origin != origin {
 		return input, ErrIntegrity
 	}
-	if input.Schema == 2 {
+	if input.Schema >= 2 {
 		s.mu.Lock()
 		ids := submissionIDs{origin.AgentID, origin.SessionID, origin.ContextID}
 		err = s.prepareHistoryLocked(ctx, &historyReadSet{}, &ids, true, func(reads *historyReadSet) error {
-			return s.verifyLoopNotices(ctx, reads, input)
+			if err := s.verifyLoopNotices(ctx, reads, input); err != nil {
+				return err
+			}
+			if input.Schema == 3 {
+				return s.verifyLoopPromotions(input)
+			}
+			return nil
 		})
 		s.mu.Unlock()
 	}
@@ -720,7 +873,7 @@ func decodeLoopInput(raw []byte, out *loopInputObject) error {
 		OtherWork []string `json:"other_work"`
 	}
 	var wire inputWire
-	if json.Unmarshal(raw, &wire) != nil || wire.Schema != 1 && wire.Schema != 2 || wire.Kind != "owner_input" {
+	if json.Unmarshal(raw, &wire) != nil || wire.Schema != 1 && wire.Schema != 2 && wire.Schema != 3 || wire.Kind != "owner_input" {
 		return ErrIntegrity
 	}
 	*out = loopInputObject{Schema: wire.Schema, Kind: wire.Kind, Origin: wire.Origin, TurnID: wire.TurnID, Text: wire.Text, Artifacts: []ledger.ArtifactRef{}, OtherWork: wire.OtherWork}
@@ -731,15 +884,51 @@ func decodeLoopInput(raw []byte, out *loopInputObject) error {
 		}
 		out.Artifacts = append(out.Artifacts, ledger.ArtifactRef{SourceSequence: ref.SourceSequence, SHA256: digest, Bytes: ref.Bytes})
 	}
-	if wire.Schema == 2 {
+	if wire.Schema >= 2 {
 		var next struct {
 			inputWire
-			TaskResults   []json.RawMessage                 `json:"task_results"`
-			NoticeCursors []ledger.ContinuationNoticeCursor `json:"notice_cursors"`
+			TaskResults              []json.RawMessage                 `json:"task_results"`
+			NoticeCursors            []ledger.ContinuationNoticeCursor `json:"notice_cursors"`
+			PromotionResults         []json.RawMessage                 `json:"promotion_results,omitempty"`
+			PromotionThroughSequence *uint64                           `json:"promotion_through_sequence,omitempty"`
+		}
+		keyCount := 9
+		if wire.Schema == 3 {
+			keyCount = 11
 		}
 		var keys map[string]json.RawMessage
-		if decodeLoopJSON(raw, &next) != nil || json.Unmarshal(raw, &keys) != nil || len(keys) != 9 || next.Artifacts == nil || next.OtherWork == nil || next.TaskResults == nil || next.NoticeCursors == nil || len(next.NoticeCursors) > 1024 || !validID(wire.Origin.AgentID) || !validID(wire.Origin.SessionID) || !validID(wire.Origin.ContextID) || !validID(wire.TurnID) {
+		if decodeLoopJSON(raw, &next) != nil || json.Unmarshal(raw, &keys) != nil || len(keys) != keyCount || next.Artifacts == nil || next.OtherWork == nil || next.TaskResults == nil || next.NoticeCursors == nil || len(next.NoticeCursors) > 1024 || !validID(wire.Origin.AgentID) || !validID(wire.Origin.SessionID) || !validID(wire.Origin.ContextID) || !validID(wire.TurnID) {
 			return ErrIntegrity
+		}
+		if wire.Schema == 2 && (keys["promotion_results"] != nil || keys["promotion_through_sequence"] != nil) {
+			return ErrIntegrity
+		}
+		if wire.Schema == 3 {
+			if next.PromotionResults == nil || next.PromotionThroughSequence == nil || *next.PromotionThroughSequence > math.MaxInt64 {
+				return ErrIntegrity
+			}
+			out.PromotionResults, out.PromotionThroughSequence = []loopPromotionResult{}, next.PromotionThroughSequence
+			var previous uint64
+			for _, raw := range next.PromotionResults {
+				var result struct {
+					SourceSequence   uint64    `json:"source_sequence"`
+					SourceRecordHash string    `json:"source_record_hash"`
+					RequestID        uuid.UUID `json:"request_id"`
+					State            string    `json:"state"`
+				}
+				var members map[string]json.RawMessage
+				if decodeLoopJSON(raw, &result) != nil || json.Unmarshal(raw, &members) != nil || len(members) != 4 ||
+					result.SourceSequence <= previous || result.SourceSequence > *out.PromotionThroughSequence || !validID(result.RequestID) ||
+					!slices.Contains([]string{"accepted", "no_change", "rejected", "conflict", "cancelled", "interrupted", "dependency_failed", "unknown_failure"}, result.State) {
+					return ErrIntegrity
+				}
+				digest, err := ledger.ParseDigest(result.SourceRecordHash)
+				if err != nil || digest == (ledger.Digest{}) {
+					return ErrIntegrity
+				}
+				out.PromotionResults = append(out.PromotionResults, loopPromotionResult{result.SourceSequence, digest, result.RequestID, result.State})
+				previous = result.SourceSequence
+			}
 		}
 		out.TaskResults, out.NoticeCursors = []loopTaskResult{}, next.NoticeCursors
 		for i, cursor := range out.NoticeCursors {

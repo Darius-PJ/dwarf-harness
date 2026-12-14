@@ -217,7 +217,8 @@ func (c *Composition) RecoverValidations(ctx context.Context) *Failure {
 	pending := map[uuid.UUID]string{}
 	for _, ws := range workspaces {
 		recovery, err := c.Workspace.ReconcilePromotions(ctx, ws.ID)
-		if err != nil {
+		var unavailable *workspace.UnavailableError
+		if err != nil && (ctx.Err() != nil || recovery.Pending == "" || !errors.As(err, &unavailable) || unavailable.Reason != recovery.Pending) {
 			return c.failure("promotion recovery", err)
 		}
 		for _, ended := range recovery.Ended {

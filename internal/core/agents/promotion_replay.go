@@ -66,6 +66,7 @@ type promotionRequestState struct {
 	state, reason   string
 	failedRequestID uuid.UUID
 	endedSequence   uint64
+	endedHash       ledger.Digest
 }
 
 func (s *Service) stagePromotions(c ledger.Commit, group *promotionGroup) (map[uuid.UUID]promotionRequestState, error) {
@@ -125,7 +126,7 @@ func (s *Service) stagePromotions(c ledger.Commit, group *promotionGroup) (map[u
 				return nil, err
 			}
 			p := get(a.RequestID)
-			p.state, p.endedSequence, p.intent = "accepted", record.Seq, false
+			p.state, p.endedSequence, p.endedHash, p.intent = "accepted", record.Seq, validationRecordHash(record), false
 			next[a.RequestID] = p
 		case ledger.TypePromotionNoChange:
 			a, err := ledger.DecodePromotionNoChange(record.Payload)
@@ -133,7 +134,7 @@ func (s *Service) stagePromotions(c ledger.Commit, group *promotionGroup) (map[u
 				return nil, err
 			}
 			p := get(a.RequestID)
-			p.state, p.endedSequence = "no_change", record.Seq
+			p.state, p.endedSequence, p.endedHash = "no_change", record.Seq, validationRecordHash(record)
 			next[a.RequestID] = p
 		case ledger.TypePromotionFailed:
 			f, err := ledger.DecodePromotionFailed(record.Payload)
@@ -141,7 +142,7 @@ func (s *Service) stagePromotions(c ledger.Commit, group *promotionGroup) (map[u
 				return nil, err
 			}
 			p := get(f.RequestID)
-			p.state, p.reason, p.failedRequestID, p.endedSequence, p.intent = f.Outcome, f.Reason, f.FailedRequestID, record.Seq, false
+			p.state, p.reason, p.failedRequestID, p.endedSequence, p.endedHash, p.intent = f.Outcome, f.Reason, f.FailedRequestID, record.Seq, validationRecordHash(record), false
 			switch f.Outcome {
 			case "validation_failed", "validation_unavailable":
 				p.state = "rejected"

@@ -66,6 +66,82 @@ var validationNext = map[string]string{
 	"unsupported_adapter":    "install support; this build runs go-test-json and python-unittest checks only",
 }
 
+var promotionCauses = map[string]HostCause{
+	"no_validator":               {"no landing validator is attached", "configure validation_capacity and restart Core"},
+	"validation_disabled":        hostCauses["validation_disabled"],
+	"unsupported_platform":       hostCauses["unsupported_platform"],
+	"invalid_capacity":           {"validation capacity is not valid", "correct validation_capacity and restart Core"},
+	"queue_full":                 {"the validation queue is full", "inspect pending validation work and cancel unwanted work before submitting again"},
+	"pair_limit":                 {"this context has reached its validation limit", "inspect its pending validation work and cancel unwanted work before submitting again"},
+	"capacity_reserved":          {"validation capacity is reserved for other work", "inspect pending work and available capacity before submitting again"},
+	"ledger_tail":                {"admission could not retain the current ledger tail", "read current status before explicitly submitting again"},
+	"no_active_policy":           {"no active checks policy is available", "review and activate a checks policy before submitting again"},
+	"definition_unavailable":     {"a required check definition is unavailable", "repair and activate the required check definitions before submitting again"},
+	"environment_unavailable":    {"a required validation environment is unavailable", "restore its pinned toolchain and dependency seed before submitting a new request"},
+	"policy_unavailable":         {"the checks policy cannot be used", "inspect and repair the active checks policy before submitting again"},
+	"required_check_failed":      {"a required landing check failed", "fix the change and submit a new promotion request"},
+	"validation_nonpassing":      {"validation did not establish a passing landing", "inspect the validation result, correct its cause and submit a new promotion request"},
+	"evidence_unavailable":       {"the landing's required evidence is unavailable", "inspect validation status and restore the retained evidence before requesting new work"},
+	"validation_cancelled":       {"the landing validation was cancelled", "inspect the request and submit a new promotion request only if the change is still wanted"},
+	"requirements_changed":       {"the active landing requirements changed", "cancel this request; requirements refresh is not available in this build"},
+	"predecessor_not_current":    {"the landing predecessor is no longer current", "inspect promotion status and submit a new request from the current head"},
+	"generation_not_current":     {"the validation generation is no longer current", "inspect promotion and validation status before submitting replacement work"},
+	"integration_unavailable":    {"the landing integration is unavailable", "inspect workspace and validation readiness before submitting again"},
+	"dependency_failed":          {"a predecessor landing did not succeed", "inspect the failed predecessor, repair the change and submit a new promotion request"},
+	"interrupted":                {"the landing was interrupted", "inspect its durable status before submitting a new promotion request"},
+	"closure_unconfirmed":        {"the landing check's closure is unconfirmed", "restart Core through normal reconciliation and inspect promotion.status; do not assume acceptance"},
+	"writer_unfenced":            {"recovery has not fenced the previous writer", "restart Core through normal reconciliation and inspect promotion.status; do not assume acceptance"},
+	"finalization_pending":       {"landing finalization remains unresolved", "restart Core through normal reconciliation and inspect promotion.status; do not assume acceptance"},
+	"proof_unavailable":          {"landing recovery proof is unavailable", "restart Core through normal reconciliation and inspect promotion.status; do not assume acceptance"},
+	"origin_unavailable":         {"the requesting origin is unavailable", "select an enabled context and inspect its grants before submitting again"},
+	"promotion_recovery_pending": {"promotion recovery remains pending", "restart Core through normal reconciliation and inspect promotion.status; do not assume acceptance"},
+	"process_recovery_pending":   {"validation process recovery remains pending", "restart Core through normal reconciliation and inspect validation.status before requesting new work"},
+	"request_in_flight":          {"this request is already in flight", "inspect promotion.status for its original ID before explicitly cancelling or retrying"},
+	"runner_unavailable":         {"the validation runner is unavailable", "restore the configured validation runner before submitting a new request"},
+	"unsupported_adapter":        {"the check adapter is unsupported", validationNext["unsupported_adapter"]},
+	"capacity_exceeded":          {"the check exceeds configured validation capacity", "reduce its declared resource limits or configure sufficient capacity before submitting a new request"},
+}
+
+// PromotionCauseFor returns fixed text, including a generic owner action for
+// lower-layer reasons. The boolean identifies known tokens for refusal callers.
+func PromotionCauseFor(reason string) (HostCause, bool) {
+	if cause, ok := promotionCauses[reason]; ok {
+		return cause, true
+	}
+	cause := HostCause{"the landing could not establish the required conditions", "inspect the workspace and validation result, correct the reported condition and submit a new request only if still wanted"}
+	if next, ok := ValidationNext(reason); ok {
+		cause.Next = next
+		return cause, true
+	}
+	switch reason {
+	case "scratch_busy", "checkpoint_slots", "capture_budget", "no_capacity_profile", "git_unavailable",
+		"inputs_unavailable", "inputs_stale", "workspace_unverified", "scratch_missing", "anchor_missing",
+		"scratch_tip_mismatch", "merge_back_interference", "case_collision", "unsupported_kind",
+		"file_cap", "byte_cap", "unsupported_conversion", "unsupported_filter", "scratch_changed",
+		"unreadable", "lossy_normalization", "special_file", "name_mismatch", "unobservable_path",
+		"invalid_path", "manifest_cap", "request_not_leading", "parent_not_accepted", "predecessor_not_accepted",
+		"not_no_change", "ref_backend_unavailable", "activation_recovery_pending", "activation_pending",
+		"clock_untrusted", "validation_pending", "pathset_cap", "validation_failed", "validation_unavailable",
+		"required_skipped", "no_execution", "terminal_missing", "cached_output", "invalid_output",
+		"canary_passed", "canary_missing", "canary_ambiguous", "canary_unbound", "exit_mismatch",
+		"input_changed", "input_missing", "integrity_unavailable", "build_failed", "launch_failed",
+		"timeout", "promotion_cancelled", "superseded", "authority_lost", "shutdown", "recovery_pending",
+		"eligibility_held", "subject_unavailable", "source_permissions":
+		return cause, true
+	}
+	return cause, false
+}
+
+func promotionPhaseCause(phase string) (HostCause, bool) {
+	switch phase {
+	case "recovery_pending":
+		return promotionCauses["promotion_recovery_pending"], true
+	case "requirements_refresh_required":
+		return promotionCauses["requirements_changed"], true
+	}
+	return HostCause{}, false
+}
+
 // ValidationNext returns fixed public advice for a validation reason.
 func ValidationNext(reason string) (string, bool) {
 	next, ok := validationNext[reason]

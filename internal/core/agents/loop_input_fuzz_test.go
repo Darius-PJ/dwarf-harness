@@ -97,11 +97,11 @@ func FuzzLoopInput(f *testing.F) {
 		}
 		encoded := modelJSON(input)
 		var again loopInputObject
-		if input.Schema != 2 || len(encoded) > maxObjectBytes || decodeLoopInput(encoded, &again) != nil || !sameScopedValue(input, again) {
-			t.Fatal("accepted schema-2 input is not a bounded stable object")
+		if input.Schema != 2 && input.Schema != 3 || len(encoded) > maxObjectBytes || decodeLoopInput(encoded, &again) != nil || !sameScopedValue(input, again) {
+			t.Fatal("accepted result-bearing input is not a bounded stable object")
 		}
 		if input.TaskResults == nil || input.NoticeCursors == nil || (len(input.TaskResults) == 0) != (first.Len() == 0) {
-			t.Fatal("schema-2 arrays or nonempty block rule changed")
+			t.Fatal("notice-bearing arrays or nonempty block rule changed")
 		}
 		for _, seed := range seeds {
 			if bytes.Equal(raw, seed) && a != nil {

@@ -83,6 +83,7 @@
 // colony-owner operations may use a native receipt without an F7-30 bind.
 // This ticket fills only host and session rows. Here "F7" means F7-30 bind;
 // "RAM" means host-incarnation-only idempotency; "none" means a passive call.
+// "state" means native durable-state idempotency without a receipt or F7 bind.
 //
 //	operation          scope    command expected       idempotency
 //	host.status        host     no      absent         none
@@ -92,6 +93,8 @@
 //	message.send       session  yes     context        F7
 //	turn.cancel        session  yes     continuation   F7
 //	promotion.request  session  yes     context        F7
+//	promotion.status   session  no      absent         none
+//	promotion.cancel   session  yes     absent         state
 //	turn.status        session  no      absent         none
 //	context.status     session  no      absent         none
 //	session.events     session  no      absent         none
@@ -129,6 +132,8 @@
 //	message.send       MessageSend        MutationResult or held:HeldResult
 //	turn.cancel        TurnCancel         MutationResult or held:HeldResult
 //	promotion.request  PromotionRequest   MutationResult or held:HeldResult
+//	promotion.status   PromotionStatus    PromotionStatusResult
+//	promotion.cancel   PromotionCancel    PromotionResult
 //	turn.status        TurnStatus         TurnView
 //	context.status     ContextStatus      ContextView
 //	session.events     SessionEvents      EventPage
@@ -143,6 +148,14 @@
 //	validation.status  ValidationStatus   ValidationView
 //	validation.cancel  ValidationCancel   ValidationView
 //	validation.reproduce ValidationReproduce ValidationView
+//
+// promotion.request's resolved/accepted result means admission, not a landing.
+// Only PromotionRequest.head accepts the canonical all-zero ID as well as a
+// UUIDv7. promotion.status returns the native ordered views, with checks and
+// validation_id only when released; a sealed view can carry a coordinator reason.
+// promotion.cancel is idempotent by durable request state and writes no receipt.
+// Its accepted/too_late/applied outcomes mean cancelled/too_late/already_terminal;
+// the result carries the same request ID as its view, never effect sequences.
 //
 // host.watch waits only when after_revision is current. host.shutdown requires
 // the current host_id and ready revision, rejecting a prior incarnation. Its

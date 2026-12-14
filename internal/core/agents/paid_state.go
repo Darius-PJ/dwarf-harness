@@ -96,6 +96,11 @@ func (p *projection) installPaid(plan paidPlan) {
 			p.maxAttempt = id
 		}
 		parent := v.admission.ParentTurnID
+		if v.intent != nil && plan.prior.intent == nil {
+			if turn, ok := p.loopTurns[parent]; ok && turn.origin == v.origin && p.dispatchedInputs[v.origin].turn != parent {
+				p.dispatchedInputs[v.origin] = loopDispatchedInput{turn: parent, input: turn.bound.InputObject, sequence: v.receiptSequence - 1}
+			}
+		}
 		if plan.prior.version == 0 {
 			p.paidChildren[parent]++
 		}

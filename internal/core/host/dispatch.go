@@ -3,12 +3,14 @@ package host
 import (
 	"context"
 	"errors"
+	"math"
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/agents"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/workspace"
 )
 
 type submissionClaim struct {
@@ -26,6 +28,7 @@ type textStream struct {
 
 func refusalCode(err error) launcher.Code {
 	var busy *agents.BusyError
+	detail, workspaceError := workspaceRefusal(err)
 	switch {
 	case err == nil:
 		return launcher.OK
@@ -47,6 +50,11 @@ func refusalCode(err error) launcher.Code {
 		return launcher.InvalidBinding
 	case errors.Is(err, agents.ErrDenied):
 		return launcher.Unauthorized
+	case workspaceError:
+		if detail != nil && detail.Class == "busy" {
+			return launcher.Busy
+		}
+		return launcher.Unavailable
 	case errors.Is(err, session.ErrCursorGap):
 		return launcher.CursorGap
 	case errors.Is(err, session.ErrReattachRequired):
@@ -60,6 +68,32 @@ func refusalCode(err error) launcher.Code {
 	}
 }
 
+func workspaceRefusal(err error) (*launcher.RefusalDetail, bool) {
+	var busy *workspace.BusyError
+	var unavailable *workspace.UnavailableError
+	var refused *workspace.RefusalError
+	class, reason := "unavailable", ""
+	switch {
+	case errors.As(err, &busy):
+		class, reason = "busy", busy.Reason
+	case errors.As(err, &unavailable):
+		reason = unavailable.Reason
+	case errors.As(err, &refused):
+		reason = refused.Reason
+	default:
+		return nil, false
+	}
+	if len(reason) == 0 || len(reason) > 64 {
+		return nil, true
+	}
+	for _, c := range reason {
+		if c != '_' && (c < 'a' || c > 'z') && (c < '0' || c > '9') {
+			return nil, true
+		}
+	}
+	return &launcher.RefusalDetail{Class: class, Reason: reason}, true
+}
+
 // Refusal detail is typed, bounded metadata, never an originating error string.
 func (c *connection) respondError(r launcher.Request, code launcher.Code, data any, err error) {
 	var detail *launcher.RefusalDetail
@@ -69,8 +103,10 @@ func (c *connection) respondError(r launcher.Request, code launcher.Code, data a
 		detail = &launcher.RefusalDetail{Class: validation.Class, Reason: validation.Reason, Name: validation.Name}
 	} else if errors.As(err, &busy) {
 		detail = &launcher.RefusalDetail{Class: "busy", Reason: busy.Reason}
+	} else {
+		detail, _ = workspaceRefusal(err)
 	}
-	if detail == nil || code == launcher.OK {
+	if detail == nil || code == launcher.OK || code == launcher.Unauthorized {
 		c.respond(r, code, data)
 		return
 	}
@@ -148,6 +184,10 @@ func (c *connection) dispatchSession(r launcher.Request) {
 			command.Arguments = session.ValidationRequest{WorkspaceID: a.WorkspaceID, Subject: session.ValidationSubject(a.Subject)}
 		case launcher.ValidationStatus:
 			command.Arguments = session.ValidationStatus{ValidationID: a.ValidationID}
+		case launcher.PromotionStatus:
+			command.Arguments = session.PromotionStatus{RequestID: a.RequestID}
+		case launcher.PromotionCancel:
+			command.Arguments = session.PromotionCancel{RequestID: a.RequestID}
 		case launcher.ValidationCancel:
 			command.Arguments = session.ValidationCancel{ValidationID: a.ValidationID}
 		case launcher.ValidationReproduce:
@@ -177,7 +217,7 @@ func (c *connection) dispatchSession(r launcher.Request) {
 			return
 		}
 		callContext := c.ctx
-		if spec.Idempotency == launcher.NativeReceipt {
+		if spec.Idempotency == launcher.NativeReceipt || spec.Idempotency == launcher.NativeState {
 			h := c.host
 			h.mu.Lock()
 			if h.status.State != "ready" {
@@ -687,8 +727,49 @@ func wireValidation(v session.ValidationView) launcher.ValidationView {
 	return out
 }
 
+func wirePromotion(v session.PromotionView) (launcher.PromotionView, error) {
+	if v.ThroughSequence > math.MaxInt64 {
+		return launcher.PromotionView{}, agents.ErrInvalid
+	}
+	checks := wireValidation(session.ValidationView{Checks: v.Checks}).Checks
+	if checks == nil {
+		checks = []launcher.ValidationCheckView{}
+	}
+	return launcher.PromotionView{RequestID: v.RequestID, State: v.State, Phase: v.Phase, Reason: v.Reason, Visibility: v.Visibility, WorkspaceID: v.WorkspaceID, ValidationID: v.ValidationID, FailedRequestID: v.FailedRequestID, Checks: checks, CheckStopping: v.CheckStopping, ThroughSequence: int64(v.ThroughSequence)}, nil
+}
+
 func wireResult(v any) (any, error) {
 	switch p := v.(type) {
+	case []session.PromotionView:
+		if len(p) > launcher.MaxPageRows {
+			return nil, launcher.ErrTooLarge
+		}
+		out := launcher.PromotionStatusResult{Views: []launcher.PromotionView{}}
+		for _, view := range p {
+			row, err := wirePromotion(view)
+			if err != nil {
+				return nil, err
+			}
+			out.Views = append(out.Views, row)
+		}
+		return out, nil
+	case session.PromotionResult:
+		outcome := ""
+		switch p.Outcome {
+		case "cancelled":
+			outcome = "accepted"
+		case "too_late":
+			outcome = "too_late"
+		case "already_terminal":
+			outcome = "applied"
+		default:
+			return nil, agents.ErrInvalid
+		}
+		view, err := wirePromotion(p.View)
+		if err != nil {
+			return nil, err
+		}
+		return launcher.PromotionResult{RequestID: p.RequestID, Outcome: outcome, View: view}, nil
 	case session.ValidationView:
 		return wireValidation(p), nil
 	case session.TurnView:

@@ -40,7 +40,7 @@ func DecodeCommand(raw []byte) (session.Command, error) {
 		Schema:    int(r.integer(m["schema"], "schema", 1, 1)),
 		CommandID: r.id(m["command_id"], "command_id"),
 		ContextID: r.id(m["context_id"], "context_id"),
-		Operation: r.choice(m["operation"], "operation", "message.send", "turn.cancel", "turn.status", "context.status", "promotion.request", "service.status", "service.outages", "validation.request", "validation.status", "validation.cancel", "validation.reproduce"),
+		Operation: r.choice(m["operation"], "operation", "message.send", "turn.cancel", "turn.status", "context.status", "promotion.request", "promotion.status", "promotion.cancel", "service.status", "service.outages", "validation.request", "validation.status", "validation.cancel", "validation.reproduce"),
 	}
 	if expected := m["expected"]; expected != nil {
 		kind := "context"
@@ -180,11 +180,23 @@ func DecodeCommand(raw []byte) (session.Command, error) {
 		}
 	case "promotion.request":
 		if r.object(args, "arguments", []string{"workspace_id", "head"}, []string{"restart_from"}) {
-			p := session.PromotionRequest{WorkspaceID: r.id(args.members["workspace_id"], "arguments.workspace_id"), Head: r.id(args.members["head"], "arguments.head")}
+			p := session.PromotionRequest{WorkspaceID: r.id(args.members["workspace_id"], "arguments.workspace_id"), Head: r.promotionHead(args.members["head"], "arguments.head")}
 			if v := args.members["restart_from"]; v != nil {
 				p.RestartFrom = r.id(v, "arguments.restart_from")
 			}
 			c.Arguments = p
+		}
+	case "promotion.status":
+		if r.object(args, "arguments", nil, []string{"request_id"}) {
+			p := session.PromotionStatus{}
+			if v := args.members["request_id"]; v != nil {
+				p.RequestID = r.id(v, "arguments.request_id")
+			}
+			c.Arguments = p
+		}
+	case "promotion.cancel":
+		if r.object(args, "arguments", []string{"request_id"}, nil) {
+			c.Arguments = session.PromotionCancel{RequestID: r.id(args.members["request_id"], "arguments.request_id")}
 		}
 	}
 	if r.err != nil {

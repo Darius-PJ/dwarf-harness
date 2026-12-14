@@ -26,6 +26,7 @@ const (
 	NoIdempotency   Idempotency = "none"
 	LauncherBind    Idempotency = "f7_30_bind"
 	NativeReceipt   Idempotency = "native_receipt"
+	NativeState     Idempotency = "native_state"
 	HostIncarnation Idempotency = "host_incarnation_ram"
 )
 
@@ -58,6 +59,8 @@ var operations = map[string]operation{
 	"message.send":         operationOf[MessageSend, MutationResult](SessionScope, LauncherBind, "context"),
 	"turn.cancel":          operationOf[TurnCancel, MutationResult](SessionScope, LauncherBind, "continuation"),
 	"promotion.request":    operationOf[PromotionRequest, MutationResult](SessionScope, LauncherBind, "context"),
+	"promotion.status":     operationOf[PromotionStatus, PromotionStatusResult](SessionScope, NoIdempotency),
+	"promotion.cancel":     operationOf[PromotionCancel, PromotionResult](SessionScope, NativeState),
 	"turn.status":          operationOf[TurnStatus, TurnView](SessionScope, NoIdempotency),
 	"context.status":       operationOf[ContextStatus, ContextView](SessionScope, NoIdempotency),
 	"session.events":       operationOf[SessionEvents, EventPage](SessionScope, NoIdempotency),
@@ -352,6 +355,22 @@ func validateValue(value any) error {
 	case ValidationView:
 		if !slices.Contains([]string{"sealed", "obsolete", "released"}, p.Visibility) ||
 			p.Visibility != "released" && (p.Reason != "" || p.Gate != "" || p.Checks != nil || p.NotLaunched != nil || p.Incident != nil) {
+			return ErrProtocol
+		}
+	case PromotionView:
+		if !slices.Contains([]string{"pending", "finalizing", "accepted", "no_change", "rejected", "conflict", "cancelled", "interrupted", "dependency_failed", "unknown_failure"}, p.State) ||
+			!slices.Contains([]string{"captured", "preparing", "validating", "ready", "finalizing", "terminal", "recovery_pending", "requirements_refresh_required"}, p.Phase) ||
+			!slices.Contains([]string{"sealed", "obsolete", "released"}, p.Visibility) ||
+			p.Reason != "" && !refusalToken(p.Reason) || p.Checks == nil || p.ThroughSequence < 0 ||
+			p.Visibility != "released" && (len(p.Checks) != 0 || p.ValidationID != (uuid.UUID{})) {
+			return ErrProtocol
+		}
+	case PromotionStatusResult:
+		if p.Views == nil || len(p.Views) > MaxPageRows {
+			return ErrProtocol
+		}
+	case PromotionResult:
+		if !slices.Contains([]string{"accepted", "too_late", "applied"}, p.Outcome) || p.View.RequestID != p.RequestID {
 			return ErrProtocol
 		}
 	case SessionList:
