@@ -108,7 +108,7 @@ func PromotionCauseFor(reason string) (HostCause, bool) {
 	if cause, ok := promotionCauses[reason]; ok {
 		return cause, true
 	}
-	cause := HostCause{"the landing could not establish the required conditions", "inspect the workspace and validation result, correct the reported condition and submit a new request only if still wanted"}
+	cause := HostCause{"the operation could not establish the required conditions", "inspect the workspace and validation result, correct the reported condition and submit a new request only if still wanted"}
 	if next, ok := ValidationNext(reason); ok {
 		cause.Next = next
 		return cause, true

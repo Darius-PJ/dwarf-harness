@@ -29,7 +29,8 @@
 // Workspace busy and unavailable errors carry only a validated lowercase reason
 // token and their typed class. Workspace refusals map to unavailable with only
 // that reason, never a path, detail or native error text. Malformed reasons omit
-// detail; unauthorized stays content-free. Oversized views refuse too_large.
+// detail. A typed ValidationRefusal retains its class, reason and name even when
+// unauthorized; plain ErrDenied stays content-free. Oversized views refuse too_large.
 // Pending promotion recovery leaves startup ready with its workspace fenced;
 // unclassified reconciliation errors still fail startup.
 //

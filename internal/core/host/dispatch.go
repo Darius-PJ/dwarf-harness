@@ -106,7 +106,7 @@ func (c *connection) respondError(r launcher.Request, code launcher.Code, data a
 	} else {
 		detail, _ = workspaceRefusal(err)
 	}
-	if detail == nil || code == launcher.OK || code == launcher.Unauthorized {
+	if detail == nil || code == launcher.OK {
 		c.respond(r, code, data)
 		return
 	}

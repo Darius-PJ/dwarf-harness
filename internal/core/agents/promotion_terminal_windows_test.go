@@ -124,11 +124,15 @@ func promotionTerminalSend(t *testing.T, h *terminalView, contextID uuid.UUID, o
 
 func TestPromotionTerminal(t *testing.T) {
 	t.Parallel()
-	terminalHostFixtureMu.Lock()
-	t.Cleanup(terminalHostFixtureMu.Unlock)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	t.Cleanup(cancel)
 	fixture := agents.NewPromotionTerminalFixture(t)
+	// The unchanged S3 crash child owns a separate colony/process and pays
+	// its own first seed build (PM Q3 corrects the assignment's one-colony text).
+	recovery, request, thirdTip := agents.NewPromotionTerminalRecovery(t, ctx, fixture.Host)
+
+	terminalHostFixtureMu.Lock()
+	t.Cleanup(terminalHostFixtureMu.Unlock)
 	stop, _, _, _ := startTerminalHost(t, ctx, fixture.Host)
 	h := openPromotionTerminal(t, ctx, fixture.Host, uuid.UUID{})
 	h.ready(t)
@@ -208,9 +212,6 @@ func TestPromotionTerminal(t *testing.T) {
 	}
 	t.Log("real check launches=3; three host attempts share one colony seed")
 
-	// The unchanged S3 crash child owns a separate colony/process and pays
-	// its own first seed build (PM Q3 corrects the assignment's one-colony text).
-	recovery, request, thirdTip := agents.NewPromotionTerminalRecovery(t, ctx, fixture.Host)
 	stopRecovery, _, _, _ := startTerminalHost(t, ctx, recovery.Host)
 	h = openPromotionTerminal(t, ctx, recovery.Host, uuid.UUID{})
 	h.ready(t)
