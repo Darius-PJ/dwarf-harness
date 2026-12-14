@@ -18,14 +18,14 @@ const (
 	wantClangTarget  = "Target: x86_64-w64-windows-gnu"
 )
 
-// checkRace is step 7: the tests again with the race detector, which needs
-// cgo and the C compiler named explicitly through CC.
+// checkRace is step 7: the same three concurrent test invocations, each with
+// its own timeout (D198), plus the race detector, which needs cgo and CC.
 func checkRace(w io.Writer, root string, nativeEnv []string) error {
 	cc, err := raceCompiler(w)
 	if err != nil {
 		return err
 	}
-	return stream(w, goCommand(root, "1", "test", "-race", "-count=1", "-timeout", testTimeout, "./...").
+	return runTestGroups(w, goCommand(root, "1", "test", "-race", "-count=1", "-timeout", testTimeout).
 		with("CC="+cc).with(nativeEnv...))
 }
 

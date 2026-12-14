@@ -72,8 +72,9 @@ func parseArgs(w io.Writer, args []string) (bool, error) {
 	return *race, nil
 }
 
-// testTimeout is the per-package limit of the tests and race steps (D122, D127).
-// Go's own default is 10 minutes per test binary.
+// testTimeout applies in each of the three concurrent invocations in the tests
+// and race steps (D127, D198). Go enforces it per package test binary;
+// agents' real-check half and remaining half each get this limit.
 const testTimeout = "30m"
 
 // step is one check. run returns nil when the step passes.
@@ -118,7 +119,8 @@ func steps(root string) ([]step, func() error) {
 		{"import boundary", func(w io.Writer) error { return checkBoundary(w, root) }},
 		// Disable test caching: validating and storing results re-stats every logged path
 		// (863,700 for internal/core/workspace; a cache hit took 293 s on Windows).
-		// Every test runs instead (D131).
+		// Every test runs instead (D131). Both steps run the other packages beside
+		// two agents halves, with a separate timeout in each invocation (D198).
 		{"tests", func(w io.Writer) error {
 			if !provisioned {
 				provisioned = true
@@ -127,7 +129,7 @@ func steps(root string) ([]step, func() error) {
 			if provisionErr != nil {
 				return provisionErr
 			}
-			return stream(w, goCommand(root, "0", "test", "-count=1", "-timeout", testTimeout, "./...").with(nativeEnv...))
+			return runTestGroups(w, goCommand(root, "0", "test", "-count=1", "-timeout", testTimeout).with(nativeEnv...))
 		}},
 		{"race", func(w io.Writer) error {
 			if !provisioned || provisionErr != nil {

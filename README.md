@@ -333,6 +333,8 @@ go run ./tools/check -race=false
 
 The check runs nine steps, numbered 0 to 8: toolchain, gofmt, vet, staticcheck, govulncheck, import boundary, tests, race and cross builds. Vet, staticcheck, govulncheck and the import boundary cover every supported target: windows/amd64, linux/amd64, linux/arm64, darwin/amd64 and darwin/arm64. The steps run in order, even after a failure; the check prints each step's commands and its PASS, FAIL or SKIP verdict, and exits non-zero if any step failed. Every Go command it starts sets `GOTOOLCHAIN=local` and `CGO_ENABLED` itself.
 
+Steps 6 (tests) and 7 (race) each run three concurrent `go test -count=1 -timeout 30m` invocations (D198): every package from `go list ./...` except `internal/core/agents`, that package with `-run '^Test(Promotion|Validation|MidTurn)'`, and that package with `-skip` of the same expression. New real-check tests in `agents` take one of these prefixes. Each invocation has its own timeout, enforced by Go per package test binary; the two `agents` halves count separately. Step 7 adds `-race` and the explicit compiler. Both steps carry the native analyzer environment. All three invocations finish even if one fails, and any failure fails the step. Output streams whole lines: the two halves use `agents[checks]: ` and `agents[rest]: ` prefixes; other packages remain unprefixed.
+
 `-race=false` skips step 7, the race step, and does not need `DWARF_CC`. The full check runs it. On Linux and macOS:
 
 ```sh
