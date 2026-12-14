@@ -117,6 +117,19 @@ func fixtureSeedRoot() (string, error) {
 	return fixtureSeeds.root, fixtureSeeds.rootErr
 }
 
+func validationSeedRoot(t testing.TB) string {
+	t.Helper()
+	root, err := fixtureSeedRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root = filepath.Join(root, "validation-cache")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
 func copyFixtureSeed(t testing.TB, destination, key string, build func(testing.TB, string) *paidFixtureSeed) *paidFixtureSeed {
 	t.Helper()
 	fixtureSeeds.mu.Lock()

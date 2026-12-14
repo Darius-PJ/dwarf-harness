@@ -34,7 +34,21 @@ func New(c Config) (*Runner, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Runner{workspace: c.Workspace, store: c.Store, runsRoot: root, maxFiles: c.Capacity.MaxFiles, limits: c.Capacity.Validation.PerJob}, nil
+	seedRoot := root
+	if c.SeedRoot != "" {
+		if !filepath.IsAbs(c.SeedRoot) {
+			return nil, ErrInvalid
+		}
+		info, err := os.Lstat(c.SeedRoot)
+		if err != nil || !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return nil, ErrInvalid
+		}
+		seedRoot, err = filepath.EvalSymlinks(c.SeedRoot)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &Runner{workspace: c.Workspace, store: c.Store, runsRoot: root, seedRoot: seedRoot, maxFiles: c.Capacity.MaxFiles, limits: c.Capacity.Validation.PerJob}, nil
 }
 
 func validID(id uuid.UUID) bool { return id[6]>>4 == 7 && id[8]&0xc0 == 0x80 }
@@ -161,6 +175,16 @@ func (r *Runner) Run(ctx context.Context, a Attempt, n Notices) (Result, error) 
 	pins, overlay, env := prepared.pins, prepared.overlay, prepared.env
 	integrity, manifest, metadata := prepared.integrity, prepared.manifest, prepared.metadata
 	s.finish.InputIntegrity = integrity
+	if a.Environment.Python == nil {
+		closed, err := r.seedGoCache(ctx, root, a)
+		if !closed {
+			s.safe = false
+			s.finish.Outcome, s.finish.Reason = "incomplete", "recovery_pending"
+		}
+		if err != nil || !closed {
+			return result, err
+		}
+	}
 	owner, _, err := gitprocess.Open(ctx, filepath.Join(root, "processes"), gitprocess.Options{RequireTree: true, MaxConcurrent: 1, MaxDescendants: int(a.Check.Processes)})
 	if err != nil {
 		return result, err

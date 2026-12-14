@@ -1,0 +1,335 @@
+package validation
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/ledgerstore"
+)
+
+const goSeedMaxFiles = 100000
+const goSeedOutputBytes = 1 << 20
+const goSeedModule = "module dwarf.invalid/seed\n\ngo 1.27.0\n"
+const goSeedTest = "package seed\nimport \"testing\"\nfunc TestDwarfSeed(t *testing.T) {}\n"
+
+// Entries are immutable after done closes. A failed builder wakes its waiters
+// without making them provision again in the same attempt.
+type goSeedEntry struct {
+	done  chan struct{}
+	files []ledger.ValidationFile
+}
+
+var goSeeds = struct {
+	sync.Mutex
+	entries map[string]*goSeedEntry
+	builds  map[string]int
+}{entries: map[string]*goSeedEntry{}, builds: map[string]int{}}
+
+func goSeedArguments(wall int64) ([]string, error) {
+	return goArguments(ledger.CheckSpec{
+		Package: ".", WallMS: wall,
+		Inventory: []ledger.ValidationInventoryNode{{Package: "dwarf.invalid/seed", Name: "TestDwarfSeed"}},
+		Canary:    ledger.ValidationCanarySpec{TestName: "TestDwarfSeed"},
+	})
+}
+
+func goSeedKey(spec ledger.EnvironmentSpec) (ledger.Digest, error) {
+	args, err := goSeedArguments(0)
+	if err != nil {
+		return ledger.Digest{}, err
+	}
+	for i, arg := range args {
+		if strings.HasPrefix(arg, "-timeout=") {
+			args[i] = "-timeout="
+		}
+	}
+	type generatedFile struct {
+		Path  string `json:"path"`
+		Bytes []byte `json:"bytes"`
+	}
+	preimage, err := json.Marshal(struct {
+		ToolchainManifest ledger.Digest      `json:"toolchain_manifest_sha256"`
+		ToolchainRoot     string             `json:"toolchain_root"`
+		OS                string             `json:"os"`
+		Arch              string             `json:"arch"`
+		Argv              []string           `json:"argv"`
+		Controls          []concreteVariable `json:"controls"`
+		Files             []generatedFile    `json:"files"`
+	}{spec.ToolchainManifestSHA256, spec.ToolchainRoot, spec.OS, spec.Arch, args, fixedGoControls(), []generatedFile{{"go.mod", []byte(goSeedModule)}, {"seed_test.go", []byte(goSeedTest)}}})
+	return sha256.Sum256(preimage), err
+}
+
+func invalidGoSeed(err error) bool {
+	return errors.Is(err, ledger.ErrInvalid) || errors.Is(err, ledger.ErrTooLarge) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || os.IsNotExist(err)
+}
+
+func readGoSeed(root string) ([]ledger.ValidationFile, error) {
+	info, err := os.Lstat(root)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return nil, ledger.ErrInvalid
+	}
+	path, err := regularPath(root, "manifest.json", false)
+	if err != nil {
+		return nil, err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	files := []ledger.ValidationFile{}
+	_, err = ledger.LoadFileManifest(io.LimitReader(file, ledgerstore.MaxBodyBytes+1), goSeedMaxFiles, func(f ledger.ValidationFile) error {
+		files = append(files, f)
+		return nil
+	})
+	if err != nil {
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) {
+			return nil, err
+		}
+		return nil, ledger.ErrInvalid
+	}
+	return files, nil
+}
+
+func removeGoSeed(root string, entry *goSeedEntry) {
+	goSeeds.Lock()
+	defer goSeeds.Unlock()
+	if goSeeds.entries[root] == entry {
+		delete(goSeeds.entries, root)
+		_ = os.RemoveAll(root)
+	}
+}
+
+func (r *Runner) seedGoCache(ctx context.Context, runRoot string, a Attempt) (bool, error) {
+	key, err := goSeedKey(a.Environment)
+	if err != nil {
+		return true, err
+	}
+	root := filepath.Join(r.seedRoot, "g"+key.String())
+	entry, closed, err := r.goSeed(ctx, root, runRoot, a)
+	if err != nil || !closed || entry == nil {
+		return closed, err
+	}
+	cache := filepath.Join(runRoot, "state", "gocache")
+	invalid, err := copyGoSeed(ctx, root, cache, entry.files)
+	if err == nil {
+		return true, nil
+	}
+	if invalid {
+		removeGoSeed(root, entry)
+	}
+	// A partially copied cache is never passed to a child, even on a host I/O
+	// failure. Emptying it must succeed before the ordinary cold path can run.
+	if cleanupErr := os.RemoveAll(cache); cleanupErr != nil {
+		return true, errors.Join(err, cleanupErr)
+	}
+	if cleanupErr := os.Mkdir(cache, 0700); cleanupErr != nil {
+		return true, errors.Join(err, cleanupErr)
+	}
+	return true, ctx.Err()
+}
+
+func (r *Runner) goSeed(ctx context.Context, root, runRoot string, a Attempt) (*goSeedEntry, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, true, err
+	}
+	goSeeds.Lock()
+	entry, found := goSeeds.entries[root]
+	if !found {
+		entry = &goSeedEntry{done: make(chan struct{})}
+		goSeeds.entries[root] = entry
+	}
+	goSeeds.Unlock()
+	if found {
+		select {
+		case <-ctx.Done():
+			return nil, true, ctx.Err()
+		case <-entry.done:
+		}
+		if entry.files == nil {
+			return nil, true, ctx.Err()
+		}
+		return entry, true, nil
+	}
+	defer func() {
+		goSeeds.Lock()
+		if entry.files == nil && goSeeds.entries[root] == entry {
+			delete(goSeeds.entries, root)
+		}
+		close(entry.done)
+		goSeeds.Unlock()
+	}()
+	var files []ledger.ValidationFile
+	closed := true
+	_, err := os.Lstat(root)
+	if os.IsNotExist(err) {
+		files, closed, err = r.buildGoSeed(ctx, root, runRoot, a)
+	} else if err == nil {
+		files, err = readGoSeed(root)
+	}
+	if !closed {
+		return nil, false, err
+	}
+	if err != nil {
+		if invalidGoSeed(err) {
+			removeGoSeed(root, entry)
+		}
+		return nil, true, ctx.Err()
+	}
+	entry.files = files
+	return entry, true, nil
+}
+
+func (r *Runner) buildGoSeed(ctx context.Context, root, runRoot string, a Attempt) (files []ledger.ValidationFile, closed bool, err error) {
+	closed = true
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(a.Check.WallMS)*time.Millisecond)
+	defer cancel()
+	stage, err := os.MkdirTemp(runRoot, "seed-")
+	if err != nil {
+		return nil, true, err
+	}
+	defer func() {
+		if closed {
+			_ = os.RemoveAll(stage)
+		}
+	}()
+	module := filepath.Join(stage, "module")
+	if err := os.Mkdir(module, 0700); err != nil {
+		return nil, true, err
+	}
+	for name, data := range map[string]string{"go.mod": goSeedModule, "seed_test.go": goSeedTest} {
+		if err := os.WriteFile(filepath.Join(module, name), []byte(data), 0600); err != nil {
+			return nil, true, err
+		}
+	}
+	probe := a
+	probe.Check.WorkingDirectory = "."
+	probe.Environment.LockFiles = []ledger.ValidationFile{{Path: "go.mod", Mode: "100644", Bytes: int64(len(goSeedModule)), SHA256: sha256.Sum256([]byte(goSeedModule))}}
+	env, err := r.prepareEnvironment(ctx, stage, module, probe, nil)
+	if err != nil {
+		return nil, true, err
+	}
+	args, err := goSeedArguments(a.Check.WallMS)
+	if err != nil {
+		return nil, true, err
+	}
+	goSeeds.Lock()
+	goSeeds.builds[root]++
+	goSeeds.Unlock()
+	build := hostCommand(ctx, filepath.Join(stage, "processes"), env.program, args, module, env.values, nil, goSeedOutputBytes, 0, a.Check.Processes)
+	closed = build.closed
+	if !closed || !build.complete || build.err != nil || build.result.ExitCode != 0 || ctx.Err() != nil {
+		return nil, closed, errors.Join(build.err, ctx.Err(), ledger.ErrInvalid)
+	}
+	cache := filepath.Join(stage, "state", "gocache")
+	files, err = goCacheManifest(ctx, cache)
+	if err != nil {
+		return nil, true, err
+	}
+	manifest, err := manifestBytes(files)
+	if err != nil {
+		return nil, true, err
+	}
+	publish := filepath.Join(stage, "publish")
+	if err := os.Mkdir(publish, 0700); err != nil {
+		return nil, true, err
+	}
+	if err := os.Rename(cache, filepath.Join(publish, "cache")); err != nil {
+		return nil, true, err
+	}
+	if err := os.WriteFile(filepath.Join(publish, "manifest.json"), manifest, 0600); err != nil {
+		return nil, true, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, true, err
+	}
+	if err := os.Rename(publish, root); err != nil {
+		if _, statErr := os.Lstat(root); statErr != nil {
+			return nil, true, err
+		}
+		files, err = readGoSeed(root)
+		return files, true, err
+	}
+	return files, true, nil
+}
+
+func goCacheManifest(ctx context.Context, root string) ([]ledger.ValidationFile, error) {
+	files := []ledger.ValidationFile{}
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return ledger.ErrInvalid
+		}
+		if info.IsDir() {
+			return nil
+		}
+		if !info.Mode().IsRegular() || len(files) >= goSeedMaxFiles {
+			return ledger.ErrInvalid
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		sum, n, err := fileDigest(ctx, path, 1<<63-1)
+		if err != nil {
+			return err
+		}
+		files = append(files, ledger.ValidationFile{Path: filepath.ToSlash(rel), Mode: "100644", Bytes: n, SHA256: sum})
+		return nil
+	})
+	slices.SortFunc(files, func(a, b ledger.ValidationFile) int { return strings.Compare(a.Path, b.Path) })
+	return files, err
+}
+
+func copyGoSeed(ctx context.Context, root, cache string, files []ledger.ValidationFile) (bool, error) {
+	sourceRoot := filepath.Join(root, "cache")
+	info, err := os.Lstat(sourceRoot)
+	if err != nil {
+		return invalidGoSeed(err), err
+	}
+	if !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return true, ledger.ErrInvalid
+	}
+	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		source, err := regularPath(sourceRoot, file.Path, false)
+		if err != nil {
+			return invalidGoSeed(err), err
+		}
+		target, err := regularPath(cache, file.Path, true)
+		if err != nil {
+			return false, err
+		}
+		if err := copyDependency(ctx, source, target, file); err != nil {
+			return invalidGoSeed(err), err
+		}
+	}
+	return false, ctx.Err()
+}

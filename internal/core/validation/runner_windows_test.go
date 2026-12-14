@@ -20,6 +20,25 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/internal/core/workspace"
 )
 
+var processSeedRoot string
+
+func TestMain(m *testing.M) {
+	root, err := os.MkdirTemp("", "validation-seeds-")
+	if err != nil {
+		os.Exit(1)
+	}
+	processSeedRoot, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		_ = os.RemoveAll(root)
+		os.Exit(1)
+	}
+	code := m.Run()
+	if err := os.RemoveAll(root); err != nil {
+		code = 1
+	}
+	os.Exit(code)
+}
+
 var toolchainFixture struct {
 	once     sync.Once
 	root     string
@@ -209,7 +228,7 @@ func newGoFixture(t *testing.T, required, subjectTest string) goFixture {
 			t.Fatal(err)
 		}
 	}
-	runner, err := New(Config{Workspace: ws, Store: store, RunsRoot: runs, Capacity: capacity})
+	runner, err := New(Config{Workspace: ws, Store: store, RunsRoot: runs, SeedRoot: processSeedRoot, Capacity: capacity})
 	if err != nil {
 		t.Fatal(err)
 	}

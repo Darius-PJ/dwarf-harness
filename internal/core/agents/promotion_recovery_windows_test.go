@@ -175,7 +175,7 @@ func TestPromotionRecovery(t *testing.T) {
 				t.Fatal("Open launched validation or reconciled promotion")
 			}
 			started := serviceCountRecords(t, service, ledger.TypeValidationAttemptStarted)
-			if err := service.AttachValidations(t.Context(), ValidationOptions{Workspace: ws, Capacity: &signal.Capacity}); err != nil {
+			if err := service.AttachValidations(t.Context(), ValidationOptions{Workspace: ws, Capacity: &signal.Capacity, SeedRoot: validationSeedRoot(t)}); err != nil {
 				t.Fatal(err)
 			}
 			validations, err := service.ReconcileValidations(t.Context())

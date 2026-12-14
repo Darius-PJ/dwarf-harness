@@ -19,10 +19,13 @@ var ErrInvalid = errors.New("validation: invalid attempt")
 // Config supplies host-owned services and explicit admission maxima. The caller
 // reserves aggregate capacity before Run and retains it through terminal commit.
 // New does not create directories. RunsRoot must be an existing real directory.
+// SeedRoot, when set, must be an existing real directory like RunsRoot; empty
+// means RunsRoot.
 type Config struct {
 	Workspace *workspace.Service
 	Store     *ledgerstore.Store
 	RunsRoot  string
+	SeedRoot  string
 	Capacity  workspace.CapacityProfile
 }
 
@@ -30,6 +33,7 @@ type Runner struct {
 	workspace *workspace.Service
 	store     *ledgerstore.Store
 	runsRoot  string
+	seedRoot  string
 	maxFiles  int
 	limits    workspace.ValidationResources
 }

@@ -50,7 +50,7 @@ func promotionUnavailableFixture(t *testing.T, attach bool) (*turnFixture, works
 		t.Fatal(err)
 	}
 	if attach {
-		if err := f.service.AttachValidations(t.Context(), ValidationOptions{Workspace: f.workspace, Capacity: &capacity}); err != nil {
+		if err := f.service.AttachValidations(t.Context(), ValidationOptions{Workspace: f.workspace, Capacity: &capacity, SeedRoot: validationSeedRoot(t)}); err != nil {
 			t.Fatal(err)
 		}
 	}

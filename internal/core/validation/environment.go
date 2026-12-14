@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 )
@@ -27,6 +28,53 @@ type environment struct {
 	variables []concreteVariable
 	values    []string
 	digest    ledger.Digest
+}
+
+type verificationKey struct {
+	root   string
+	digest ledger.Digest
+}
+
+var verifiedTrees = struct {
+	sync.Mutex
+	records map[verificationKey][]treeFile
+	full    map[verificationKey]int
+}{records: map[verificationKey][]treeFile{}, full: map[verificationKey]int{}}
+
+func verifyPinnedTree(ctx context.Context, root string, digest ledger.Digest, files []ledger.ValidationFile, maxFiles int) error {
+	key := verificationKey{root, digest}
+	verifiedTrees.Lock()
+	prior, found := verifiedTrees.records[key]
+	verifiedTrees.Unlock()
+	if found {
+		current, err := walkManifest(ctx, root, files, maxFiles, true)
+		if err == nil && slices.EqualFunc(current, prior, func(a, b treeFile) bool {
+			return a.info != nil && a.path == b.path && a.info.Size() == b.info.Size() &&
+				a.info.ModTime().Equal(b.info.ModTime()) && a.info.Mode() == b.info.Mode() &&
+				os.SameFile(a.info, b.info)
+		}) {
+			return nil
+		}
+	}
+	verifiedTrees.Lock()
+	verifiedTrees.full[key]++
+	verifiedTrees.Unlock()
+	record, err := verifyTreeRecord(ctx, root, files, maxFiles, true)
+	verifiedTrees.Lock()
+	if err == nil && !slices.ContainsFunc(record, func(file treeFile) bool { return file.info == nil }) {
+		verifiedTrees.records[key] = record
+	} else {
+		delete(verifiedTrees.records, key)
+	}
+	verifiedTrees.Unlock()
+	return err
+}
+
+func fixedGoControls() []concreteVariable {
+	return []concreteVariable{
+		{"CGO_ENABLED", "0"}, {"GOENV", "off"}, {"GOTOOLCHAIN", "local"}, {"GOFLAGS", ""},
+		{"GOWORK", "off"}, {"GOPROXY", "off"}, {"GOSUMDB", "off"}, {"GOVCS", "*:off"},
+	}
 }
 
 func (r *Runner) verifyEnvironment(ctx context.Context, spec ledger.EnvironmentSpec, dependencies string) ([]ledger.ValidationFile, error) {
@@ -47,7 +95,12 @@ func (r *Runner) verifyEnvironment(ctx context.Context, spec ledger.EnvironmentS
 	if err != nil {
 		return nil, err
 	}
-	if err := verifyTree(ctx, spec.ToolchainRoot, toolchain, r.maxFiles); err != nil {
+	if spec.Python != nil {
+		err = verifyTree(ctx, spec.ToolchainRoot, toolchain, r.maxFiles)
+	} else {
+		err = verifyPinnedTree(ctx, spec.ToolchainRoot, spec.ToolchainManifestSHA256, toolchain, r.maxFiles)
+	}
+	if err != nil {
 		return nil, err
 	}
 	rel, err := filepath.Rel(spec.ToolchainRoot, spec.ExecutablePath)
@@ -84,7 +137,7 @@ func (r *Runner) verifyEnvironment(ctx context.Context, spec ledger.EnvironmentS
 		}
 		return files, nil
 	}
-	if err := verifyTree(ctx, dependencies, files, r.maxFiles); err != nil {
+	if err := verifyPinnedTree(ctx, dependencies, spec.DependencyManifestSHA256, files, r.maxFiles); err != nil {
 		return nil, err
 	}
 	return files, nil
@@ -154,11 +207,10 @@ func (r *Runner) prepareEnvironment(ctx context.Context, root, subject string, a
 			return result, err
 		}
 	}
-	vars := []concreteVariable{
-		{"CGO_ENABLED", "0"}, {"GOENV", "off"}, {"GOTOOLCHAIN", "local"}, {"GOFLAGS", ""}, {"GOWORK", "off"}, {"GOPROXY", "off"}, {"GOSUMDB", "off"}, {"GOVCS", "*:off"},
-		{"GOOS", spec.OS}, {"GOARCH", spec.Arch}, {"GOMAXPROCS", strconv.FormatInt(spec.GOMAXPROCS, 10)}, {"GOROOT", spec.ToolchainRoot},
-		{"GOCACHE", paths["gocache"]}, {"GOPATH", paths["gopath"]}, {"GOMODCACHE", paths["gomodcache"]}, {"GOTMPDIR", paths["gotmp"]}, {"TMP", paths["temp"]}, {"TEMP", paths["temp"]}, {"USERPROFILE", paths["home"]},
-	}
+	vars := append(fixedGoControls(),
+		concreteVariable{"GOOS", spec.OS}, concreteVariable{"GOARCH", spec.Arch}, concreteVariable{"GOMAXPROCS", strconv.FormatInt(spec.GOMAXPROCS, 10)}, concreteVariable{"GOROOT", spec.ToolchainRoot},
+		concreteVariable{"GOCACHE", paths["gocache"]}, concreteVariable{"GOPATH", paths["gopath"]}, concreteVariable{"GOMODCACHE", paths["gomodcache"]}, concreteVariable{"GOTMPDIR", paths["gotmp"]}, concreteVariable{"TMP", paths["temp"]}, concreteVariable{"TEMP", paths["temp"]}, concreteVariable{"USERPROFILE", paths["home"]},
+	)
 	for _, v := range spec.Variables {
 		value := paths[v.RunPath]
 		if v.Value != nil {

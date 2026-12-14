@@ -41,6 +41,7 @@ func (e *ValidationRefusal) Unwrap() error {
 type ValidationOptions struct {
 	Workspace *workspace.Service
 	Capacity  *workspace.CapacityProfile
+	SeedRoot  string
 }
 
 type validationHookKey struct {

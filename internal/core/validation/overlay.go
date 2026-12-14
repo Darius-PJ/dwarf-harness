@@ -146,15 +146,20 @@ func verifyFiles(ctx context.Context, root string, files []ledger.ValidationFile
 	return actual, state
 }
 
-func verifyTree(ctx context.Context, root string, files []ledger.ValidationFile, maxFiles int) error {
+type treeFile struct {
+	path string
+	info os.FileInfo
+}
+
+func walkManifest(ctx context.Context, root string, files []ledger.ValidationFile, maxFiles int, retainIdentity bool) ([]treeFile, error) {
 	if !filepath.IsAbs(root) {
-		return ledger.ErrInvalid
+		return nil, ledger.ErrInvalid
 	}
 	info, err := os.Lstat(root)
 	if err != nil || !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-		return fmt.Errorf("invalid manifest root")
+		return nil, fmt.Errorf("invalid manifest root")
 	}
-	paths := make([]string, 0, len(files))
+	paths := make([]treeFile, 0, len(files))
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -182,26 +187,44 @@ func verifyTree(ctx context.Context, root string, files []ledger.ValidationFile,
 		if err != nil {
 			return err
 		}
-		paths = append(paths, filepath.ToSlash(rel))
+		// Windows loads a FileInfo's identity lazily from its saved path.
+		// Load it before hashing, not when a later attempt compares the record.
+		if retainIdentity && !os.SameFile(info, info) {
+			info = nil
+		}
+		paths = append(paths, treeFile{filepath.ToSlash(rel), info})
 		return nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	slices.Sort(paths)
+	slices.SortFunc(paths, func(a, b treeFile) int { return strings.Compare(a.path, b.path) })
 	if len(paths) != len(files) {
-		return ledger.ErrInvalid
+		return nil, ledger.ErrInvalid
 	}
 	for i, path := range paths {
-		if path != files[i].Path {
-			return ledger.ErrInvalid
+		if path.path != files[i].Path {
+			return nil, ledger.ErrInvalid
 		}
+	}
+	return paths, nil
+}
+
+func verifyTreeRecord(ctx context.Context, root string, files []ledger.ValidationFile, maxFiles int, retainIdentity bool) ([]treeFile, error) {
+	paths, err := walkManifest(ctx, root, files, maxFiles, retainIdentity)
+	if err != nil {
+		return nil, err
 	}
 	_, state := verifyFiles(ctx, root, files, 1<<63-1)
 	if state != "verified" {
-		return fmt.Errorf("manifest content %s", state)
+		return nil, fmt.Errorf("manifest content %s", state)
 	}
-	return nil
+	return paths, nil
+}
+
+func verifyTree(ctx context.Context, root string, files []ledger.ValidationFile, maxFiles int) error {
+	_, err := verifyTreeRecord(ctx, root, files, maxFiles, false)
+	return err
 }
 
 func (r *Runner) overlay(ctx context.Context, subject string, check ledger.CheckSpec, canary []byte) ([]ledger.ValidationFile, []byte, error) {

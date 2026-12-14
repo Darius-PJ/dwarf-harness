@@ -27,7 +27,7 @@ func TestValidationUnsupported(t *testing.T) {
 	defer ws.Close()
 	defer f.service.Close()
 	before := f.store.Durable()
-	if err := f.service.AttachValidations(t.Context(), ValidationOptions{Workspace: ws, Capacity: &capacity}); err != nil {
+	if err := f.service.AttachValidations(t.Context(), ValidationOptions{Workspace: ws, Capacity: &capacity, SeedRoot: validationSeedRoot(t)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.service.ReconcileValidations(t.Context()); err != nil {

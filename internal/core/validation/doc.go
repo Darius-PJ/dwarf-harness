@@ -35,9 +35,23 @@
 // # Go environment and overlay
 //
 // The full toolchain and dependency manifests are verified against real regular
-// files before each attempt; their path sets must match, not merely a sampled
-// executable or lock file. The executable is absolute, inside the pinned
-// toolchain, hashed and build-version checked. OS/arch must match the host;
+// files: every listed file is read and hashed and the path sets must match, not
+// merely a sampled executable or lock file. A Go environment's two roots are
+// verified this way once per process for each root and manifest digest. The
+// engine keeps, for every file, the size, last-write time, mode and file identity
+// that an Lstat returned before the file was hashed. Before each later attempt
+// it walks the root again and compares the path set and those values. When all
+// are equal it reads no file content; on any difference, or without a record,
+// it repeats the full verification, replaces the record on success and refuses
+// as before on a mismatch. The record is process memory only, so a new process
+// starts with a full verification. A change that keeps a file's size, last-write
+// time and identity is not seen until the next full verification; like the rest
+// of this route, the record is no defence against a same-user process that hides
+// its writes. Dependency files are still rehashed on every attempt while they
+// are copied. A Python interpreter is verified in full before each attempt.
+//
+// The executable is absolute, inside the pinned toolchain, hashed and
+// build-version checked. OS/arch must match the host;
 // declared Windows loader values must equal the host values. Manifest visitors
 // are provisional until LoadFileManifest verifies the bounded body's digest.
 // Unsupported configuration is unavailable, never silently repaired/downloaded.
@@ -47,9 +61,14 @@
 // use only the already pinned dependency cache.
 //
 // Every attempt has fresh home, temporary, Go temporary, module cache, GOPATH and
-// build-cache directories. Dependency inputs are copied and rehashed into that
-// fresh module cache. The child environment is constructed from nothing, sorted
-// by variable name, with only the frozen allowlist and fixed Go controls:
+// build-cache directories, and no attempt is given a directory that another
+// attempt can write. Dependency inputs are copied and rehashed into that fresh
+// module cache. On the landing route the fresh build cache is filled from a
+// build-cache seed before launch, as the module cache is filled from the
+// dependency root.
+//
+// The child environment is constructed from nothing, sorted by variable name,
+// with only the frozen allowlist and fixed Go controls:
 // CGO_ENABLED=0, GOENV=off, GOTOOLCHAIN=local, GOFLAGS empty, GOWORK=off,
 // GOPROXY=off, GOSUMDB=off and GOVCS=*:off. Parent PATH, GOFLAGS, credentials and
 // proxy settings are not inherited. cmd/go may derive its suite environment
@@ -57,6 +76,38 @@
 // These settings disable Go dependency acquisition, not arbitrary test network
 // access: this engine is not C10 containment or protection against same-user
 // filesystem races, hostile test code, nonce reading or forged suite output.
+//
+// The build-cache seed is the build cache the pinned go command leaves after it
+// tests a generated package holding one empty test, with this route's own
+// arguments and controls: the standard-library closure of testing and of Go's
+// generated test main. A check that imports anything else compiles it into its
+// own cache, as before. A seed is named by the SHA-256 of its recipe: the
+// toolchain manifest digest, the toolchain root, OS and architecture, the seed
+// arguments, the fixed Go controls and the generated files. It lives at
+// Config.SeedRoot/g<key>; an empty SeedRoot means RunsRoot. The first landing
+// attempt that finds no seed builds one inside its own run root under a separate
+// host Owner, before Prepared, bounded by the check's wall time and process
+// limit. The build's output is discarded and is no part of the attempt's
+// artifacts or output budget. After positive closure and exit 0 the engine lists
+// every cache file with its size and SHA-256, writes that manifest beside the
+// cache and renames the directory to its final name. Other attempts in the
+// process wait for that build, and a publisher that finds the name taken uses
+// the published seed. Every attempt copies the listed files into its fresh
+// cache and rehashes each one against the manifest, whose rows the process keeps
+// from its first use. The copy is not charged to the materialization budget:
+// it replaces cache bytes the child wrote uncharged before.
+//
+// The seed only saves work. A failed or interrupted build publishes nothing and
+// is not remembered; that attempt, and any attempt waiting on it, runs with an
+// empty cache. A seed with a malformed manifest, a missing file or a file that
+// differs is never used: the attempt empties its cache and runs cold, and the
+// engine removes the seed so that a later attempt builds a new one. A seed that
+// cannot be read is left in place and the attempt runs cold. Only an unconfirmed
+// closure of the seed build ends the attempt, as incomplete/recovery_pending,
+// like any launched stage. Nothing removes the seed of an older toolchain;
+// deleting a seed directory is always safe. A seed's manifest detects damage,
+// not a same-user process that rewrites the seed and its manifest together. The
+// mid-turn host build does not use the seed.
 //
 // Defining bodies overwrite subject copies and the generated canary is added
 // only at its reserved path. Pins are read-only and hashed before launch (again

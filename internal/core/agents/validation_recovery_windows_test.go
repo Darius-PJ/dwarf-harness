@@ -120,7 +120,7 @@ func TestValidationRestart(t *testing.T) {
 	if store.Durable() != signal.Through {
 		t.Fatal("opening Core executed or reconciled a check")
 	}
-	if err := service.AttachValidations(t.Context(), ValidationOptions{Workspace: ws, Capacity: &signal.Capacity}); err != nil {
+	if err := service.AttachValidations(t.Context(), ValidationOptions{Workspace: ws, Capacity: &signal.Capacity, SeedRoot: validationSeedRoot(t)}); err != nil {
 		t.Fatal(err)
 	}
 	views, err := service.ReconcileValidations(t.Context())

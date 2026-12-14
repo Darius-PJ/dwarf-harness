@@ -39,14 +39,14 @@ func (s *Service) AttachValidations(ctx context.Context, options ValidationOptio
 		if !ok {
 			return ErrInvalid
 		}
-		engine, err := validation.New(validation.Config{Workspace: options.Workspace, Store: store, RunsRoot: r.runsRoot, Capacity: r.profile})
+		engine, err := validation.New(validation.Config{Workspace: options.Workspace, Store: store, RunsRoot: r.runsRoot, SeedRoot: options.SeedRoot, Capacity: r.profile})
 		// New is inert. Detect unsupported platforms before creating any
 		// validation directory; a supported runner needs its root to exist.
 		if errors.Is(err, validation.ErrInvalid) {
 			if err := os.MkdirAll(r.runsRoot, 0700); err != nil {
 				return &ValidationRefusal{Operation: "validation.attach", Class: "unavailable", Reason: "runner_unavailable", Name: "validation_capacity"}
 			}
-			engine, err = validation.New(validation.Config{Workspace: options.Workspace, Store: store, RunsRoot: r.runsRoot, Capacity: r.profile})
+			engine, err = validation.New(validation.Config{Workspace: options.Workspace, Store: store, RunsRoot: r.runsRoot, SeedRoot: options.SeedRoot, Capacity: r.profile})
 		}
 		if err != nil && !errors.Is(err, validation.ErrUnsupported) {
 			return &ValidationRefusal{Operation: "validation.attach", Class: "unavailable", Reason: "runner_unavailable", Name: "validation_capacity"}

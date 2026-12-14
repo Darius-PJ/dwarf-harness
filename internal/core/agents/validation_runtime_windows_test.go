@@ -90,7 +90,7 @@ func TestValidationHook(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := f.service.AttachValidations(t.Context(), ValidationOptions{Workspace: f.workspace, Capacity: &f.capacity}); err != nil {
+			if err := f.service.AttachValidations(t.Context(), ValidationOptions{Workspace: f.workspace, Capacity: &f.capacity, SeedRoot: validationSeedRoot(t)}); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := f.service.ReconcileValidations(t.Context()); err != nil {

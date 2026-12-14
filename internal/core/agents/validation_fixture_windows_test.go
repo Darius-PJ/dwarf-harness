@@ -131,7 +131,7 @@ func (f *validationFixture) attach(t *testing.T, enabled bool) {
 	if !enabled {
 		capacity.Validation = nil
 	}
-	if err := f.service.AttachValidations(t.Context(), ValidationOptions{Workspace: f.workspace, Capacity: &capacity}); err != nil {
+	if err := f.service.AttachValidations(t.Context(), ValidationOptions{Workspace: f.workspace, Capacity: &capacity, SeedRoot: validationSeedRoot(t)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.service.ReconcileValidations(t.Context()); err != nil {
