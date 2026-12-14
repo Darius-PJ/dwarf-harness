@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -102,9 +103,12 @@ var terminalHostFixtureMu sync.Mutex
 
 func terminalTestContext(t *testing.T) context.Context {
 	t.Helper()
-	// These fixtures share the golden-13 colony UUID; Unix endpoints key by colony.
-	terminalHostFixtureMu.Lock()
-	t.Cleanup(terminalHostFixtureMu.Unlock)
+	// These fixtures share the golden-13 colony UUID. Unix endpoints key by
+	// colony; Windows pipe names also include the fresh per-start host ID.
+	if runtime.GOOS != "windows" {
+		terminalHostFixtureMu.Lock()
+		t.Cleanup(terminalHostFixtureMu.Unlock)
+	}
 	deadline := time.Now().Add(5 * time.Minute)
 	if end, ok := t.Deadline(); ok && end.Add(-30*time.Second).Before(deadline) {
 		deadline = end.Add(-30 * time.Second)

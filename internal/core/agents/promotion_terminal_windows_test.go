@@ -131,8 +131,6 @@ func TestPromotionTerminal(t *testing.T) {
 	// its own first seed build (PM Q3 corrects the assignment's one-colony text).
 	recovery, request, thirdTip := agents.NewPromotionTerminalRecovery(t, ctx, fixture.Host)
 
-	terminalHostFixtureMu.Lock()
-	t.Cleanup(terminalHostFixtureMu.Unlock)
 	stop, _, _, _ := startTerminalHost(t, ctx, fixture.Host)
 	h := openPromotionTerminal(t, ctx, fixture.Host, uuid.UUID{})
 	h.ready(t)
@@ -151,8 +149,35 @@ func TestPromotionTerminal(t *testing.T) {
 	acceptedMain := agents.PromotionTerminalMain(t, fixture.CommonDir)
 	second := promotionTerminalSend(t, h, b, "promotion.request", launcher.PromotionRequest{WorkspaceID: fixture.WorkspaceID})
 	h.wait(t, admission+1, "promotion.request admitted", "request="+second.String())
-	fixture.NextCheck(t)("required check failure")
-	failed := h.wait(t, admission+1, "promotion", "request="+second.String(), "state=rejected", "reason=required_check_failed", "validation=")
+	releaseSecond := fixture.NextCheck(t)
+	h.wait(t, admission+1, "promotion", "request="+second.String(), "phase=validating")
+	// Cancel a local successor while its failing leader still owns the lane.
+	// The successor must never launch, nor become dependency_failed.
+	mark := promotionTerminalMark(h)
+	third := promotionTerminalSend(t, h, b, "promotion.request", launcher.PromotionRequest{WorkspaceID: fixture.WorkspaceID, Head: second})
+	h.wait(t, mark, "promotion.request admitted", "request="+third.String())
+	h.stop(t)
+	h = openPromotionTerminal(t, ctx, fixture.Host, uuid.UUID{})
+	h.ready(t)
+	queued := h.wait(t, 0, "promotion", "request="+third.String(), "state=pending")
+	if strings.Contains(h.line(queued), "validation=") {
+		t.Fatal("queued landing launched a validation", h.line(queued))
+	}
+	h.wait(t, 0, "promotion", "request="+second.String(), "state=pending", "phase=validating")
+	h.wait(t, 0, "promotion", "request="+first.String(), "state=accepted")
+	mark = promotionTerminalMark(h)
+	promotionTerminalSend(t, h, b, "promotion.cancel", launcher.PromotionCancel{RequestID: third})
+	cancelled := h.wait(t, mark, "promotion.cancel cancelled", "request="+third.String())
+	if line := h.line(cancelled); strings.Contains(line, "accepted") || strings.Contains(line, "receipt=") || strings.Contains(line, "effect=") {
+		t.Fatal("cancel was displayed as a landing or receipt", line)
+	}
+	cancelledView := h.wait(t, cancelled+1, "promotion", "request="+third.String(), "state=cancelled")
+	if strings.Contains(h.line(cancelledView), "validation=") {
+		t.Fatal("cancelled queued landing launched a validation", h.line(cancelledView))
+	}
+	mark = promotionTerminalMark(h)
+	releaseSecond("required check failure")
+	failed := h.wait(t, mark, "promotion", "request="+second.String(), "state=rejected", "reason=required_check_failed", "validation=")
 	var validationID uuid.UUID
 	for _, field := range strings.Fields(h.line(failed)) {
 		if text, ok := strings.CutPrefix(field, "validation="); ok {
@@ -174,7 +199,7 @@ func TestPromotionTerminal(t *testing.T) {
 	}
 	foreign := openPromotionTerminal(t, ctx, fixture.Host, separate)
 	foreign.ready(t)
-	mark := promotionTerminalMark(foreign)
+	mark = promotionTerminalMark(foreign)
 	promotionTerminalSend(t, foreign, separate, "promotion.status", launcher.PromotionStatus{RequestID: second})
 	denied := foreign.wait(t, mark, "refused:", "promotion.status", "unauthorized")
 	for _, identity := range []uuid.UUID{second, validationID, fixture.WorkspaceID} {
@@ -183,23 +208,16 @@ func TestPromotionTerminal(t *testing.T) {
 		}
 	}
 	foreign.stop(t)
-	mark = promotionTerminalMark(h)
-	third := promotionTerminalSend(t, h, b, "promotion.request", launcher.PromotionRequest{WorkspaceID: fixture.WorkspaceID, RestartFrom: second})
-	h.wait(t, mark, "promotion.request admitted", "request="+third.String())
-	_ = fixture.NextCheck(t) // Remains held until cancellation closes the real child.
-	h.wait(t, mark, "promotion", "request="+third.String(), "phase=validating")
 	h.stop(t)
 	h = openPromotionTerminal(t, ctx, fixture.Host, uuid.UUID{})
 	h.ready(t)
-	h.wait(t, 0, "promotion", "request="+third.String(), "state=pending")
 	h.wait(t, 0, "promotion", "request="+second.String(), "state=rejected")
 	mark = promotionTerminalMark(h)
-	promotionTerminalSend(t, h, b, "promotion.cancel", launcher.PromotionCancel{RequestID: third})
-	cancelled := h.wait(t, mark, "promotion.cancel cancelled", "request="+third.String())
-	if line := h.line(cancelled); strings.Contains(line, "accepted") || strings.Contains(line, "receipt=") || strings.Contains(line, "effect=") {
-		t.Fatal("cancel was displayed as a landing or receipt", line)
+	promotionTerminalSend(t, h, b, "promotion.status", launcher.PromotionStatus{RequestID: third})
+	cancelledView = h.wait(t, mark, "promotion", "request="+third.String(), "state=cancelled")
+	if strings.Contains(h.line(cancelledView), "validation=") {
+		t.Fatal("leader failure launched the cancelled successor", h.line(cancelledView))
 	}
-	h.wait(t, cancelled+1, "promotion", "request="+third.String(), "state=cancelled")
 	mark = promotionTerminalMark(h)
 	promotionTerminalSend(t, h, a, "promotion.cancel", launcher.PromotionCancel{RequestID: first})
 	late := h.wait(t, mark, "promotion.cancel too_late", "request="+first.String())
@@ -207,10 +225,10 @@ func TestPromotionTerminal(t *testing.T) {
 	h.stop(t)
 	stop()
 	counts := agents.PromotionTerminalRecords(t, fixture.Host)
-	if counts[ledger.TypeValidationAttemptStarted] != 3 || counts[ledger.TypePromotionAccepted] != 1 {
+	if counts[ledger.TypeValidationAttemptStarted] != 2 || counts[ledger.TypePromotionAccepted] != 1 {
 		t.Fatalf("host terminal launched or accepted unexpected work: %v", counts)
 	}
-	t.Log("real check launches=3; three host attempts share one colony seed")
+	t.Log("real check launches=2; two host attempts share one colony seed; queued cancellation launches=0")
 
 	stopRecovery, _, _, _ := startTerminalHost(t, ctx, recovery.Host)
 	h = openPromotionTerminal(t, ctx, recovery.Host, uuid.UUID{})

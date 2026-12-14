@@ -41,6 +41,14 @@ func NewPromotionTerminalFixture(t *testing.T) PromotionTerminalFixture {
 		t.Error("promotion terminal called a provider")
 		http.Error(w, "unexpected provider request", 500)
 	})
+	// Reserve the held leader and one queued successor, but keep one lane.
+	c := f.capacity.Validation
+	c.QueuedJobs, c.JobsPerPair = 2, 2
+	c.MaterializedBytes *= 2
+	c.OutputBytes *= 2
+	c.MemoryBytes *= 2
+	c.Processes *= 2
+	c.CPUUnits *= 2
 	second := f.workSetting(t, 236000, "Landing work")
 	third := f.workSetting(t, 236100, "Separate work")
 	f.activate(t)
