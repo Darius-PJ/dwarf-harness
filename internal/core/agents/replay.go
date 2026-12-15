@@ -797,6 +797,7 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 			s.loop.changedLocked()
 			s.loop.mu.Unlock()
 		}
+		s.wakePromotionEndingsLocked(promotionNext)
 	}, nil
 }
 

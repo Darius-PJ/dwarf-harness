@@ -180,6 +180,7 @@ func (s *Service) requestPromotion(ctx context.Context, ids submissionIDs, comma
 	s.mu.Lock()
 	if err != nil && !errors.Is(err, appender.ErrUncertain) && !errors.Is(err, appender.ErrPoisoned) {
 		delete(s.promotion.admissions, command.CommandID)
+		s.dispatchValidationsLocked()
 	}
 	s.mu.Unlock()
 	if err != nil {

@@ -197,7 +197,7 @@ func (s *Service) validationReservationsLocked(excluded uuid.UUID, visit func(uu
 func (s *Service) validationHighQueuedLocked() bool {
 	queued := false
 	s.validationReservationsLocked(uuid.UUID{}, func(id, _, _ uuid.UUID, _ workspace.ValidationResources) {
-		queued = queued || s.validation.live[id] == nil
+		queued = queued || s.p.validation.requests[id] != nil && s.p.validation.requests[id].state == "queued" && s.validation.live[id] == nil
 	})
 	return queued
 }
@@ -250,7 +250,7 @@ func (s *Service) dispatchValidationsLocked() {
 			return
 		}
 		// Keep the existing oldest-per-workspace round-robin within the high
-		// class. Low work is considered only when no high reservation is waiting.
+		// class. Low work is considered only when no high request is queued.
 		oldest := map[uuid.UUID]uuid.UUID{}
 		for id, plan := range runtime.pending {
 			r := s.p.validation.requests[id]
@@ -603,6 +603,7 @@ func (s *Service) cancelValidation(ctx context.Context, ids submissionIDs, comma
 			_, err = s.validationTransitionLocked(ctx, id, "end", validationEndingArguments(s.p.validation, s.p.validation.requests[id], "cancelled", "cancelled"))
 			if err == nil {
 				delete(runtime.pending, id)
+				s.dispatchValidationsLocked()
 			}
 		}
 	}

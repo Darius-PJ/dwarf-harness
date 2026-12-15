@@ -46,13 +46,13 @@ func midTurnGrant(t *testing.T, f *validationFixture, binding Binding, workspace
 	return id
 }
 
-func midTurnEnable(t *testing.T, f *validationFixture, settings ...LoopContextSettings) {
+func midTurnEnable(t *testing.T, f *validationFixture, seedRoot string, settings ...LoopContextSettings) {
 	t.Helper()
 	f.raiseDispatchBound(t, &f.setting)
 	for i := range settings {
 		settings[i].TimeoutMS = f.setting.TimeoutMS
 	}
-	if err := f.service.AttachValidations(t.Context(), ValidationOptions{Workspace: f.workspace, Capacity: &f.capacity, SeedRoot: validationSeedRoot(t)}); err != nil {
+	if err := f.service.AttachValidations(t.Context(), ValidationOptions{Workspace: f.workspace, Capacity: &f.capacity, SeedRoot: seedRoot}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.service.ReconcileMidTurnChecks(t.Context()); err != nil {

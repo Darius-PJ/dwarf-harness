@@ -22,6 +22,13 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/internal/core/workspace"
 )
 
+type midTurnCrashSetup struct {
+	Toolchain  string
+	Manifest   []byte
+	Executable ledger.Digest
+	SeedRoot   string
+}
+
 type midTurnCrashSignal struct {
 	Root                                string
 	TurnID, PrivateGrant, ObservationID uuid.UUID
@@ -38,6 +45,15 @@ func TestMidTurnChecksCrashChild(t *testing.T) {
 	if os.Getenv("DWARF_MIDTURN_CRASH") != "1" {
 		return
 	}
+	var setup midTurnCrashSetup
+	if err := gob.NewDecoder(os.Stdin).Decode(&setup); err != nil {
+		t.Fatal(err)
+	}
+	// Only the parent owns these immutable toolchain bytes and shared caches.
+	// The child's ordinary fixture roots remain private to its temporary area.
+	validationToolchain.Do(func() {
+		validationToolchain.root, validationToolchain.manifest, validationToolchain.executable = setup.Toolchain, setup.Manifest, setup.Executable
+	})
 	var arguments string
 	var posts atomic.Int64
 	f := newValidationFixture(t, []string{midTurnHeld}, false, func(w http.ResponseWriter, r *http.Request) {
@@ -55,7 +71,7 @@ func TestMidTurnChecksCrashChild(t *testing.T) {
 	arguments = midTurnArguments(f.registered.ID, false)
 	notices := make(chan midTurnNativeNotice, 1)
 	f.service.deps.midTurnStarted = func(run uuid.UUID, ordinal int64, pid int) { notices <- midTurnNativeNotice{run, ordinal, pid} }
-	midTurnEnable(t, f)
+	midTurnEnable(t, f, setup.SeedRoot)
 	_, turn := f.send(t)
 	native := midTurnNative(t, notices)
 	run := midTurnCopy(t, f.service, native.run)
@@ -73,6 +89,8 @@ func TestMidTurnChecksCrashChild(t *testing.T) {
 
 func TestMidTurnChecksRestart(t *testing.T) {
 	t.Parallel()
+	toolchain, manifest, digest := validationPinnedToolchain(t)
+	setup := midTurnCrashSetup{Toolchain: toolchain, Manifest: manifest, Executable: digest, SeedRoot: validationSeedRoot(t)}
 	container := testRoot(t)
 	executable, err := os.Executable()
 	if err != nil {
@@ -101,6 +119,9 @@ func TestMidTurnChecksRestart(t *testing.T) {
 			_ = command.Wait()
 		}
 	})
+	if err := gob.NewEncoder(input).Encode(setup); err != nil {
+		t.Fatal(err)
+	}
 	var signal midTurnCrashSignal
 	if err := gob.NewDecoder(io.TeeReader(output, &protocol)).Decode(&signal); err != nil {
 		_ = command.Process.Kill()
@@ -143,7 +164,7 @@ func TestMidTurnChecksRestart(t *testing.T) {
 	if store.Durable() != signal.Through {
 		t.Fatal("Open executed or reconciled checks")
 	}
-	if err := service.AttachValidations(t.Context(), ValidationOptions{Workspace: ws, Capacity: &signal.Capacity, SeedRoot: validationSeedRoot(t)}); err != nil {
+	if err := service.AttachValidations(t.Context(), ValidationOptions{Workspace: ws, Capacity: &signal.Capacity, SeedRoot: setup.SeedRoot}); err != nil {
 		t.Fatal(err)
 	}
 	views, err := service.ReconcileMidTurnChecks(t.Context())

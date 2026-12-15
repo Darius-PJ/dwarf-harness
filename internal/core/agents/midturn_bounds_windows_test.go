@@ -38,7 +38,7 @@ func TestMidTurnChecksBounds(t *testing.T) {
 				// The first real run publishes the shared seed and converter. Its
 				// observed whole-run charge gives this seeded path a conservative
 				// loaded-runner budget; the floor leaves two minutes for startup.
-				f.capacity.Validation.MidTurnChecks = midTurnBounds(8, max(seededBudget*2, 120000))
+				f.capacity.Validation.MidTurnChecks = midTurnBounds(8, max(seededBudget, 120000))
 			}
 			f.activate(t)
 			midTurnGrant(t, f, bindingOf(f.origin), f.registered.ID)
@@ -47,7 +47,7 @@ func TestMidTurnChecksBounds(t *testing.T) {
 				launches.Add(1)
 				notices <- midTurnNativeNotice{run, ordinal, pid}
 			}
-			midTurnEnable(t, f)
+			midTurnEnable(t, f, validationSeedRoot(t))
 			_, start := f.send(t)
 			ended, events := f.finished(t, start.TurnID)
 			run := midTurnForTurn(t, f, start.TurnID)

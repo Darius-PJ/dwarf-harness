@@ -95,6 +95,11 @@ func (s *Service) ReconcileMidTurnChecks(ctx context.Context) ([]MidTurnRecovery
 		run := s.p.midturn[id].clone()
 		s.mu.Unlock()
 		root := midTurnRoot(runtime, id)
+		if run.ending != nil {
+			if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+		}
 		if run.ending != nil && run.ending.ResourceState != "cleanup_pending" {
 			if run.ending.ResourceState == "quarantined" {
 				reports = append(reports, s.midTurnRecoveryReport(id, "quarantined", "checks_native_quarantined", root))
@@ -138,7 +143,11 @@ func (s *Service) ReconcileMidTurnChecks(ctx context.Context) ([]MidTurnRecovery
 			}
 			native := validation.MidTurnRecovery{RootID: a.start.NativeRootID, State: "quarantined", Directory: paths.Native}
 			if info, err := os.Lstat(paths.Native); err == nil && info.IsDir() && info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 {
-				native, _ = validation.RecoverMidTurn(ctx, paths.Native, a.start.NativeRootID)
+				var err error
+				native, err = validation.RecoverMidTurn(ctx, paths.Native, a.start.NativeRootID)
+				if err != nil {
+					native.State = "quarantined"
+				}
 			}
 			if a.finish != nil {
 				// The recorded finish already proves closure. Unreadable root
@@ -146,9 +155,13 @@ func (s *Service) ReconcileMidTurnChecks(ctx context.Context) ([]MidTurnRecovery
 				cleanupPending = cleanupPending || native.State != "closed"
 				continue
 			}
-			quarantined = quarantined || native.State == "quarantined"
+			state := "quarantined"
+			if native.State == "closed" || native.State == "cleanup_pending" {
+				state = "closed"
+			}
+			quarantined = quarantined || state == "quarantined"
 			cleanupPending = cleanupPending || native.State == "cleanup_pending"
-			finish := ledger.MidTurnFinishArguments{RunID: id, Ordinal: int64(i + 1), CheckID: a.start.CheckID, Outcome: "interrupted", Reason: "interrupted", NativeState: native.State, NativeRootID: a.start.NativeRootID, Artifacts: []ledger.ValidationArtifact{}}
+			finish := ledger.MidTurnFinishArguments{RunID: id, Ordinal: int64(i + 1), CheckID: a.start.CheckID, Outcome: "interrupted", Reason: "interrupted", NativeState: state, NativeRootID: a.start.NativeRootID, Artifacts: []ledger.ValidationArtifact{}}
 			if _, err := s.midTurnTransition(ctx, id, "finish", finish, nil, false); err != nil {
 				s.midTurnFailed(runtime, err)
 				return reports, err
@@ -156,6 +169,9 @@ func (s *Service) ReconcileMidTurnChecks(ctx context.Context) ([]MidTurnRecovery
 		}
 		if !quarantined && !cleanupPending {
 			cleanupPending = removeValidationRoot(root) != nil
+		}
+		if run.ending != nil && !quarantined && !cleanupPending {
+			continue
 		}
 		resources := "released"
 		if cleanupPending {

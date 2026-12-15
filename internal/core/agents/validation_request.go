@@ -386,6 +386,7 @@ func (s *Service) requestValidation(ctx context.Context, ids submissionIDs, comm
 		}
 		if err != nil {
 			delete(runtime.pending, plan.request.ValidationID)
+			s.dispatchValidationsLocked()
 			s.mu.Unlock()
 			return zero, err
 		}
@@ -418,6 +419,7 @@ func (s *Service) requestValidation(ctx context.Context, ids submissionIDs, comm
 		}
 		if err != nil {
 			delete(runtime.pending, plan.request.ValidationID)
+			s.dispatchValidationsLocked()
 			s.mu.Unlock()
 			var busy *BusyError
 			if errors.As(err, &busy) && busy.Reason == "ledger_tail" {

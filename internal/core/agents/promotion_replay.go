@@ -155,3 +155,12 @@ func (s *Service) stagePromotions(c ledger.Commit, group *promotionGroup) (map[u
 	}
 	return next, nil
 }
+
+func (s *Service) wakePromotionEndingsLocked(installed map[uuid.UUID]promotionRequestState) {
+	for _, request := range installed {
+		if request.endedSequence != 0 {
+			s.dispatchValidationsLocked()
+			return
+		}
+	}
+}

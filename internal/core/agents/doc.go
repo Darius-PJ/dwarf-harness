@@ -1625,9 +1625,11 @@
 // Mid-turn requests have their own queued and per-pair counts, but share the
 // configured lanes and aggregate resource budgets. Low dispatch needs room
 // after every high reservation and live low reservation, and cannot start while
-// a high request is waiting. A running check is never preempted for priority;
-// between checks, a waiting high request cuts the low suffix. Quarantined live
-// roots retain their reservation but not a lane. Ended or held recovered runs
+// a recorded high validation request is queued for a lane. A promotion admission
+// alone is not a queued request, but its reservation still counts against fit.
+// A running check is never preempted for priority; between checks, a queued high
+// request cuts the low suffix. Quarantined live roots retain their reservation
+// but not a lane. Ended or held recovered runs
 // retain neither a queue place nor a reservation.
 //
 // The scope gate precedes Service.mu for admission, capture rechecks, Prepared,
@@ -1650,14 +1652,16 @@
 // An unconfirmed host root leaves the run untouched and its turn child_unended,
 // reports the colony-relative directory, and holds only that context until a
 // later startup confirms the root. It sets no validation recovery fence.
-// Otherwise recovery records interrupted finishes without nested attempts,
-// quarantines unconfirmed or absent native roots, and records the interrupted
-// ending. A prior positive finish is never revoked by a native reopen failure:
-// its retained directory is cleanup_pending. Safe attempt and capture roots are
-// removed; shared seeds and converters are untouched. A second reconcile appends
-// nothing. Loop recovery then closes ended tools and turns before landing
-// validation recovery. Mid-turn dispatch waits for both reconciliations, not for
-// held runs.
+// Otherwise recovery records interrupted finishes without nested attempts.
+// A closed native root, including one with cleanup pending, records native_state
+// closed; every other reopen result or error records quarantined, as does an
+// absent native root. Recovery then records the interrupted ending. A prior
+// positive finish is never revoked by a native reopen failure: its retained
+// directory is cleanup_pending. Safe attempt and capture roots are removed;
+// shared seeds and converters are untouched. An ended run whose directories are
+// gone prints no recovery line. A second reconcile appends nothing. Loop recovery
+// then closes ended tools and turns before landing validation recovery. Mid-turn
+// dispatch waits for both reconciliations, not for held runs.
 //
 // # Durable validation runner
 //

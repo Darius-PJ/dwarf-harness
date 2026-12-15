@@ -73,7 +73,7 @@ func TestMidTurnChecksPriority(t *testing.T) {
 		launches.Add(1)
 		notices <- midTurnNativeNotice{run, ordinal, pid}
 	}
-	midTurnEnable(t, f, settings[1:]...)
+	midTurnEnable(t, f, validationSeedRoot(t), settings[1:]...)
 	views := []session.Session{f.view}
 	for _, setting := range settings[1:] {
 		view, err := f.service.OpenSession(t.Context(), setting.Binding)
