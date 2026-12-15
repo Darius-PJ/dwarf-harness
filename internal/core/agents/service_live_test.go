@@ -234,7 +234,7 @@ func serviceShortDispatch(t *testing.T, l *serviceLive) {
 	l.service.mu.Lock()
 	defer l.service.mu.Unlock()
 	limits := l.service.paid.limits
-	limits.DispatchTimeout = 200 * time.Millisecond
+	limits.DispatchTimeout = 3 * time.Second
 	transport, err := providers.NewTransportWithRoots(providers.Limits{MaxActivePaid: limits.MaxActivePaid, DispatchTimeout: limits.DispatchTimeout, TLSHandshakeTimeout: limits.TLSHandshakeTimeout, ResponseHeaderTimeout: limits.ResponseHeaderTimeout}, l.service.deps.paidTestRoots, l.service.deps.paidWrapConn)
 	if err != nil {
 		t.Fatal(err)

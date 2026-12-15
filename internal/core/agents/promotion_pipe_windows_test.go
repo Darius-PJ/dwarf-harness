@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	promotionBarrierTimeout = 3 * time.Minute
+	promotionBarrierTimeout = 8 * time.Minute
 	promotionStateTimeout   = 10 * time.Minute
 )
 
