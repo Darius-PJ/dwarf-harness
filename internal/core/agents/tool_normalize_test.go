@@ -121,6 +121,7 @@ func modelValidInvocations() map[string]string {
 		"core_task_v1":               `{"schema":1,"action":"wait",` + expected + `,"wait_reason":"input","wait_artifact":` + subject + `}`,
 		"core_memory_v1":             `{"schema":1,"action":"write","scope":"agent","slot":"memory","revision":"1","text":"a"}`,
 		"tools_discover_v1":          `{"schema":1,"query":"","limit":"8"}`,
+		"checks_run_v1":              `{"schema":1,"checks":["` + modelID3 + `:suite"]}`,
 		"core.task.create":           `{"schema":1,"task_id":"` + modelID3 + `","description":"task","acceptance_sha256":"` + modelDigest + `","dependencies":[],"audience":["` + modelID1 + `"],"assignment":` + assignment + `}`,
 		"core.task.claim":            `{"schema":1,"task_id":"` + modelID3 + `","expected_version":"1","new_assignment_id":"` + modelID1 + `"}`,
 		"core.task.assign":           `{"schema":1,"task_id":"` + modelID3 + `","expected_version":"1","new_assignment":` + assignment + `}`,

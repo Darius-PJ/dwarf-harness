@@ -159,7 +159,7 @@ func TestTurnLoopMoneyPerCall(t *testing.T) {
 						Type string `json:"type"`
 					} `json:"input"`
 				}
-				if json.Unmarshal(raw, &request) != nil || len(request.Tools) != 9 || bytes.Count(raw, []byte(source)) != 1 {
+				if json.Unmarshal(raw, &request) != nil || len(request.Tools) != 10 || bytes.Count(raw, []byte(source)) != 1 {
 					t.Fatal("tool definitions or retained source prompt were charged as duplicated input")
 				}
 				calls, results := 0, 0

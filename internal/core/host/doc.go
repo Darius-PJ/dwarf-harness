@@ -1,8 +1,9 @@
 // Package host composes and owns one colony's detached Core. A candidate takes
 // the existing ledger writer Claim before publishing an owner-authenticated
-// endpoint. Composition orders store, agents, workspace, loop reconciliation,
-// credentials and turn-loop enabling. Separately callable stages support direct
-// owner commands without enabling the loop. Probe has no recovery/start effects.
+// endpoint. Composition orders store, agents, workspace, validation attachment
+// and mid-turn recovery, loop reconciliation, landing validation and promotion
+// recovery, credentials and turn-loop enabling. Separately callable stages support
+// direct owner commands without enabling the loop. Probe has no recovery/start effects.
 //
 // Connections expose booting, recovering, ready, quiescing and stopped; closing
 // a connection never drains Core. Shutdown is an incarnation-bound RAM claim,

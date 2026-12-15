@@ -25,7 +25,7 @@ type loopToolEnvelope struct {
 }
 
 func loopNativeOperation(operation string) bool {
-	return strings.HasPrefix(operation, "file.") || strings.HasPrefix(operation, "task.") && operation != "task.inspect" && operation != "task.list" || operation == "private.read" || operation == "private.write" || operation == "artifact.read"
+	return operation == "checks.run" || strings.HasPrefix(operation, "file.") || strings.HasPrefix(operation, "task.") && operation != "task.inspect" && operation != "task.list" || operation == "private.read" || operation == "private.write" || operation == "artifact.read"
 }
 func (r *loopRuntime) passiveGrant(t *loopTurn, operation string) (uuid.UUID, error) {
 	s := r.service
@@ -55,6 +55,9 @@ func (r *loopRuntime) passiveGrant(t *loopTurn, operation string) (uuid.UUID, er
 	return grant, err
 }
 func (r *loopRuntime) toolAuthority(t *loopTurn, inv *loopInvocation) error {
+	if inv.normalized.Operation == "checks.run" {
+		return r.service.midTurnToolAuthority(t, inv)
+	}
 	if inv.normalized.Operation == "tools.discover" || inv.normalized.Operation == "task.list" {
 		grant, err := r.passiveGrant(t, inv.normalized.Operation)
 		inv.grant = grant
@@ -194,7 +197,9 @@ func (r *loopRuntime) tool(t *loopTurn) error {
 			if err := r.eligibilityBoundary(t); err != nil {
 				return err
 			}
-			if strings.HasPrefix(inv.normalized.Operation, "file.") {
+			if inv.normalized.Operation == "checks.run" {
+				data, receipt, err = r.checks(t, inv)
+			} else if strings.HasPrefix(inv.normalized.Operation, "file.") {
 				data, receipt, err = r.file(t, inv)
 			} else {
 				data, receipt, err = r.coreTool(t, inv)
@@ -206,6 +211,11 @@ func (r *loopRuntime) tool(t *loopTurn) error {
 			if err != nil {
 				executed.outcome = loopToolError(err)
 				executed.correction = &modelToolCorrection{Code: executed.outcome}
+				var refusal *midTurnRefusal
+				if errors.As(err, &refusal) {
+					executed.outcome = refusal.outcome
+					executed.correction = &modelToolCorrection{Code: refusal.reason, Field: refusal.name}
+				}
 			}
 			inv.executed = &executed
 			ids := submissionIDs{t.origin.AgentID, t.origin.SessionID, t.origin.ContextID}
@@ -298,6 +308,28 @@ func (r *loopRuntime) recheckTool(t *loopTurn, inv *loopInvocation) error {
 
 func (r *loopRuntime) toolResultAuthority(ctx context.Context, t *loopTurn, inv *loopInvocation) error {
 	s := r.service
+	if inv.normalized.Operation == "checks.run" {
+		bound := submissionIDs{t.origin.AgentID, t.origin.SessionID, t.origin.ContextID}
+		release, err := s.acquireScope(ctx, keyFor(bound, "context"))
+		if err != nil {
+			return err
+		}
+		defer release()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.prepareHistoryLocked(ctx, &historyReadSet{}, &bound, true, func(reads *historyReadSet) error {
+			if _, err := s.continuationCallback(ctx, reads, inv.token); err != nil {
+				return err
+			}
+			if err := s.guardedContinuation(ctx, reads, t.origin, t.id, "tool", inv.id, inv.effectID, s.p.through); err != nil {
+				return err
+			}
+			if err := s.guardEligibility(t.origin, eligibilityWork{turn: t.id}, s.p.through); err != nil {
+				return err
+			}
+			return s.loopPassiveAuthority(ctx, reads, t.origin, ledger.RuntimeToolStarted{Operation: "checks.run", Target: inv.normalized.Target, GrantID: inv.grant}, s.p.through)
+		})
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	bound := submissionIDs{t.origin.AgentID, t.origin.SessionID, t.origin.ContextID}
@@ -375,6 +407,14 @@ func (r *loopRuntime) recordToolResult(t *loopTurn, inv *loopInvocation, outcome
 func (r *loopRuntime) stopTool(t *loopTurn, inv *loopInvocation) error {
 	if inv.started == nil {
 		return nil
+	}
+	if inv.started.start.Operation == "checks.run" {
+		sequence, err := r.service.stopMidTurn(context.Background(), inv.started.start.EffectCommandID, "cancelled", "checks_cancelled")
+		if err != nil {
+			return err
+		}
+		_, err = r.recordToolResult(t, inv, "unavailable", nil, &modelToolCorrection{Code: "unavailable"}, sequence)
+		return err
 	}
 	s := r.service
 	var sequence uint64

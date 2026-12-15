@@ -165,6 +165,7 @@ func makeModelTools() ([]modelTool, []modelTool) {
 	common = append(common,
 		modelTool{"tools_discover_v1", "Discover the permission-filtered local catalogue; discovery grants no authority.", modelArguments("tools.discover", "", req("query", text), opt("after", modelEnum(paths...)), req("limit", positive))},
 		modelTool{"tools_invoke_v1", "Invoke one exact discovered local operation; permission is checked again.", modelChoice("tool_path", invocations...)},
+		modelTool{"checks_run_v1", "Run named declared checks on the bound context's current workspace scratch without landing changes.", modelArguments("checks.run", "checks", req("checks", &modelSchema{kind: "checks", min: 1, element: modelString("string", 38, 101)}))},
 	)
 	return common, catalogue
 }
@@ -273,7 +274,7 @@ func modelSchemaJSON(s *modelSchema) json.RawMessage {
 			Type string   `json:"type"`
 			Enum []string `json:"enum"`
 		}{"string", s.values})
-	case "ids":
+	case "ids", "checks":
 		return modelJSON(struct {
 			Type     string          `json:"type"`
 			Items    json.RawMessage `json:"items"`
@@ -323,6 +324,8 @@ func modelAllowed(s *modelSchema) string {
 		return strings.Join(s.values, " | ")
 	case "ids":
 		return "sorted distinct canonical UUIDv7 array"
+	case "checks":
+		return "nonempty distinct workspace-uuid:check-id names from one workspace"
 	case "object":
 		return "closed object with the declared fields"
 	default:

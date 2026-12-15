@@ -244,7 +244,7 @@ func DecodeValidationCapacity(raw []byte) (workspace.ValidationCapacity, error) 
 func (r *reader) validationCapacity(n *node, path string) workspace.ValidationCapacity {
 	var c workspace.ValidationCapacity
 	names := []string{"lanes", "queued_jobs", "jobs_per_pair", "materialized_bytes", "output_bytes", "memory_bytes", "processes", "cpu_units", "per_job"}
-	if !r.object(n, path, names, []string{"incident_executions"}) {
+	if !r.object(n, path, names, []string{"incident_executions", "mid_turn_checks"}) {
 		return c
 	}
 	c.Lanes = r.integer(n.members["lanes"], join(path, "lanes"), 1, 4)
@@ -281,6 +281,16 @@ func (r *reader) validationCapacity(n *node, path string) workspace.ValidationCa
 	if value := n.members["incident_executions"]; value != nil {
 		limit := r.integer(value, join(path, "incident_executions"), 1, math.MaxInt64)
 		c.IncidentExecutions = &limit
+	}
+	if value := n.members["mid_turn_checks"]; value != nil {
+		boundsPath := join(path, "mid_turn_checks")
+		if r.object(value, boundsPath, []string{"max_runs_per_turn", "total_ms", "stop_grace_ms"}, nil) {
+			b := &workspace.MidTurnCheckBounds{}
+			b.MaxRunsPerTurn = r.integer(value.members["max_runs_per_turn"], join(boundsPath, "max_runs_per_turn"), 1, math.MaxInt64)
+			b.TotalMS = r.integer(value.members["total_ms"], join(boundsPath, "total_ms"), 2, math.MaxInt64)
+			b.StopGraceMS = r.integer(value.members["stop_grace_ms"], join(boundsPath, "stop_grace_ms"), 1, b.TotalMS-1)
+			c.MidTurnChecks = b
+		}
 	}
 	if r.err == nil && c.Validate() != nil {
 		r.fail(path, "a positive capacity with at most four lanes and per-job limits within totals")

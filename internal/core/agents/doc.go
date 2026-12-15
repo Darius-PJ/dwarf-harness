@@ -1451,7 +1451,7 @@
 //
 // # Model tools and catalogue
 //
-// The model sees nine fixed versioned functions, including tools_discover_v1
+// The model sees ten fixed versioned functions, including tools_discover_v1
 // and tools_invoke_v1 over a closed ten-entry catalogue without promotion.
 // Every call is normalized first: a renderable correction is a static result
 // using one tool count and no model call, while unrenderable arguments stop
@@ -1585,6 +1585,79 @@
 // Restart never reruns interrupted checks or reopens interrupted requests.
 // StopValidations is the single stop entrance: freeze promotion dispatch, close
 // validation Owners, then await already-begun finalizers before workspace closes.
+//
+// # Mid-turn checks
+//
+// checks_run_v1 is a fixed model function, not an Owner validation request or
+// a landing gate. Its checks argument contains canonical workspace UUIDs and
+// declared check names, with no duplicates and only one workspace. The producer
+// runs that selection in declaration order. Its result contains only run and
+// check identities, outcomes and reasons, never captured output or evidence of
+// landing acceptance.
+//
+// Admission requires the live turn's own root scratch and a current full-root
+// file.read grant. Prefix grants and foreign workspaces fail normal tool
+// authority before a recognized checks.run starts. The same grant chain,
+// continuation, eligibility and activated definitions are checked at admission,
+// capture and each Prepared notification. Disclosure checks current authority
+// again; a revoked grant gives the fixed denied result with the actual ending
+// receipt, not the run's facts.
+//
+// ValidationCapacity.mid_turn_checks is optional, without defaults. Its positive
+// max_runs_per_turn, total_ms and stop_grace_ms bound admitted runs and their
+// aggregate turn time; stop grace is strictly less than the total. Refused calls
+// consume no run charge. A live ending charges elapsed milliseconds rounded up;
+// an interrupted recovery ending without elapsed time charges its whole budget.
+// An accepted tool/effect ID retry joins or returns that run without another
+// capture, charge or launch. Unsupported hosts retain the tool but refuse before
+// effects. Capacity, declaration and bound refusals carry their fixed reason and
+// applicable setting name; a recording failure stops further mid-turn admission.
+//
+// Requests, captures, check starts, check finishes and endings use schema-14
+// F4-152 command/effect/receipt groups, with the binding and audit bodies pinned
+// before their referencing records. A capture is private to its run beneath
+// validation/runs/m<full run UUID>. It never observes or promotes the scratch.
+// Every launched check finishes before another begins. Assertion failures may
+// continue the declared selection; cancellation, infrastructure failure and
+// bounds cut the suffix and name all unrun checks.
+//
+// Landing validations and promotion reservations are the high-priority set.
+// Mid-turn requests have their own queued and per-pair counts, but share the
+// configured lanes and aggregate resource budgets. Low dispatch needs room
+// after every high reservation and live low reservation, and cannot start while
+// a high request is waiting. A running check is never preempted for priority;
+// between checks, a waiting high request cuts the low suffix. Quarantined live
+// roots retain their reservation but not a lane. Ended or held recovered runs
+// retain neither a queue place nor a reservation.
+//
+// The scope gate precedes Service.mu for admission, capture rechecks, Prepared,
+// finish, ending and disclosure. Cold history preflight may release Service.mu;
+// its builder rederives current state, while post-Submit acknowledgement and
+// projection installation remain locked. Capture, engine work, body publication,
+// process recovery and directory release hold none of the service, turn or
+// history locks. Started takes no service lock. The tool waits outside the
+// scope gate and Service.mu, so turn cancellation can cancel and join its run.
+// StopValidations cancels and drains these runs through the same stop entrance.
+//
+// After durable finishes and positive process closure, one release step releases
+// engine results and the snapshot before checks.end. The ending records released,
+// cleanup_pending, quarantined or not_started from that actual result; an
+// unconfirmed native tree is never deleted or reused.
+//
+// ReconcileMidTurnChecks runs after validation attachment and before loop
+// recovery even if the setting was removed. It never reruns a check. For an
+// unfinished started check it first reconciles every existing host Owner root.
+// An unconfirmed host root leaves the run untouched and its turn child_unended,
+// reports the colony-relative directory, and holds only that context until a
+// later startup confirms the root. It sets no validation recovery fence.
+// Otherwise recovery records interrupted finishes without nested attempts,
+// quarantines unconfirmed or absent native roots, and records the interrupted
+// ending. A prior positive finish is never revoked by a native reopen failure:
+// its retained directory is cleanup_pending. Safe attempt and capture roots are
+// removed; shared seeds and converters are untouched. A second reconcile appends
+// nothing. Loop recovery then closes ended tools and turns before landing
+// validation recovery. Mid-turn dispatch waits for both reconciliations, not for
+// held runs.
 //
 // # Durable validation runner
 //

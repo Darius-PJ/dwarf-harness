@@ -58,6 +58,7 @@ type serviceDeps struct {
 	afterServiceCommit      func(*serviceGroup)
 	beforeServiceSubmit     func() error // Test seam: its error stands in for SubmitAt's.
 	afterServiceTimerArm    func()
+	midTurnStarted          func(run uuid.UUID, ordinal int64, pid int) // Test notice; prompt and lock-free while the child is suspended.
 }
 type scopeKey struct{ agent, context uuid.UUID }
 type scopeGate struct {

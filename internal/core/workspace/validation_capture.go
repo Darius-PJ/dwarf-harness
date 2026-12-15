@@ -14,7 +14,8 @@ import (
 
 // CapturedScratch is an exact private snapshot, not an observation or a retained
 // Git reference. Only CaptureForValidation can create a usable value.
-// The caller keeps it until durable run ending and then calls Release.
+// The caller keeps it until its last check finishes, then calls Release before
+// writing the run's ending so that the ending records the cleanup result.
 type CapturedScratch struct{ state *capturedScratch }
 
 type capturedScratch struct {

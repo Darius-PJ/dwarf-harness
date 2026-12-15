@@ -55,9 +55,9 @@ func buildValidationToolchain(t *testing.T) error {
 	if runtime.GOOS == "windows" {
 		executable += ".exe"
 	}
-	// Resolve the imports of these subjects, the canary and Go's generated
-	// test main. Their transitive closure supplies os and reflect as well.
-	cmd = exec.CommandContext(t.Context(), filepath.Join(source, filepath.FromSlash(executable)), "list", "-deps", "-json", "testing", "testing/internal/testdeps")
+	// Resolve the subjects, canary, generated test main and event converter.
+	// Their transitive closure supplies os and reflect as well.
+	cmd = exec.CommandContext(t.Context(), filepath.Join(source, filepath.FromSlash(executable)), "list", "-deps", "-json", "testing", "testing/internal/testdeps", "cmd/test2json")
 	cmd.Env = env
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -135,7 +135,7 @@ func buildValidationToolchain(t *testing.T) error {
 				}
 			}
 		}
-		if name != executable && name != "VERSION" && name != "go.env" && name != "src/go.mod" && name != "src/go.sum" && !strings.HasPrefix(name, toolPrefix) && !strings.HasPrefix(name, "pkg/include/") && !strings.HasPrefix(name, "lib/") && !sources[name] && !header {
+		if name != executable && name != "VERSION" && name != "go.env" && name != "src/go.mod" && name != "src/go.sum" && name != "src/cmd/go.mod" && name != "src/cmd/vendor/modules.txt" && !strings.HasPrefix(name, toolPrefix) && !strings.HasPrefix(name, "pkg/include/") && !strings.HasPrefix(name, "lib/") && !sources[name] && !header {
 			return nil
 		}
 		raw, err := os.ReadFile(path)

@@ -90,7 +90,7 @@ func (c *Composition) Compose(ctx context.Context, claim *ledgerstore.Claim) *Fa
 	if failure := c.OpenStore(claim); failure != nil {
 		return failure
 	}
-	for _, stage := range []func(context.Context) *Failure{c.OpenAgents, c.OpenWorkspace, c.RecoverLoops, c.RecoverValidations, c.BindCredentials, c.EnableTurnLoop} {
+	for _, stage := range []func(context.Context) *Failure{c.OpenAgents, c.OpenWorkspace, c.RecoverMidTurnChecks, c.RecoverLoops, c.RecoverValidations, c.BindCredentials, c.EnableTurnLoop} {
 		if failure := stage(ctx); failure != nil {
 			return failure
 		}
@@ -156,8 +156,39 @@ func (c *Composition) OpenWorkspace(ctx context.Context) *Failure {
 	c.stage = 3
 	return nil
 }
-func (c *Composition) RecoverLoops(ctx context.Context) *Failure {
+
+// RecoverMidTurnChecks attaches the one runner before any parent tool recovery.
+// It reconciles ledger-derived children even when the optional tool is disabled.
+func (c *Composition) RecoverMidTurnChecks(ctx context.Context) *Failure {
 	if c.stage != 3 {
+		return c.failure("mid-turn recovery", agents.ErrInvalid)
+	}
+	profile := workspace.ProvisionalCapacityProfile()
+	profile.Validation = c.Settings.ValidationCapacity
+	if err := c.Service.AttachValidations(ctx, agents.ValidationOptions{Workspace: c.Workspace, Capacity: &profile}); err != nil {
+		return c.failure("validation recovery", err)
+	}
+	if c.Service.ValidationStartupReason() == "" && c.Service.MidTurnStartupReason() == "checks_disabled" {
+		if err := terminal.WriteHostCause(c.Output, "checks_disabled"); err != nil {
+			return c.failure("mid-turn recovery", err)
+		}
+	}
+	reports, err := c.Service.ReconcileMidTurnChecks(ctx)
+	for _, report := range reports {
+		if writeErr := terminal.WriteMidTurnRecovery(c.Output, report.RunID.String(), report.State, report.Reason, report.Directory); writeErr != nil {
+			return c.failure("mid-turn recovery", writeErr)
+		}
+	}
+	if err != nil {
+		_ = terminal.WriteHostCause(c.Output, "checks_recording_failed")
+		return c.failure("mid-turn recovery", err)
+	}
+	c.stage = 4
+	return nil
+}
+
+func (c *Composition) RecoverLoops(ctx context.Context) *Failure {
+	if c.stage != 4 {
 		return c.failure("turn recovery", agents.ErrInvalid)
 	}
 	fmt.Fprintf(c.Output, "[terminal] colony opened: %d integrity issues, %d pending paid attempts, %d unresumable turns\n", len(c.Report.Issues), len(c.Report.PendingPaid), len(c.Report.PendingLoops))
@@ -174,17 +205,12 @@ func (c *Composition) RecoverLoops(ctx context.Context) *Failure {
 			return c.failure("turn recovery", err)
 		}
 	}
-	c.stage = 4
+	c.stage = 5
 	return nil
 }
 func (c *Composition) RecoverValidations(ctx context.Context) *Failure {
-	if c.stage != 4 {
+	if c.stage != 5 {
 		return c.failure("validation recovery", agents.ErrInvalid)
-	}
-	profile := workspace.ProvisionalCapacityProfile()
-	profile.Validation = c.Settings.ValidationCapacity
-	if err := c.Service.AttachValidations(ctx, agents.ValidationOptions{Workspace: c.Workspace, Capacity: &profile}); err != nil {
-		return c.failure("validation recovery", err)
 	}
 	disabled := c.Service.ValidationStartupReason()
 	if disabled != "" {
@@ -236,11 +262,11 @@ func (c *Composition) RecoverValidations(ctx context.Context) *Failure {
 	if err := c.Service.StartPromotions(ctx, pending); err != nil {
 		return c.failure("promotion recovery", err)
 	}
-	c.stage = 5
+	c.stage = 6
 	return nil
 }
 func (c *Composition) BindCredentials(ctx context.Context) *Failure {
-	if c.stage != 5 {
+	if c.stage != 6 {
 		return c.failure("credential binding", agents.ErrInvalid)
 	}
 	if c.managed {
@@ -284,11 +310,11 @@ func (c *Composition) BindCredentials(ctx context.Context) *Failure {
 		}
 		c.Bound = append(c.Bound, binding)
 	}
-	c.stage = 6
+	c.stage = 7
 	return nil
 }
 func (c *Composition) EnableTurnLoop(ctx context.Context) *Failure {
-	if c.stage != 6 {
+	if c.stage != 7 {
 		return c.failure("turn loop", agents.ErrInvalid)
 	}
 	options := agents.LoopOptions{}
@@ -314,7 +340,7 @@ func (c *Composition) EnableTurnLoop(ctx context.Context) *Failure {
 	if err := c.printService(ctx, recoveryErr); err != nil {
 		return c.failure("turn loop", err)
 	}
-	c.stage = 7
+	c.stage = 8
 	return nil
 }
 func (c *Composition) printService(ctx context.Context, recoveryErr error) error {

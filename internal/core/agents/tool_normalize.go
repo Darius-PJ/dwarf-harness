@@ -338,6 +338,39 @@ func normalizeModelValue(schema *modelSchema, value any, field string) (any, *mo
 		if err == nil && number >= schema.min && number <= schema.max {
 			return number, schema, nil
 		}
+	case "checks":
+		values, ok := value.([]any)
+		if !ok || len(values) == 0 {
+			return fail()
+		}
+		names := make([]string, 0, len(values))
+		workspace := ""
+		for _, value := range values {
+			text, ok := value.(string)
+			if !ok || len(text) < 38 || len(text) > 101 || text[36] != ':' {
+				return fail()
+			}
+			id, err := uuid.Parse(text[:36])
+			if err != nil || !validID(id) || id.String() != text[:36] || workspace != "" && workspace != text[:36] {
+				return fail()
+			}
+			workspace = text[:36]
+			for i, c := range text[37:] {
+				if !(c >= 'a' && c <= 'z' || i > 0 && (c >= '0' && c <= '9' || c == '_')) {
+					return fail()
+				}
+			}
+			names = append(names, text)
+		}
+		slices.Sort(names)
+		out := make([]any, len(names))
+		for i, name := range names {
+			if i > 0 && name == names[i-1] {
+				return fail()
+			}
+			out[i] = name
+		}
+		return out, schema, nil
 	case "ids":
 		values, ok := value.([]any)
 		if !ok || int64(len(values)) < schema.min {
@@ -474,6 +507,10 @@ func modelTarget(kind string, a map[string]any, origin ledger.Binding) *ledger.R
 	id := func(name string) uuid.UUID { value, _ := uuid.Parse(a[name].(string)); return value }
 	r := ledger.Resource{Kind: kind}
 	switch kind {
+	case "checks":
+		r.Kind = "workspace"
+		r.WorkspaceID, _ = uuid.Parse(a["checks"].([]any)[0].(string)[:36])
+		r.Binding = origin
 	case "workspace":
 		r.WorkspaceID = id("workspace_id")
 		r.Binding = ledger.Binding{AgentID: origin.AgentID, ContextID: id("task_context_id")}

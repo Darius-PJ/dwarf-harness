@@ -26,6 +26,15 @@ type ValidationCapacity struct {
 	CPUUnits           int64               `json:"cpu_units"`
 	PerJob             ValidationResources `json:"per_job"`
 	IncidentExecutions *int64              `json:"incident_executions,omitempty"`
+	MidTurnChecks      *MidTurnCheckBounds `json:"mid_turn_checks,omitempty"`
+}
+
+// MidTurnCheckBounds limits each turn's declared-check runs. Nil disables only
+// mid-turn checks; no production defaults or execution authority are implied.
+type MidTurnCheckBounds struct {
+	MaxRunsPerTurn int64 `json:"max_runs_per_turn"`
+	TotalMS        int64 `json:"total_ms"`
+	StopGraceMS    int64 `json:"stop_grace_ms"`
 }
 
 // ValidationResources bounds a single attempt's reservations.
@@ -43,6 +52,9 @@ func (p ValidationCapacity) Validate() error {
 	if p.Lanes < 1 || p.Lanes > 4 || p.QueuedJobs < 1 || p.JobsPerPair < 1 ||
 		p.JobsPerPair > p.QueuedJobs || p.IncidentExecutions != nil && *p.IncidentExecutions < 1 {
 		return fmt.Errorf("%w: invalid validation capacity", ErrInvalid)
+	}
+	if b := p.MidTurnChecks; b != nil && (b.MaxRunsPerTurn < 1 || b.TotalMS < 1 || b.StopGraceMS < 1 || b.StopGraceMS >= b.TotalMS) {
+		return fmt.Errorf("%w: invalid mid-turn check bounds", ErrInvalid)
 	}
 	for _, pair := range [][2]int64{
 		{p.MaterializedBytes, p.PerJob.MaterializedBytes},

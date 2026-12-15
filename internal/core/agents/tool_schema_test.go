@@ -12,7 +12,7 @@ import (
 
 func TestToolSchemaClosedDefinitions(t *testing.T) {
 	t.Parallel()
-	want := []string{"file_read_v1", "file_search_v1", "file_write_v1", "file_edit_v1", "core_status_v1", "core_task_v1", "core_memory_v1", "tools_discover_v1", "tools_invoke_v1"}
+	want := []string{"file_read_v1", "file_search_v1", "file_write_v1", "file_edit_v1", "core_status_v1", "core_task_v1", "core_memory_v1", "tools_discover_v1", "tools_invoke_v1", "checks_run_v1"}
 	definitions := modelToolDefinitions()
 	names := make([]string, len(definitions))
 	for i, tool := range definitions {
@@ -44,7 +44,7 @@ func TestToolSchemaClosedDefinitions(t *testing.T) {
 		var body struct {
 			Tools []map[string]json.RawMessage `json:"tools"`
 		}
-		if json.Unmarshal(compiled.Body(), &body) != nil || len(body.Tools) != 9 {
+		if json.Unmarshal(compiled.Body(), &body) != nil || len(body.Tools) != 10 {
 			t.Fatal("provider lost local tools")
 		}
 		for i, tool := range body.Tools {

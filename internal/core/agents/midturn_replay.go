@@ -362,6 +362,16 @@ func (s *Service) midTurnRequestSources(ctx context.Context, reads *historyReadS
 	if err != nil || ledger.Digest(sha256.Sum256(policyBody)) != r.CheckPolicyHash || policy.WorkspaceID != r.WorkspaceID {
 		return bad()
 	}
+	environmentBody, err := readHistory(ctx, reads, 0, through, directoryHistoryKey{ID: r.WorkspaceID, Selection: directoryReadSelection{Purpose: "midturn-environment-policy:" + r.EnvironmentPolicyHash.String()}}, func(ctx context.Context) ([]byte, error) {
+		return s.store.ReadBody(ctx, r.EnvironmentPolicyHash)
+	})
+	if err != nil {
+		return err
+	}
+	environments, _, err := ledger.LoadEnvironmentPolicy(environmentBody)
+	if err != nil || ledger.Digest(sha256.Sum256(environmentBody)) != r.EnvironmentPolicyHash || environments.WorkspaceID != r.WorkspaceID {
+		return bad()
+	}
 	position := 0
 	for _, check := range r.Checks {
 		for position < len(policy.Checks) && policy.Checks[position].CheckID != check.CheckID {
@@ -370,12 +380,22 @@ func (s *Service) midTurnRequestSources(ctx context.Context, reads *historyReadS
 		if position == len(policy.Checks) {
 			return bad()
 		}
+		declared := policy.Checks[position]
 		position++
-		matched := false
-		for _, definition := range s.p.validation.definitions {
-			matched = matched || definition.WorkspaceID == r.WorkspaceID && definition.CheckID == check.CheckID && definition.CheckSHA256 == check.CheckSHA256 && definition.EnvironmentSHA256 == check.EnvironmentSHA256 && definition.InventorySHA256 == check.InventorySHA256 && definition.CheckPolicyHash == r.CheckPolicyHash && definition.EnvironmentPolicyHash == r.EnvironmentPolicyHash
+		var environment ledger.EnvironmentSpec
+		for _, candidate := range environments.Environments {
+			if candidate.EnvironmentID == declared.EnvironmentID {
+				environment = candidate
+				break
+			}
 		}
-		if !matched {
+		checkBytes, checkErr := declared.CheckPreimage()
+		environmentBytes, environmentErr := environment.EnvironmentPreimage()
+		inventoryBytes, inventoryErr := declared.InventoryPreimage()
+		if checkErr != nil || environmentErr != nil || inventoryErr != nil ||
+			ledger.Digest(sha256.Sum256(checkBytes)) != check.CheckSHA256 ||
+			ledger.Digest(sha256.Sum256(environmentBytes)) != check.EnvironmentSHA256 ||
+			ledger.Digest(sha256.Sum256(inventoryBytes)) != check.InventorySHA256 {
 			return bad()
 		}
 	}

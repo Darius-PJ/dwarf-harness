@@ -99,8 +99,9 @@ type validationGroup struct {
 }
 
 type validationLive struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+	cancel      context.CancelFunc
+	done        chan struct{}
+	quarantined bool
 }
 type validationRuntime struct {
 	workspace            *workspace.Service
@@ -115,6 +116,8 @@ type validationRuntime struct {
 	recoveryPending      int
 	environmentNames     map[ledger.Digest]string
 	failure              error
+	midTurnFailure       error
+	midTurnReconciled    bool
 }
 
 type validationPlan struct {
@@ -127,4 +130,5 @@ type validationPlan struct {
 	resources    workspace.ValidationResources
 	subjects     []workspace.ValidationSubject
 	adjacent     *ledger.ValidationAdjacent
+	midturn      *midTurnPlan
 }

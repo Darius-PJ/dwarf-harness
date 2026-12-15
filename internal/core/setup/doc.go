@@ -68,8 +68,8 @@
 // agents.Exposure: TurnSlots, LocalSlots, BufferBytes, LocalUnits), band? or
 // validation? (workspace.ValidationCapacity: lanes, queued_jobs, jobs_per_pair,
 // materialized_bytes, output_bytes, memory_bytes, processes, cpu_units, per_job,
-// incident_executions). The validation row carries only configured values and
-// its startup revision; per_job contains the same five resource limits.
+// incident_executions, mid_turn_checks). The validation row carries only
+// configured values and its startup revision; per_job contains the same five resource limits.
 // Spend contains terms (enabled, mode, ceiling_micros?, period_kind,
 // warning_ppm?), period, held_micros, settled_micros, available, warning, fenced
 // and observed_utc_ns. Exposure microdollars are decimal integer strings, avoiding

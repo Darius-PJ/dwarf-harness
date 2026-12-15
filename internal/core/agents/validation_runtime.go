@@ -31,6 +31,10 @@ func (s *Service) AttachValidations(ctx context.Context, options ValidationOptio
 	if options.Capacity != nil && options.Capacity.Validation != nil {
 		r.profile = *options.Capacity
 		capacity := *options.Capacity.Validation
+		if capacity.MidTurnChecks != nil {
+			bounds := *capacity.MidTurnChecks
+			capacity.MidTurnChecks = &bounds
+		}
 		if err := capacity.Validate(); err != nil {
 			return &ValidationRefusal{Operation: "validation.attach", Class: "invalid", Reason: "invalid_capacity", Name: "validation_capacity"}
 		}
@@ -81,6 +85,7 @@ func (s *Service) AttachValidations(ctx context.Context, options ValidationOptio
 	if s.validation != nil || s.closed {
 		return ErrInvalid
 	}
+	r.midTurnReconciled = len(s.p.midturn) == 0
 	s.validation = r
 	return nil
 }
@@ -126,38 +131,13 @@ func (s *Service) validationCapacityLocked(ids submissionIDs, workspaceID uuid.U
 		add(&used.Processes, resource.Processes, capacity.Processes)
 		add(&used.CPUUnits, resource.CPUUnits, capacity.CPUUnits)
 	}
-	for id, request := range s.p.validation.requests {
-		if request.ending != nil && runtime.live[id] == nil {
-			continue
-		}
-		resource := capacity.PerJob
-		if plan, ok := runtime.pending[id]; ok {
-			resource = plan.resources
-		}
-		charge(request.request.Origin.ContextID, request.request.Subject.WorkspaceID, resource)
-	}
-	for id, plan := range runtime.pending {
-		if s.p.validation.requests[id] == nil {
-			p := s.p.promotions[plan.request.Subject.RequestID]
-			if plan.request.Trigger.Kind != "promotion" || p.endedSequence != 0 || p.receipt == nil {
-				charge(plan.request.Origin.ContextID, plan.request.Subject.WorkspaceID, plan.resources)
-			}
-		}
-	}
 	var excluded uuid.UUID
 	if len(excludePromotion) != 0 {
 		excluded = excludePromotion[0]
 	}
-	for id, admission := range s.promotion.admissions {
-		if id != excluded {
-			charge(admission.origin.ContextID, admission.workspaceID, capacity.PerJob)
-		}
-	}
-	for id, request := range s.p.promotions {
-		if id != excluded && request.receipt != nil && request.endedSequence == 0 && request.validationID == (uuid.UUID{}) {
-			charge(request.origin.ContextID, request.admission.WorkspaceID, capacity.PerJob)
-		}
-	}
+	s.validationReservationsLocked(excluded, func(_ uuid.UUID, contextID, workspaceID uuid.UUID, resources workspace.ValidationResources) {
+		charge(contextID, workspaceID, resources)
+	})
 	if jobs >= capacity.QueuedJobs {
 		return validationRefuse("busy", "queue_full", "validation_capacity.queued_jobs")
 	}
@@ -180,18 +160,101 @@ func (s *Service) validationCapacityLocked(ids submissionIDs, workspaceID uuid.U
 	return nil
 }
 
+// High admission and low-priority dispatch consume the same reservation facts.
+// Mid-turn queue entries never reserve this window.
+func (s *Service) validationReservationsLocked(excluded uuid.UUID, visit func(uuid.UUID, uuid.UUID, uuid.UUID, workspace.ValidationResources)) {
+	runtime := s.validation
+	for id, request := range s.p.validation.requests {
+		if request.ending != nil && runtime.live[id] == nil {
+			continue
+		}
+		resource := runtime.capacity.PerJob
+		if plan, ok := runtime.pending[id]; ok {
+			resource = plan.resources
+		}
+		visit(id, request.request.Origin.ContextID, request.request.Subject.WorkspaceID, resource)
+	}
+	for id, plan := range runtime.pending {
+		if plan.midturn == nil && s.p.validation.requests[id] == nil {
+			p := s.p.promotions[plan.request.Subject.RequestID]
+			if plan.request.Trigger.Kind != "promotion" || p.endedSequence != 0 || p.receipt == nil {
+				visit(id, plan.request.Origin.ContextID, plan.request.Subject.WorkspaceID, plan.resources)
+			}
+		}
+	}
+	for id, admission := range s.promotion.admissions {
+		if id != excluded {
+			visit(id, admission.origin.ContextID, admission.workspaceID, runtime.capacity.PerJob)
+		}
+	}
+	for id, request := range s.p.promotions {
+		if id != excluded && request.receipt != nil && request.endedSequence == 0 && request.validationID == (uuid.UUID{}) {
+			visit(id, request.origin.ContextID, request.admission.WorkspaceID, runtime.capacity.PerJob)
+		}
+	}
+}
+
+func (s *Service) validationHighQueuedLocked() bool {
+	queued := false
+	s.validationReservationsLocked(uuid.UUID{}, func(id, _, _ uuid.UUID, _ workspace.ValidationResources) {
+		queued = queued || s.validation.live[id] == nil
+	})
+	return queued
+}
+
+func (s *Service) validationRoomLocked(midturn bool, resource workspace.ValidationResources) bool {
+	runtime, capacity := s.validation, s.validation.capacity
+	left := workspace.ValidationResources{MaterializedBytes: capacity.MaterializedBytes, OutputBytes: capacity.OutputBytes, MemoryBytes: capacity.MemoryBytes, Processes: capacity.Processes, CPUUnits: capacity.CPUUnits}
+	fits := true
+	charge := func(r workspace.ValidationResources) {
+		for _, dimension := range []struct {
+			left *int64
+			n    int64
+		}{
+			{&left.MaterializedBytes, r.MaterializedBytes}, {&left.OutputBytes, r.OutputBytes},
+			{&left.MemoryBytes, r.MemoryBytes}, {&left.Processes, r.Processes}, {&left.CPUUnits, r.CPUUnits},
+		} {
+			if dimension.n > *dimension.left {
+				fits = false
+			} else {
+				*dimension.left -= dimension.n
+			}
+		}
+	}
+	charge(resource)
+	for id := range runtime.live {
+		plan := runtime.pending[id]
+		if !midturn || plan.midturn != nil {
+			charge(plan.resources)
+		}
+	}
+	if midturn {
+		s.validationReservationsLocked(uuid.UUID{}, func(_, _, _ uuid.UUID, resource workspace.ValidationResources) { charge(resource) })
+	}
+	return fits
+}
+
 func (s *Service) dispatchValidationsLocked() {
 	runtime := s.validation
 	if runtime == nil || runtime.engine == nil || runtime.stopping || !runtime.reconciled {
 		return
 	}
-	for int64(len(runtime.live)) < runtime.capacity.Lanes {
-		// One oldest batch per workspace, selected round-robin across the
-		// sorted workspace IDs. Each lane runs its batch's checks sequentially.
+	for {
+		lanes := int64(0)
+		for _, live := range runtime.live {
+			if !live.quarantined {
+				lanes++
+			}
+		}
+		if lanes >= runtime.capacity.Lanes {
+			return
+		}
+		// Keep the existing oldest-per-workspace round-robin within the high
+		// class. Low work is considered only when no high reservation is waiting.
 		oldest := map[uuid.UUID]uuid.UUID{}
 		for id, plan := range runtime.pending {
 			r := s.p.validation.requests[id]
-			if r == nil || r.state != "queued" || runtime.live[id] != nil {
+			if plan.midturn != nil || r == nil || r.state != "queued" || runtime.live[id] != nil || !s.validationRoomLocked(false, plan.resources) {
 				continue
 			}
 			workspaceID := plan.request.Subject.WorkspaceID
@@ -204,23 +267,43 @@ func (s *Service) dispatchValidationsLocked() {
 		for id := range oldest {
 			workspaces = append(workspaces, id)
 		}
-		if len(workspaces) == 0 {
+		if len(workspaces) != 0 {
+			slices.SortFunc(workspaces, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+			selected := workspaces[0]
+			for _, id := range workspaces {
+				if bytes.Compare(id[:], runtime.lastWorkspace[:]) > 0 {
+					selected = id
+					break
+				}
+			}
+			id := oldest[selected]
+			runtime.lastWorkspace = selected
+			ctx, cancel := context.WithCancel(context.Background())
+			live := &validationLive{cancel: cancel, done: make(chan struct{})}
+			runtime.live[id] = live
+			go s.runValidation(ctx, runtime, id, live)
+			continue
+		}
+		if s.validationHighQueuedLocked() || !runtime.midTurnReconciled || runtime.midTurnFailure != nil {
 			return
 		}
-		slices.SortFunc(workspaces, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
-		selected := workspaces[0]
-		for _, id := range workspaces {
-			if bytes.Compare(id[:], runtime.lastWorkspace[:]) > 0 {
+		var selected uuid.UUID
+		for id, plan := range runtime.pending {
+			run := s.p.midturn[id]
+			if plan.midturn == nil || run == nil || run.ending != nil || runtime.live[id] != nil || plan.midturn.ctx.Err() != nil || !s.validationRoomLocked(true, plan.resources) {
+				continue
+			}
+			if selected == (uuid.UUID{}) || run.sequence < s.p.midturn[selected].sequence {
 				selected = id
-				break
 			}
 		}
-		id := oldest[selected]
-		runtime.lastWorkspace = selected
-		ctx, cancel := context.WithCancel(context.Background())
-		live := &validationLive{cancel: cancel, done: make(chan struct{})}
-		runtime.live[id] = live
-		go s.runValidation(ctx, runtime, id, live)
+		if selected == (uuid.UUID{}) {
+			return
+		}
+		plan := runtime.pending[selected]
+		live := &validationLive{cancel: plan.midturn.cancel, done: plan.midturn.done}
+		runtime.live[selected] = live
+		go s.runMidTurn(runtime, plan, live)
 	}
 }
 
@@ -553,6 +636,14 @@ func (s *Service) StopValidations(ctx context.Context) error {
 	runtime.stopping = true
 	var waits []<-chan struct{}
 	var failures []error
+	var midturns []uuid.UUID
+	for id, plan := range runtime.pending {
+		if plan.midturn != nil && s.p.midturn[id] != nil && s.p.midturn[id].ending == nil {
+			plan.midturn.stopOutcome, plan.midturn.stopReason = "interrupted", "checks_interrupted"
+			plan.midturn.cancel()
+			midturns = append(midturns, id)
+		}
+	}
 	for id, r := range s.p.validation.requests {
 		if r.ending != nil {
 			if live := runtime.live[id]; live != nil {
@@ -579,6 +670,11 @@ func (s *Service) StopValidations(ctx context.Context) error {
 		}
 	}
 	s.mu.Unlock()
+	for _, id := range midturns {
+		if _, err := s.stopMidTurn(ctx, id, "interrupted", "checks_interrupted"); err != nil {
+			failures = append(failures, err)
+		}
+	}
 	for _, done := range waits {
 		select {
 		case <-done:
@@ -595,6 +691,9 @@ func (s *Service) StopValidations(ctx context.Context) error {
 	}
 	if runtime.failure != nil {
 		failures = append(failures, runtime.failure)
+	}
+	if runtime.midTurnFailure != nil {
+		failures = append(failures, runtime.midTurnFailure)
 	}
 	s.mu.Unlock()
 	return errors.Join(failures...)

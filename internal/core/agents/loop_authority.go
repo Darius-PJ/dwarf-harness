@@ -16,7 +16,14 @@ func (s *Service) loopPassiveAuthority(ctx context.Context, reads *historyReadSe
 		if start.Target == nil {
 			return ErrDenied
 		}
-		_, err := s.authorize(ctx, reads, origin, start.GrantID, start.Operation, []ledger.Resource{*start.Target}, nil, 0, through)
+		operation := start.Operation
+		if operation == "checks.run" {
+			if start.Target.Kind != "workspace" || start.Target.Binding != ledger.Binding(bindingOf(origin)) || start.Target.PathPrefix != "" {
+				return ErrDenied
+			}
+			operation = "file.read"
+		}
+		_, err := s.authorize(ctx, reads, origin, start.GrantID, operation, []ledger.Resource{*start.Target}, nil, 0, through)
 		return err
 	}
 	chain, err := s.currentChain(ctx, reads, origin, start.GrantID, through)

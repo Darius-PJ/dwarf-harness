@@ -112,6 +112,15 @@ func (s *Service) recoverySnapshot(ctx context.Context, turn uuid.UUID) (continu
 		for _, tool := range out.tools {
 			out.pending = append(out.pending, ledger.ContinuationPending{Kind: "tool", ID: tool.start.ToolID, CommandID: tool.start.EffectCommandID, SourceSequence: int64(tool.sequence), ExpectedVersion: 1})
 		}
+		for id, run := range s.p.midturn {
+			if run.turn != turn || run.ending != nil {
+				continue
+			}
+			if run.origin != origin {
+				return ErrIntegrity
+			}
+			out.pending = append(out.pending, ledger.ContinuationPending{Kind: "midturn_checks", ID: id, CommandID: id, SourceSequence: int64(run.sequence), ExpectedVersion: 1})
+		}
 		sortContinuationPending(out.pending)
 		if len(out.pending) > 128 {
 			return ErrTooLarge
