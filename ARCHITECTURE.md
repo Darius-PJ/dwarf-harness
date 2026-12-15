@@ -81,7 +81,7 @@ For the contract packages, the package documentation is the format; see [`contra
 
 ## Tests
 
-The specification's testing decisions shape the tests: they go through each producer's public boundary and assert behaviour, such as permissions, durable effects, state transitions, ordering, boundaries and recovery, not wiring. Where their effects are the subject, tests use real temporary stores, Git repositories and child processes. Time-dependent tests in `ledgerstore` and `workspace` use `testing/synctest`. The check runs every test with caching off (`-count=1`) and a 30-minute limit per package.
+The specification's testing decisions shape the tests: they go through each producer's public boundary and assert behaviour, such as permissions, durable effects, state transitions, ordering, boundaries and recovery, not wiring. Where their effects are the subject, tests use real temporary stores, Git repositories and child processes. Time-dependent tests in `ledgerstore` and `workspace` use `testing/synctest`. The check runs every test with caching off (`-count=1`) and a 30-minute limit per package; `internal/core/agents` runs as two halves with that limit each (D198).
 
 - **Goldens.** `contract/ledger/testdata/` holds golden logs for the F0, F2, F3 and U3 families, and `contract/law/testdata/` holds golden laws and validation policies. A test fails when an encoding differs from its stored golden. The ledger goldens are regenerated with `-update` only for an intended format change.
 - **Fuzz targets.** Plain `go test` runs only their seed corpora; a fuzzing run uses `go test -fuzz`.
