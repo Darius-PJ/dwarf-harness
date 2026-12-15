@@ -134,7 +134,7 @@ func (c *Control) Call(operation string, arguments any, command uuid.UUID, expec
 					c.latest = status
 				}
 				if observe != nil {
-					observe(status)
+					observe(c.latest)
 				}
 			}
 			return p, nil
