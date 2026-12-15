@@ -143,11 +143,7 @@ func (s *Service) ReconcileMidTurnChecks(ctx context.Context) ([]MidTurnRecovery
 			}
 			native := validation.MidTurnRecovery{RootID: a.start.NativeRootID, State: "quarantined", Directory: paths.Native}
 			if info, err := os.Lstat(paths.Native); err == nil && info.IsDir() && info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 {
-				var err error
-				native, err = validation.RecoverMidTurn(ctx, paths.Native, a.start.NativeRootID)
-				if err != nil {
-					native.State = "quarantined"
-				}
+				native, _ = validation.RecoverMidTurn(ctx, paths.Native, a.start.NativeRootID)
 			}
 			if a.finish != nil {
 				// The recorded finish already proves closure. Unreadable root
