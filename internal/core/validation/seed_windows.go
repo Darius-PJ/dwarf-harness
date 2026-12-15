@@ -193,11 +193,6 @@ func (r *Runner) goSeed(ctx context.Context, root, runRoot, ownerRoot string, gr
 		return nil, seed, err
 	}
 	if err != nil {
-		// Landing provisioning keeps its cold fallback. A mid-turn build's
-		// own wall deadline, like the run context, ends that check instead.
-		if ownerRoot != "" && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
-			return nil, seed, err
-		}
 		if invalidGoSeed(err) {
 			removeGoSeed(root, entry)
 		}
