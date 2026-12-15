@@ -67,12 +67,18 @@ func TestMidTurnChecksContained(t *testing.T) {
 	t.Parallel()
 	f := newGoFixture(t, "package check\nimport \"testing\"\nfunc TestRequired(t *testing.T) {}\n", "")
 	f.runner.seedRoot = t.TempDir()
-	deadline := time.Now().Add(5 * time.Minute)
-	if packageDeadline, ok := t.Deadline(); ok && packageDeadline.Add(-30*time.Second).Before(deadline) {
-		deadline = packageDeadline.Add(-30 * time.Second)
+	ctx := context.Background()
+	if packageDeadline, ok := t.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, packageDeadline.Add(-30*time.Second))
+		t.Cleanup(cancel)
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
-	t.Cleanup(cancel)
+	var runCancel context.CancelFunc
+	t.Cleanup(func() {
+		if runCancel != nil {
+			runCancel()
+		}
+	})
 	wait := func(done <-chan struct{}, phase string) {
 		t.Helper()
 		select {
@@ -170,7 +176,6 @@ func TestMidTurnChecksContained(t *testing.T) {
 	// Environment variables are ordered in the frozen preimage.
 	f.attempt.Environment.Variables = []ledger.ValidationVariable{f.attempt.Environment.Variables[1], f.attempt.Environment.Variables[2], f.attempt.Environment.Variables[0]}
 	a := captureMidTurnFixture(t, ctx, f, suite)
-	a.Deadline = deadline
 	// Failed cold provisioning must not strand the toolchain cache. The real
 	// check below must provision it again and execute with its own environment.
 	failedHost, err := os.MkdirTemp(f.runner.runsRoot, "failed-converter")
@@ -198,6 +203,13 @@ func TestMidTurnChecksContained(t *testing.T) {
 		before[path] = b
 	}
 	position := f.store.Durable()
+	deadline := time.Now().Add(5 * time.Minute)
+	if packageDeadline, ok := t.Deadline(); ok && packageDeadline.Add(-30*time.Second).Before(deadline) {
+		deadline = packageDeadline.Add(-30 * time.Second)
+	}
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	runCancel = cancel
+	a.Deadline = deadline
 	result, runErr := f.runner.RunMidTurn(ctx, a, MidTurnNotices{})
 	t.Cleanup(func() {
 		if err := result.Release(); err != nil {
