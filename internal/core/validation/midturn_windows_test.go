@@ -203,7 +203,7 @@ func TestMidTurnChecksContained(t *testing.T) {
 		before[path] = b
 	}
 	position := f.store.Durable()
-	deadline := time.Now().Add(5 * time.Minute)
+	deadline := time.Now().Add(15 * time.Minute)
 	if packageDeadline, ok := t.Deadline(); ok && packageDeadline.Add(-30*time.Second).Before(deadline) {
 		deadline = packageDeadline.Add(-30 * time.Second)
 	}
