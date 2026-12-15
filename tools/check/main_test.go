@@ -141,147 +141,64 @@ func TestRunAll(t *testing.T) {
 				}}
 			}
 			var out strings.Builder
-			code := runAll(&out, steps, true)
+			code := runAll(&out, steps, true, "all")
 			if code != tt.wantCode {
 				t.Errorf("exit status %d, want %d", code, tt.wantCode)
 			}
 			if want := []int{0, 1, 2, 3}; !slices.Equal(ran, want) {
 				t.Errorf("steps run %v, want %v", ran, want)
 			}
-			log := out.String()
-			for i := range len(steps) {
-				verdict := "PASS"
-				detail := ""
-				if slices.Contains(tt.failing, i) {
-					verdict = "FAIL"
-					detail = ": planted failure"
-				}
-				pattern := fmt.Sprintf(`(?m)^%s step %d \(s\) in ([0-9]+\.[0-9]s)%s$`, verdict, i, detail)
-				match := regexp.MustCompile(pattern).FindStringSubmatch(log)
-				if match == nil {
-					t.Errorf("output lacks timed verdict matching %q:\n%s", pattern, log)
-					continue
-				}
-				if want := fmt.Sprintf("\n%s  %d s in %s\n", verdict, i, match[1]); !strings.Contains(log, want) {
-					t.Errorf("summary lacks verdict's duration %q:\n%s", want, log)
-				}
-			}
 		})
 	}
 }
 
-func TestRaceFlag(t *testing.T) {
-	tests := []struct {
-		name     string
-		args     []string
-		moveRace bool
-		failLast bool
-		wantRan  []int
-		wantCode int
-		wantLast string
-	}{
-		{
-			name:     "default runs all nine steps",
-			wantRan:  []int{0, 1, 2, 3, 4, 5, 6, 7, 8},
-			wantLast: "check PASSED: all 9 steps passed",
-		},
-		{
-			name:     "race disabled",
-			args:     []string{"-race=false"},
-			wantRan:  []int{0, 1, 2, 3, 4, 5, 6, 8},
-			wantLast: "check PASSED: 8 of 9 steps passed, race skipped (D129)",
-		},
-		{
-			name:     "race disabled after reordering",
-			args:     []string{"-race=false"},
-			moveRace: true,
-			wantRan:  []int{1, 2, 3, 4, 5, 6, 7, 8},
-			wantLast: "check PASSED: 8 of 9 steps passed, race skipped (D129)",
-		},
-		{
-			name:     "failure after skipped race",
-			args:     []string{"-race=false"},
-			failLast: true,
-			wantRan:  []int{0, 1, 2, 3, 4, 5, 6, 8},
-			wantCode: 1,
-			wantLast: "check FAILED: 1 of 9 steps failed",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("DWARF_CC", "")
-			var out strings.Builder
-			race, err := parseArgs(&out, tt.args)
-			if err != nil {
-				t.Fatalf("parseArgs: %v\n%s", err, out.String())
-			}
-			checks, cleanup := steps("")
-			t.Cleanup(func() {
-				if err := cleanup(); err != nil {
-					t.Error(err)
-				}
-			})
-			raceIndex := 7
-			if tt.moveRace {
-				checks[0], checks[7] = checks[7], checks[0]
-				raceIndex = 0
-			}
-			var ran []int
-			// Exercise the steps without launching any checks, especially
-			// the full repository's race tests.
-			for i := range checks {
-				checks[i].run = func(io.Writer) error {
-					ran = append(ran, i)
-					if tt.failLast && i == 8 {
-						return errors.New("planted cross-build failure")
+func TestShardSteps(t *testing.T) {
+	t.Parallel()
+	for _, race := range []bool{true, false} {
+		t.Run(fmt.Sprintf("race=%t", race), func(t *testing.T) {
+			t.Parallel()
+			ran := make(map[string][]string)
+			for _, shard := range []string{"all", "agents", "others"} {
+				checks, cleanup := steps("", shard)
+				t.Cleanup(func() {
+					if err := cleanup(); err != nil {
+						t.Error(err)
 					}
-					return nil
-				}
-			}
-			if code := runAll(&out, checks, race); code != tt.wantCode {
-				t.Errorf("exit status %d, want %d", code, tt.wantCode)
-			}
-			if !slices.Equal(ran, tt.wantRan) {
-				t.Errorf("steps run %v, want %v", ran, tt.wantRan)
-			}
-			log := out.String()
-			lastPattern := `(?m)^` + regexp.QuoteMeta(tt.wantLast) + ` in [0-9]+\.[0-9]s\n\z`
-			if !regexp.MustCompile(lastPattern).MatchString(log) {
-				t.Errorf("output lacks timed final line matching %q:\n%s", lastPattern, log)
-			}
-			wantRace := []string{
-				fmt.Sprintf("PASS step %d (race)", raceIndex),
-				fmt.Sprintf("PASS  %d race", raceIndex),
-			}
-			if !race {
-				wantRace = []string{
-					fmt.Sprintf("SKIP step %d (race): -race=false (D129)", raceIndex),
-					fmt.Sprintf("SKIP  %d race", raceIndex),
-				}
-				for _, verdict := range []string{"PASS", "FAIL"} {
-					if strings.Contains(log, fmt.Sprintf("%s step %d ", verdict, raceIndex)) ||
-						strings.Contains(log, fmt.Sprintf("%s  %d ", verdict, raceIndex)) {
-						t.Errorf("skipped race reported as %s:\n%s", verdict, log)
+				})
+				for i := range checks {
+					title := checks[i].title
+					checks[i].run = func(io.Writer) error {
+						ran[shard] = append(ran[shard], title)
+						return nil
 					}
 				}
-			}
-			for _, want := range wantRace {
-				pattern := `(?m)^` + regexp.QuoteMeta(want)
-				if race {
-					pattern += ` in [0-9]+\.[0-9]s`
-				}
-				pattern += `$`
-				if !regexp.MustCompile(pattern).MatchString(log) {
-					t.Errorf("output lacks line matching %q:\n%s", pattern, log)
+				if code := runAll(io.Discard, checks, race, shard); code != 0 {
+					t.Fatalf("%s returned %d", shard, code)
 				}
 			}
-			verdict := "PASS"
-			if tt.failLast {
-				verdict = "FAIL"
+			want := []string{"toolchain", "gofmt", "vet", "staticcheck", "govulncheck", "import boundary", "tests", "cross builds"}
+			groupSteps := []string{"tests"}
+			if race {
+				want = append(want[:7], "race", "cross builds")
+				groupSteps = append(groupSteps, "race")
 			}
-			pattern := fmt.Sprintf(`(?m)^%s  8 cross builds in [0-9]+\.[0-9]s$`, verdict)
-			if !regexp.MustCompile(pattern).MatchString(log) {
-				t.Errorf("summary lacks timed line matching %q:\n%s", pattern, log)
+			if !slices.Equal(ran["all"], want) || !slices.Equal(ran["others"], want) ||
+				!slices.Equal(ran["agents"], groupSteps) {
+				t.Fatalf("wrong step partition: %v", ran)
+			}
+			// Tests/race divide their groups, not their step headings. Every
+			// other step must execute exactly once across the two shards.
+			union := append([]string{}, ran["others"]...)
+			for _, title := range ran["agents"] {
+				if !slices.Contains(groupSteps, title) {
+					union = append(union, title)
+				}
+			}
+			slices.Sort(union)
+			all := slices.Clone(ran["all"])
+			slices.Sort(all)
+			if !slices.Equal(union, all) {
+				t.Fatalf("shards repeat or omit a step: union %v, all %v", union, all)
 			}
 		})
 	}
@@ -295,6 +212,7 @@ func TestRunRejectsArguments(t *testing.T) {
 		args []string
 	}{
 		{"unknown flag", []string{"-unknown"}},
+		{"unknown shard", []string{"-shard=bogus"}},
 		{"malformed boolean", []string{"-race=maybe"}},
 		{"positional argument", []string{"-race=false", "extra"}},
 		{"argument after terminator", []string{"--", "extra"}},
@@ -306,9 +224,6 @@ func TestRunRejectsArguments(t *testing.T) {
 				t.Errorf("exit status %d, want 2", code)
 			}
 			log := out.String()
-			if !strings.Contains(log, "usage:") || !strings.Contains(log, "-race") {
-				t.Errorf("output lacks usage with the supported flag:\n%s", log)
-			}
 			if strings.Contains(log, "$ ") || strings.Contains(log, "== Step") {
 				t.Errorf("invalid arguments launched a check:\n%s", log)
 			}

@@ -1,7 +1,9 @@
 // Command check is the integration gate (D42), run as go run ./tools/check
-// from the module. By default, -race=true runs all nine steps. Slice merges
-// use go run ./tools/check -race=false to skip step 7 (race) under D129;
-// that mode does not require DWARF_CC. A ticket's last slice keeps race enabled.
+// from the module. By default, -shard=all runs all nine steps. With -shard=agents,
+// only tests and race run, each with the two agents halves (D198). With
+// -shard=others, every step runs, but tests and race exclude agents (D199).
+// The Windows jobs use these disjoint shards; other hosts use all.
+// Use -race=false to skip step 7 in any shard without requiring DWARF_CC.
 //
 // It runs the enabled steps in order, even after a failure, prints each step's
 // commands and its PASS, FAIL or SKIP verdict, and exits non-zero if any step
@@ -33,7 +35,7 @@ func main() {
 
 // run parses arguments, locates the module and returns the check's exit status.
 func run(w io.Writer, args []string) int {
-	race, err := parseArgs(w, args)
+	race, shard, err := parseArgs(w, args)
 	if err != nil {
 		return 2
 	}
@@ -43,8 +45,8 @@ func run(w io.Writer, args []string) int {
 		return 1
 	}
 	fmt.Fprintf(w, "module root: %s\n", root)
-	checks, cleanup := steps(root)
-	code := runAll(w, checks, race)
+	checks, cleanup := steps(root, shard)
+	code := runAll(w, checks, race, shard)
 	if err := cleanup(); err != nil {
 		fmt.Fprintf(w, "FAIL: removing check-owned tools: %v\n", err)
 		return 1
@@ -52,24 +54,31 @@ func run(w io.Writer, args []string) int {
 	return code
 }
 
-func parseArgs(w io.Writer, args []string) (bool, error) {
+func parseArgs(w io.Writer, args []string) (bool, string, error) {
 	flags := flag.NewFlagSet("check", flag.ContinueOnError)
 	flags.SetOutput(w)
 	race := flags.Bool("race", true, "run step 7 with the race detector (D129)")
+	shard := flags.String("shard", "all", "run all, agents or others (D199)")
 	flags.Usage = func() {
-		fmt.Fprintln(w, "usage: go run ./tools/check [-race=false]")
+		fmt.Fprintln(w, "usage: go run ./tools/check [-race=false] [-shard all|agents|others]")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
-		return false, err
+		return false, "", err
 	}
 	if flags.NArg() != 0 {
 		err := fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
 		fmt.Fprintln(w, err)
 		flags.Usage()
-		return false, err
+		return false, "", err
 	}
-	return *race, nil
+	if *shard != "all" && *shard != "agents" && *shard != "others" {
+		err := fmt.Errorf("unknown shard: %q", *shard)
+		fmt.Fprintln(w, err)
+		flags.Usage()
+		return false, "", err
+	}
+	return *race, *shard, nil
 }
 
 // testTimeout applies in each of the three concurrent invocations in the tests
@@ -83,7 +92,7 @@ type step struct {
 	run   func(w io.Writer) error
 }
 
-func steps(root string) ([]step, func() error) {
+func steps(root, shard string) ([]step, func() error) {
 	var helperDir, staticDir string
 	var nativeEnv []string
 	var provisionErr error
@@ -119,8 +128,8 @@ func steps(root string) ([]step, func() error) {
 		{"import boundary", func(w io.Writer) error { return checkBoundary(w, root) }},
 		// Disable test caching: validating and storing results re-stats every logged path
 		// (863,700 for internal/core/workspace; a cache hit took 293 s on Windows).
-		// Every test runs instead (D131). Both steps run the other packages beside
-		// two agents halves, with a separate timeout in each invocation (D198).
+		// Every test runs instead (D131). Both steps select from the other packages
+		// and two agents halves, with a timeout per invocation (D198, D199).
 		{"tests", func(w io.Writer) error {
 			if !provisioned {
 				provisioned = true
@@ -129,13 +138,13 @@ func steps(root string) ([]step, func() error) {
 			if provisionErr != nil {
 				return provisionErr
 			}
-			return runTestGroups(w, goCommand(root, "0", "test", "-count=1", "-timeout", testTimeout).with(nativeEnv...))
+			return runTestGroups(w, goCommand(root, "0", "test", "-count=1", "-timeout", testTimeout).with(nativeEnv...), shard)
 		}},
 		{"race", func(w io.Writer) error {
 			if !provisioned || provisionErr != nil {
 				return fmt.Errorf("native Go analyzer prerequisite from the tests step is unavailable: %v", provisionErr)
 			}
-			return checkRace(w, root, nativeEnv)
+			return checkRace(w, root, nativeEnv, shard)
 		}},
 		{"cross builds", func(w io.Writer) error { return checkCrossBuilds(w, root) }},
 	}, func() error {
@@ -183,18 +192,25 @@ func buildGoAnalyzer(w io.Writer, root string) (dir string, env []string, err er
 }
 
 // runAll runs the enabled steps, whatever the earlier verdicts, and returns 1
-// if any step failed and 0 otherwise. Only the race step can be skipped (D129).
-func runAll(w io.Writer, steps []step, race bool) int {
+// if any step failed and 0 otherwise. Shards skip unrelated steps (D199);
+// -race=false skips race regardless of the shard (D129).
+func runAll(w io.Writer, steps []step, race bool, shard string) int {
 	start := time.Now()
 	verdicts := make([]string, len(steps))
 	durations := make([]time.Duration, len(steps))
 	skipped := 0
 	for i, s := range steps {
 		fmt.Fprintf(w, "\n== Step %d: %s\n", i, s.title)
+		reason := ""
 		if s.title == "race" && !race {
+			reason = "-race=false (D129)"
+		} else if shard == "agents" && s.title != "tests" && s.title != "race" {
+			reason = "-shard=agents (D199)"
+		}
+		if reason != "" {
 			verdicts[i] = "SKIP"
 			skipped++
-			fmt.Fprintf(w, "SKIP step %d (%s): -race=false (D129)\n", i, s.title)
+			fmt.Fprintf(w, "SKIP step %d (%s): %s\n", i, s.title, reason)
 			continue
 		}
 		stepStart := time.Now()
@@ -226,7 +242,9 @@ func runAll(w io.Writer, steps []step, race bool) int {
 		fmt.Fprintf(w, "check FAILED: %d of %d steps failed in %.1fs\n", n, len(steps), total.Seconds())
 		return 1
 	}
-	if skipped > 0 {
+	if shard == "agents" {
+		fmt.Fprintf(w, "check PASSED: %d of %d steps passed, %d skipped in %.1fs\n", len(steps)-skipped, len(steps), skipped, total.Seconds())
+	} else if skipped > 0 {
 		fmt.Fprintf(w, "check PASSED: %d of %d steps passed, race skipped (D129) in %.1fs\n", len(steps)-skipped, len(steps), total.Seconds())
 	} else {
 		fmt.Fprintf(w, "check PASSED: all %d steps passed in %.1fs\n", len(steps), total.Seconds())

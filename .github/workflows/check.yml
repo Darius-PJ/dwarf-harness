@@ -80,8 +80,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: windows-amd64
+          - name: windows-amd64 (agents)
             runner: windows-2022
+            shard: agents
+            goos: windows
+            goarch: amd64
+            archive: go1.27.5.windows-amd64.zip
+            sha256: d32fac0b088b92c35df5c230fd5e8a71f3b68c5196c5c53dd349cbcb989e1847
+            bytes: 79174232
+          - name: windows-amd64 (others)
+            runner: windows-2022
+            shard: others
             goos: windows
             goarch: amd64
             archive: go1.27.5.windows-amd64.zip
@@ -89,6 +98,7 @@ jobs:
             bytes: 79174232
           - name: linux-amd64
             runner: ubuntu-24.04
+            shard: all
             goos: linux
             goarch: amd64
             archive: go1.27.5.linux-amd64.tar.gz
@@ -96,6 +106,7 @@ jobs:
             bytes: 70771336
           - name: macos-arm64
             runner: macos-15
+            shard: all
             goos: darwin
             goarch: arm64
             archive: go1.27.5.darwin-arm64.tar.gz
@@ -103,6 +114,7 @@ jobs:
             bytes: 68324942
     env:
       CHECKED_SHA: ${{ github.sha }}
+      CHECK_SHARD: ${{ matrix.shard }}
       EXPECTED_GOOS: ${{ matrix.goos }}
       EXPECTED_GOARCH: ${{ matrix.goarch }}
       GO_ARCHIVE: ${{ matrix.archive }}
@@ -296,7 +308,7 @@ jobs:
           command_token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
           printf '::stop-commands::%s\n' "$command_token"
           set +e
-          go run ./tools/check 2>&1 | tee "$log"
+          go run ./tools/check -shard "$CHECK_SHARD" 2>&1 | tee "$log"
           check_status=${PIPESTATUS[0]}
           # Diagnostics must not replace the check command's exit status.
           printf '::%s::\n' "$command_token"

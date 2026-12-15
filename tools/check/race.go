@@ -18,15 +18,15 @@ const (
 	wantClangTarget  = "Target: x86_64-w64-windows-gnu"
 )
 
-// checkRace is step 7: the same three concurrent test invocations, each with
-// its own timeout (D198), plus the race detector, which needs cgo and CC.
-func checkRace(w io.Writer, root string, nativeEnv []string) error {
+// checkRace is step 7: the shard's concurrent test invocations, each with
+// its own timeout (D198, D199), plus the race detector, which needs cgo and CC.
+func checkRace(w io.Writer, root string, nativeEnv []string, shard string) error {
 	cc, err := raceCompiler(w)
 	if err != nil {
 		return err
 	}
 	return runTestGroups(w, goCommand(root, "1", "test", "-race", "-count=1", "-timeout", testTimeout).
-		with("CC="+cc).with(nativeEnv...))
+		with("CC="+cc).with(nativeEnv...), shard)
 }
 
 // raceCompiler returns this platform's C compiler for race-detector tests

@@ -34,31 +34,41 @@ func otherTestPackages(output string) ([]string, error) {
 	return others, nil
 }
 
-// runTestGroups runs the other packages beside the two agents halves (D198).
+// runTestGroups runs the shard's groups concurrently (D198, D199).
 // c carries this step's test flags and native analyzer/compiler environment.
-func runTestGroups(w io.Writer, c command) error {
-	list := c
-	list.args = []string{"list", "./..."}
-	out, err := capture(w, list)
-	if err != nil {
-		return err
-	}
-	others, err := otherTestPackages(string(out))
-	if err != nil {
-		return err
-	}
-	// An empty argument list would test the current directory, not no packages.
-	if len(others) == 0 {
-		return errors.New("go list ./... found no packages besides agents")
-	}
-	groups := []struct {
+func runTestGroups(w io.Writer, c command, shard string) error {
+	type group struct {
 		name   string
 		prefix string
 		args   []string
-	}{
-		{"others", "", others},
-		{"agents[checks]", "agents[checks]: ", []string{"-run", agentsChecksPattern, "./internal/core/agents"}},
-		{"agents[rest]", "agents[rest]: ", []string{"-skip", agentsChecksPattern, "./internal/core/agents"}},
+	}
+	var groups []group
+	if shard != "agents" {
+		list := c
+		list.args = []string{"list"}
+		if slices.Contains(c.args, "-race") {
+			list.args = append(list.args, "-race")
+		}
+		list.args = append(list.args, "./...")
+		out, err := capture(w, list)
+		if err != nil {
+			return err
+		}
+		others, err := otherTestPackages(string(out))
+		if err != nil {
+			return err
+		}
+		// An empty argument list would test the current directory, not no packages.
+		if len(others) == 0 {
+			return errors.New("go list ./... found no packages besides agents")
+		}
+		groups = append(groups, group{"others", "", others})
+	}
+	if shard != "others" {
+		groups = append(groups,
+			group{"agents[checks]", "agents[checks]: ", []string{"-run", agentsChecksPattern, "./internal/core/agents"}},
+			group{"agents[rest]", "agents[rest]: ", []string{"-skip", agentsChecksPattern, "./internal/core/agents"}},
+		)
 	}
 	commands := make([]command, len(groups))
 	for i, group := range groups {
@@ -82,7 +92,16 @@ func runTestGroups(w io.Writer, c command) error {
 		})
 	}
 	wg.Wait()
-	return errors.Join(errs...)
+	var failures []string
+	for _, err := range errs {
+		if err != nil {
+			failures = append(failures, err.Error())
+		}
+	}
+	if len(failures) != 0 {
+		return errors.New(strings.Join(failures, "; "))
+	}
+	return nil
 }
 
 // testLineWriter buffers incomplete lines per invocation; only complete lines
