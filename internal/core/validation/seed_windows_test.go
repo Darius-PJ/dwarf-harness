@@ -96,6 +96,88 @@ func seedBuildCount(root string) int {
 	return goSeeds.builds[root]
 }
 
+func TestMidTurnChecksSeeded(t *testing.T) {
+	t.Parallel()
+	f := newGoFixture(t, seedCheck, "")
+	f.runner.seedRoot = t.TempDir()
+	a := captureMidTurnFixture(t, t.Context(), f, seedCheck)
+	key, err := goSeedKey(a.Environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(f.runner.seedRoot, "g"+key.String())
+	prepared := 0
+	run := func() Result {
+		t.Helper()
+		a.AttemptID, a.RunID = uuid.NewV7(), uuid.NewV7()
+		result, err := f.runner.RunMidTurn(t.Context(), a, MidTurnNotices{Prepared: func(context.Context, MidTurnInputs) error {
+			if prepared == 0 {
+				if got := seedBuildCount(root); got != 0 {
+					t.Fatalf("seed built before Prepared: %d", got)
+				}
+				if _, err := os.Lstat(root); !os.IsNotExist(err) {
+					t.Fatalf("seed published before Prepared: %v", err)
+				}
+			}
+			prepared++
+			return nil
+		}})
+		t.Cleanup(func() {
+			if err := result.Release(); err != nil {
+				t.Error(err)
+			}
+		})
+		if err != nil || result.Finish().Outcome != "passed" {
+			t.Fatalf("mid-turn seeded check: %v %+v", err, result.Finish())
+		}
+		return result
+	}
+	first := run()
+	if prepared != 1 || seedBuildCount(root) != 1 {
+		t.Fatalf("first attempt: prepared=%d seed builds=%d", prepared, seedBuildCount(root))
+	}
+	entries, err := os.ReadDir(f.runner.seedRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	wantNames := []string{"g" + key.String(), "t" + a.Environment.ToolchainManifestSHA256.String()}
+	if !slices.Equal(names, wantNames) {
+		t.Fatalf("published entries: %v; want %v", names, wantNames)
+	}
+	files := seedRows(t, root)
+	second := run()
+	got, want := second.Finish(), first.Finish()
+	if got.Outcome != want.Outcome || got.Reason != want.Reason || !slices.Equal(got.RequiredResults, want.RequiredResults) {
+		t.Fatalf("seed changed mid-turn verdict: %+v versus %+v", got, want)
+	}
+	paths := cachePaths(t, filepath.Join(second.state.root, "h", "state", "gocache"))
+	for _, file := range files {
+		if !paths[file.Path] {
+			t.Fatalf("mid-turn seeded cache lost %s", file.Path)
+		}
+		delete(paths, file.Path)
+	}
+	t.Logf("mid-turn seeded cache: %d seed files; %d additional files; limit=%d", len(files), len(paths), seededExtraFileLimit)
+	if len(paths) >= seededExtraFileLimit {
+		t.Fatalf("mid-turn seeded cache compiled too much: %d additional files", len(paths))
+	}
+	if prepared != 2 || seedBuildCount(root) != 1 {
+		t.Fatalf("second attempt: prepared=%d seed builds=%d", prepared, seedBuildCount(root))
+	}
+	firstFacts, _ := first.MidTurn()
+	secondFacts, _ := second.MidTurn()
+	if !firstFacts.Seeded || !secondFacts.Seeded || !secondFacts.ConverterCacheHit {
+		t.Fatalf("seed/converter reuse: first=%+v second=%+v", firstFacts, secondFacts)
+	}
+	t.Logf("first_seed_step=%s", firstFacts.SeedStep)
+	t.Logf("seed_step=%s", secondFacts.SeedStep)
+	t.Logf("host_build=%s", secondFacts.HostBuild)
+}
+
 func TestGoCacheSeed(t *testing.T) {
 	t.Parallel()
 	f := newGoFixture(t, seedCheck, "")

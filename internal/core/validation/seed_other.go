@@ -2,8 +2,15 @@
 
 package validation
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
-func (r *Runner) seedGoCache(context.Context, string, Attempt) (bool, error) {
-	return true, ErrUnsupported
+type goSeedResult struct {
+	closed bool
+}
+
+func (r *Runner) seedGoCache(context.Context, string, string, time.Duration, Attempt) (goSeedResult, error) {
+	return goSeedResult{closed: true}, ErrUnsupported
 }

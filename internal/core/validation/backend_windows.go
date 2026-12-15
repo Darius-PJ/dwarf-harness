@@ -98,7 +98,8 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 	if err != nil || rel == "." || !filepath.IsLocal(rel) || strings.ContainsAny(rel, `/\`) {
 		return result, ErrInvalid
 	}
-	root := filepath.Join(captureRoot, "a"+a.RunID.String()[28:])
+	paths := MidTurnLayout(captureRoot, a.RunID)
+	root := paths.Attempt
 	if err := os.Mkdir(root, 0700); err != nil {
 		return result, err
 	}
@@ -107,7 +108,7 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 	if err != nil {
 		return result, err
 	}
-	host := filepath.Join(root, "h")
+	host := filepath.Dir(paths.HostOwners[0])
 	subject := filepath.Join(host, "s")
 	if err := os.MkdirAll(subject, 0700); err != nil {
 		return result, err
@@ -117,7 +118,7 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 		s.finish.Reason = "subject_unavailable"
 		return result, err
 	}
-	nativeRoot := filepath.Join(root, "n")
+	nativeRoot := paths.Native
 	executor, err := winexec.Open(workCtx, nativeRoot)
 	if err != nil {
 		return result, err
@@ -244,7 +245,22 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 	var converter string
 	var converterHash ledger.Digest
 	if !python {
-		build := hostCommand(workCtx, filepath.Join(host, "b"), p.env.program, buildArgs, filepath.Join(subject, filepath.FromSlash(a.Check.WorkingDirectory)), p.env.values, nil, remaining, a.StopGrace, a.Check.Processes)
+		seedStarted := time.Now()
+		seed, seedErr := r.seedGoCache(workCtx, host, paths.HostOwners[1], a.StopGrace, attempt)
+		facts.SeedStep, facts.Seeded = time.Since(seedStarted), seed.seeded
+		s.safe = seed.closed
+		if !seed.closed && seed.build.Started {
+			seed.build.ValidationID, seed.build.AttemptID, seed.build.RunID = a.ValidationID, a.AttemptID, a.RunID
+			seed.build.InputIntegrity, seed.build.Artifacts, seed.build.Canary = s.finish.InputIntegrity, s.finish.Artifacts, s.finish.Canary
+			s.finish = seed.build
+			s.finish.Outcome, s.finish.Reason, s.finish.ClosureProof = "incomplete", "recovery_pending", "unconfirmed"
+			s.finish.RequiredResults = newGoReducer(a.Check, p.binding).results()
+			bindCanaryResult(&s.finish, a.Check, p)
+		}
+		if seedErr != nil || !seed.closed {
+			return result, seedErr
+		}
+		build := hostCommand(workCtx, paths.HostOwners[0], p.env.program, buildArgs, filepath.Join(subject, filepath.FromSlash(a.Check.WorkingDirectory)), p.env.values, nil, remaining, a.StopGrace, a.Check.Processes)
 		facts.HostBuild = build.elapsed
 		remaining -= int64(len(build.stdout) + len(build.stderr))
 		stdout, stderr = append(stdout, build.stdout...), append(stderr, build.stderr...)
@@ -278,7 +294,7 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 		converterStarted := time.Now()
 		var hit bool
 		var provision hostRun
-		converter, converterHash, hit, provision = r.converter(workCtx, a, p.env, host, &remaining)
+		converter, converterHash, hit, provision = r.converter(workCtx, a, p.env, host, paths.HostOwners[2], &remaining)
 		facts.ConverterLookup, facts.ConverterCacheHit, facts.ConverterBuild = time.Since(converterStarted), hit, provision.elapsed
 		stdout, stderr = append(stdout, provision.stdout...), append(stderr, provision.stderr...)
 		s.safe = s.safe && provision.closed
@@ -410,13 +426,14 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 		reducer = newGoReducer(a.Check, p.binding)
 	}
 	if !python && remaining > 0 && workCtx.Err() == nil {
-		relative, pathErr := filepath.Rel(r.runsRoot, converter)
+		relative, pathErr := filepath.Rel(r.seedRoot, converter)
 		if pathErr == nil {
-			_, pathErr = regularPath(r.runsRoot, filepath.ToSlash(relative), false)
+			_, pathErr = regularPath(r.seedRoot, filepath.ToSlash(relative), false)
 		}
 		if pathErr == nil {
-			if hash, _, hashErr := fileDigest(workCtx, converter, r.limits.MaterializedBytes); hashErr == nil && hash == converterHash {
-				converted := hostCommand(workCtx, filepath.Join(host, "j"), converter, []string{"-p", a.Check.Inventory[0].Package, "-t"}, host, p.env.values, bytes.NewReader(receipt.Stdout), remaining, a.StopGrace, a.Check.Processes)
+			hash, _, hashErr := fileDigest(workCtx, converter, r.limits.MaterializedBytes)
+			if hashErr == nil && hash == converterHash {
+				converted := hostCommand(workCtx, paths.HostOwners[3], converter, []string{"-p", a.Check.Inventory[0].Package, "-t"}, host, p.env.values, bytes.NewReader(receipt.Stdout), remaining, a.StopGrace, a.Check.Processes)
 				facts.Conversion = converted.elapsed
 				s.safe = s.safe && converted.closed
 				outputComplete = outputComplete && converted.complete
@@ -424,7 +441,11 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 				stderr = append(stderr, converted.stderr...)
 				reducer.write(events)
 				conversionOK = converted.closed && converted.complete && converted.err == nil && converted.result.ExitCode == 0
+			} else if hashErr == nil || errors.Is(hashErr, ledger.ErrTooLarge) || os.IsNotExist(hashErr) {
+				_ = removeConverter(filepath.Dir(converter), nil)
 			}
+		} else if errors.Is(pathErr, ledger.ErrInvalid) || os.IsNotExist(pathErr) {
+			_ = removeConverter(filepath.Dir(converter), nil)
 		}
 	}
 	reducer.finish()
@@ -682,13 +703,59 @@ func recoverMidTurn(ctx context.Context, root string, id uuid.UUID) (MidTurnReco
 	return result, err
 }
 
-func (r *Runner) converter(ctx context.Context, a MidTurnAttempt, env environment, host string, remaining *int64) (string, ledger.Digest, bool, hostRun) {
+func (r *Runner) readConverter(ctx context.Context, root string) (ledger.Digest, error) {
+	info, err := os.Lstat(root)
+	if err != nil {
+		return ledger.Digest{}, err
+	}
+	if !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return ledger.Digest{}, ledger.ErrInvalid
+	}
+	sidecar, err := regularPath(root, "sha256", false)
+	if err != nil {
+		return ledger.Digest{}, err
+	}
+	path, err := regularPath(root, "test2json.exe", false)
+	if err != nil {
+		return ledger.Digest{}, err
+	}
+	record, err := os.ReadFile(sidecar)
+	if err != nil {
+		return ledger.Digest{}, err
+	}
+	hash, _, err := fileDigest(ctx, path, r.limits.MaterializedBytes)
+	if err != nil {
+		return ledger.Digest{}, err
+	}
+	if string(record) != hash.String() {
+		return ledger.Digest{}, ledger.ErrInvalid
+	}
+	return hash, nil
+}
+
+func removeConverter(root string, entry *converterEntry) error {
+	converters.Lock()
+	defer converters.Unlock()
+	if entry != nil && converters.entries[root] != entry {
+		return nil
+	}
+	if err := os.RemoveAll(root); err != nil {
+		return err
+	}
+	delete(converters.entries, root)
+	return nil
+}
+
+func (r *Runner) converter(ctx context.Context, a MidTurnAttempt, env environment, host, ownerRoot string, remaining *int64) (string, ledger.Digest, bool, hostRun) {
 	key := a.Environment.ToolchainManifestSHA256
-	root := filepath.Join(r.runsRoot, "t"+key.String())
+	root := filepath.Join(r.seedRoot, "t"+key.String())
+	provision := hostRun{closed: true, complete: true}
+	repaired := false
 	var entry *converterEntry
 	for {
 		if err := ctx.Err(); err != nil {
-			return "", ledger.Digest{}, false, hostRun{closed: true, complete: true, err: err}
+			provision.err = err
+			return "", ledger.Digest{}, false, provision
 		}
 		converters.Lock()
 		var hit bool
@@ -703,55 +770,52 @@ func (r *Runner) converter(ctx context.Context, a MidTurnAttempt, env environmen
 		}
 		select {
 		case <-ctx.Done():
-			return "", ledger.Digest{}, true, hostRun{closed: true, complete: true, err: ctx.Err()}
+			provision.err = ctx.Err()
+			return "", ledger.Digest{}, true, provision
 		case <-entry.done:
 		}
 		if entry.path != "" {
-			return entry.path, entry.digest, true, hostRun{closed: true, complete: true}
+			hash, err := r.readConverter(ctx, root)
+			if err == nil && hash != entry.digest {
+				err = ledger.ErrInvalid
+			}
+			if err == nil {
+				return entry.path, entry.digest, true, provision
+			}
+			if repaired || !(errors.Is(err, ledger.ErrInvalid) || errors.Is(err, ledger.ErrTooLarge) || os.IsNotExist(err)) {
+				provision.err = err
+				return "", ledger.Digest{}, false, provision
+			}
+			if err := removeConverter(root, entry); err != nil {
+				provision.err = err
+				return "", ledger.Digest{}, false, provision
+			}
+			repaired = true
 		}
 		// A failed provision belongs only to its attempt. A live waiter takes
 		// its own turn with its own context, Owner, output budget and host area.
 	}
 	defer func() {
 		converters.Lock()
-		if entry.path == "" {
+		if entry.path == "" && converters.entries[root] == entry {
 			delete(converters.entries, root)
 		}
 		close(entry.done)
 		converters.Unlock()
 	}()
 	path := filepath.Join(root, "test2json.exe")
-	// No provision process owns resources until hostCommand is called. Its
-	// closure then matters even if it fails before the Started notice arrives.
-	provision := hostRun{closed: true, complete: true}
-	info, err := os.Lstat(root)
+	hash, err := r.readConverter(ctx, root)
 	if err == nil {
-		if !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-			provision.err = ErrInvalid
-			return "", ledger.Digest{}, false, provision
-		}
-		if _, err := regularPath(root, "sha256", false); err != nil {
-			provision.err = err
-			return "", ledger.Digest{}, false, provision
-		}
-		if _, err := regularPath(root, "test2json.exe", false); err != nil {
-			provision.err = err
-			return "", ledger.Digest{}, false, provision
-		}
-		record, readErr := os.ReadFile(filepath.Join(root, "sha256"))
-		if readErr != nil {
-			provision.err = readErr
-			return "", ledger.Digest{}, false, provision
-		}
-		hash, _, hashErr := fileDigest(ctx, path, r.limits.MaterializedBytes)
-		if hashErr != nil || string(record) != hash.String() {
-			provision.err = errors.Join(ErrInvalid, hashErr)
-			return "", ledger.Digest{}, false, provision
-		}
 		entry.path, entry.digest = path, hash
 		return path, hash, true, provision
 	}
-	if !errors.Is(err, os.ErrNotExist) {
+	if !(errors.Is(err, ledger.ErrInvalid) || errors.Is(err, ledger.ErrTooLarge) || os.IsNotExist(err)) {
+		provision.err = err
+		return "", ledger.Digest{}, false, provision
+	}
+	// The entry remains single-flight while its damaged disk copy is removed.
+	// This attempt provisions at most once.
+	if err := os.RemoveAll(root); err != nil {
 		provision.err = err
 		return "", ledger.Digest{}, false, provision
 	}
@@ -762,8 +826,13 @@ func (r *Runner) converter(ctx context.Context, a MidTurnAttempt, env environmen
 		provision.err = err
 		return "", ledger.Digest{}, false, provision
 	}
+	defer func() {
+		if provision.closed {
+			_ = os.RemoveAll(staged)
+		}
+	}()
 	stagedBinary := filepath.Join(staged, "test2json.exe")
-	provision = hostCommand(ctx, filepath.Join(host, "t"), env.program, []string{"build", "-trimpath", "-o", stagedBinary, "cmd/test2json"}, a.Environment.ToolchainRoot, env.values, nil, *remaining, a.StopGrace, a.Check.Processes)
+	provision = hostCommand(ctx, ownerRoot, env.program, []string{"build", "-trimpath", "-o", stagedBinary, "cmd/test2json"}, a.Environment.ToolchainRoot, env.values, nil, *remaining, a.StopGrace, a.Check.Processes)
 	*remaining -= int64(len(provision.stdout) + len(provision.stderr))
 	if provision.err != nil || provision.pid == 0 || provision.result.ExitCode != 0 || !provision.closed {
 		if provision.err == nil {
@@ -771,12 +840,16 @@ func (r *Runner) converter(ctx context.Context, a MidTurnAttempt, env environmen
 		}
 		return "", ledger.Digest{}, false, provision
 	}
-	hash, _, err := fileDigest(ctx, stagedBinary, r.limits.MaterializedBytes)
+	hash, _, err = fileDigest(ctx, stagedBinary, r.limits.MaterializedBytes)
 	if err == nil {
 		err = os.WriteFile(filepath.Join(staged, "sha256"), []byte(hash.String()), 0600)
 	}
 	if err == nil {
-		err = os.Rename(staged, root)
+		if err = os.Rename(staged, root); err != nil {
+			if _, statErr := os.Lstat(root); statErr == nil {
+				hash, err = r.readConverter(ctx, root)
+			}
+		}
 	}
 	if err != nil {
 		provision.err = err

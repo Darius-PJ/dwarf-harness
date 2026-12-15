@@ -107,7 +107,7 @@
 // like any launched stage. Nothing removes the seed of an older toolchain;
 // deleting a seed directory is always safe. A seed's manifest detects damage,
 // not a same-user process that rewrites the seed and its manifest together. The
-// mid-turn host build does not use the seed.
+// mid-turn host build uses the same seed, under the rules given with that backend.
 //
 // Defining bodies overwrite subject copies and the generated canary is added
 // only at its reserved path. Pins are read-only and hashed before launch (again
@@ -384,15 +384,34 @@
 // native state not_started. No sandbox process exists in that case.
 //
 // Go's fresh host source/dependency/state copy builds with the pinned cmd/go:
-// test -c -vet=off -json -p=1 -o <host>/suite.exe <package>.
-// Its ticket-17 Owner must close positively before the sandbox can launch.
+// test -c -vet=off -json -p=1 -o <host>/suite.exe <package>. Before that build the
+// fresh build cache is filled from the build-cache seed described above: the
+// same seed, under the same name, that the landing route uses, since test -c
+// compiles the standard library exactly as test does. The seed step runs only
+// after Prepared has returned and the pins have been rechecked, so every process
+// of a check follows its Prepared notice. An attempt that finds no seed builds
+// one under the host Owner root h/g, staged inside its own host area and bounded
+// by the run's deadline less its stop grace and by the check's wall time and
+// process limit; the build's output is discarded. A missing, failed, damaged or
+// unreadable seed is handled as on the landing route: the build runs with an
+// empty cache and the result is the same. A seed build that is not positively
+// closed ends the attempt incomplete/recovery_pending with unconfirmed proof
+// and that build's process facts, like any other launched stage. The suite
+// build's Owner must close positively before the sandbox can launch.
+//
 // A test2json binary is built from that same pinned toolchain with a host Owner
 // in the attempt's private host area. After positive build closure and exit 0,
 // the binary is hashed and its sha256 sidecar written; only then is the complete
-// directory renamed to RunsRoot/t<toolchain-manifest-digest>. Failed provisioning
-// is not cached: a later caller or live waiter uses its own attempt to try again.
-// A retained cache entry must be regular and match its SHA-256 before every
-// execution; an invalid published entry is refused, never repaired or replaced.
+// directory renamed to Config.SeedRoot/t<toolchain-manifest-digest>, where an
+// empty SeedRoot means RunsRoot. A publisher that finds the name taken discards
+// its own build and uses the published entry. Failed provisioning is not cached:
+// a later caller or live waiter uses its own attempt to try again. A retained
+// entry must be regular and match its SHA-256 before every execution. An entry
+// found invalid when it is looked up is removed and built again, once, by that
+// attempt. An entry that fails the check made just before conversion ends that
+// attempt incomplete/invalid_output and is removed, so that the next attempt
+// builds a new one. An entry that cannot be read is left in place. Deleting a
+// converter directory is always safe.
 //
 // For Go, only suite.exe is sealed input. The verified source copy, including defining
 // files, canary and testdata, streams into writable work/s. The child runs at its
@@ -492,9 +511,9 @@
 // Limits, with Stdout/Stderr omitted as bytes (null); the byte streams are retained
 // only as artifacts. ReceiptComplete says whether its entire encoding fit.
 // Exit facts describe the sandbox if launched, otherwise the host build. Closure
-// proof is the conjunction over stages actually launched: Go's suite build,
-// converter build, sandbox and conversion, or Python's sandbox alone. Any
-// unconfirmed stage makes the attempt incomplete/recovery_pending with
+// proof is the conjunction over stages actually launched: Go's seed build,
+// suite build, converter build, sandbox and conversion, or Python's sandbox
+// alone. Any unconfirmed stage makes the attempt incomplete/recovery_pending with
 // unconfirmed proof, retaining its Owner fence and refusing Release. A closed
 // sandbox with sealed output may still pass while native cleanup is pending;
 // live closure does not mean reusable resources. A retained cleanup failure does
@@ -503,8 +522,11 @@
 // not retry a failed Release. Later native cleanup retries use RecoverMidTurn.
 //
 // The caller creates a run root directly under RunsRoot for the shared capture.
-// Each check gets a<last-eight-run-id>/h for host files and /n for its executor.
-// Host Owner roots are h/b (build), h/t (converter build) and h/j (conversion).
+// MidTurnLayout derives each check's attempt directory, host Owner roots and
+// native root from that capture root and the check's execution ID. Each check
+// gets a<last-eight-run-id>/h for host files and /n for its executor. Host Owner
+// roots are h/b (build), h/g (seed build), h/t (converter build) and h/j
+// (conversion); each is created only after Prepared has returned.
 // Native layout remains n/runs/<full-native-uuid>/{input,work}; shortening happens
 // only above it. RecoverMidTurn opens the existing native root with its expected
 // identity and reports closed, cleanup_pending or quarantined without admission.
@@ -519,5 +541,8 @@
 // NUL). Only the landing gate determines eligibility. LocalAppData's native
 // exposure, ALL APPLICATION PACKAGES grants, environment rewriting, lack of a
 // work/profile disk quota and host-loss quarantine remain winexec's limitations.
-// A check still pays a fresh cold host build; the converter alone is cached.
+// A check's host build starts from the build-cache seed and compiles only what
+// the seed lacks, and each check still links its own test binary. The first Go
+// check for a toolchain also pays the seed build, when none is published, and
+// the converter build.
 package validation

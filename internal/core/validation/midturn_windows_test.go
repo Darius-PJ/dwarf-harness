@@ -65,6 +65,8 @@ func captureMidTurnFixture(t *testing.T, ctx context.Context, f goFixture, suite
 
 func TestMidTurnChecksContained(t *testing.T) {
 	t.Parallel()
+	f := newGoFixture(t, "package check\nimport \"testing\"\nfunc TestRequired(t *testing.T) {}\n", "")
+	f.runner.seedRoot = t.TempDir()
 	deadline := time.Now().Add(5 * time.Minute)
 	if packageDeadline, ok := t.Deadline(); ok && packageDeadline.Add(-30*time.Second).Before(deadline) {
 		deadline = packageDeadline.Add(-30 * time.Second)
@@ -79,7 +81,6 @@ func TestMidTurnChecksContained(t *testing.T) {
 			t.Fatalf("%s: %v", phase, ctx.Err())
 		}
 	}
-	f := newGoFixture(t, "package check\nimport \"testing\"\nfunc TestRequired(t *testing.T) {}\n", "")
 	root := filepath.Dir(f.runner.runsRoot)
 	repo := filepath.Join(root, "repo")
 	bodyHash, _, err := f.store.PublishBody(ctx, strings.NewReader("private-body-sentinel"))
@@ -177,15 +178,17 @@ func TestMidTurnChecksContained(t *testing.T) {
 		t.Fatal(err)
 	}
 	failedBudget := a.Check.OutputBytes
-	_, _, _, failedProvision := f.runner.converter(ctx, a, environment{program: filepath.Join(f.runner.runsRoot, "missing-go.exe")}, failedHost, &failedBudget)
+	_, _, _, failedProvision := f.runner.converter(ctx, a, environment{program: filepath.Join(f.runner.runsRoot, "missing-go.exe")}, failedHost, filepath.Join(failedHost, "t"), &failedBudget)
 	if failedProvision.err == nil || failedProvision.pid != 0 {
 		t.Fatalf("missing compiler provisioning: %+v", failedProvision)
 	}
-	cacheRoot := filepath.Join(f.runner.runsRoot, "t"+a.Environment.ToolchainManifestSHA256.String())
+	cacheRoot := filepath.Join(f.runner.seedRoot, "t"+a.Environment.ToolchainManifestSHA256.String())
 	if _, err := os.Lstat(cacheRoot); !os.IsNotExist(err) {
 		t.Fatalf("failed provision published a cache directory: %v", err)
 	}
 	t.Logf("failed_converter_provision=%s", failedProvision.elapsed)
+	testWrite(t, filepath.Join(cacheRoot, "test2json.exe"), []byte("damaged converter"))
+	testWrite(t, filepath.Join(cacheRoot, "sha256"), []byte(strings.Repeat("0", 64)))
 	before := map[string][]byte{}
 	for _, path := range targets {
 		b, err := os.ReadFile(path)
@@ -242,7 +245,7 @@ func TestMidTurnChecksContained(t *testing.T) {
 	// command or sandbox launch.
 	lookupStarted := time.Now()
 	converters.Lock()
-	cached := converters.entries[filepath.Join(f.runner.runsRoot, "t"+a.Environment.ToolchainManifestSHA256.String())]
+	cached := converters.entries[filepath.Join(f.runner.seedRoot, "t"+a.Environment.ToolchainManifestSHA256.String())]
 	converters.Unlock()
 	if cached != nil {
 		select {

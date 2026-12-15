@@ -19,8 +19,8 @@ var ErrInvalid = errors.New("validation: invalid attempt")
 // Config supplies host-owned services and explicit admission maxima. The caller
 // reserves aggregate capacity before Run and retains it through terminal commit.
 // New does not create directories. RunsRoot must be an existing real directory.
-// SeedRoot, when set, must be an existing real directory like RunsRoot; empty
-// means RunsRoot.
+// SeedRoot holds build-cache seeds and converters. When set, it must be an
+// existing real directory like RunsRoot; empty means RunsRoot.
 type Config struct {
 	Workspace *workspace.Service
 	Store     *ledgerstore.Store

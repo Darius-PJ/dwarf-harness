@@ -176,12 +176,12 @@ func (r *Runner) Run(ctx context.Context, a Attempt, n Notices) (Result, error) 
 	integrity, manifest, metadata := prepared.integrity, prepared.manifest, prepared.metadata
 	s.finish.InputIntegrity = integrity
 	if a.Environment.Python == nil {
-		closed, err := r.seedGoCache(ctx, root, a)
-		if !closed {
+		seed, err := r.seedGoCache(ctx, root, "", 0, a)
+		if !seed.closed {
 			s.safe = false
 			s.finish.Outcome, s.finish.Reason = "incomplete", "recovery_pending"
 		}
-		if err != nil || !closed {
+		if err != nil || !seed.closed {
 			return result, err
 		}
 	}

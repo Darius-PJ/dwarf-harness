@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"path/filepath"
 	"time"
 	"uuid"
 
@@ -64,7 +65,31 @@ type MidTurnFacts struct {
 	ReceiptComplete                                                                bool
 	HostBuild, ConverterBuild, ConverterLookup, Setup, Execution, Stop, Conversion time.Duration
 	ConverterCacheHit                                                              bool
+	SeedStep                                                                       time.Duration
+	Seeded                                                                         bool
 	LongestStagedPath, WorkingDirectoryLength                                      int
+}
+
+// MidTurnPaths names an attempt's private roots. HostOwners is ordered as
+// build, seed build, converter build and conversion (h/b, h/g, h/t, h/j).
+type MidTurnPaths struct {
+	Attempt    string
+	HostOwners [4]string
+	Native     string
+}
+
+// MidTurnLayout derives paths without inspecting or creating any directory.
+func MidTurnLayout(captureRoot string, executionID uuid.UUID) MidTurnPaths {
+	attempt := filepath.Join(captureRoot, "a"+executionID.String()[28:])
+	host := filepath.Join(attempt, "h")
+	return MidTurnPaths{
+		Attempt: attempt,
+		HostOwners: [4]string{
+			filepath.Join(host, "b"), filepath.Join(host, "g"),
+			filepath.Join(host, "t"), filepath.Join(host, "j"),
+		},
+		Native: filepath.Join(attempt, "n"),
+	}
 }
 
 func (r Result) MidTurn() (MidTurnFacts, bool) {
