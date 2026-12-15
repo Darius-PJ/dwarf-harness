@@ -290,18 +290,64 @@ func testServiceParkedMoney(t *testing.T, row string) {
 			t.Fatalf("at due: %+v (only F3-91 groups and owner parks may follow the park)", v)
 		}
 	case "owner_cancel_limit_raised_before_due":
-		if _, err := f.view.Do(context.Background(), session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: f.origin.ContextID, Operation: "turn.cancel", Arguments: session.TurnCancel{TurnID: start.TurnID}}); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		r := f.service.loop
+		r.mu.Lock()
+		turn := r.turns[start.TurnID]
+		r.mu.Unlock()
+		if turn == nil {
+			t.Fatal("parked turn ended before owner cancel")
+		}
+		if _, err := f.view.Do(ctx, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: f.origin.ContextID, Operation: "turn.cancel", Arguments: session.TurnCancel{TurnID: start.TurnID}}); err != nil {
 			t.Fatal(err)
+		}
+		select {
+		case <-turn.done:
+			if turn.terminalError != nil {
+				t.Fatalf("cancelled turn did not close: %v", turn.terminalError)
+			}
+		case <-ctx.Done():
+			t.Fatalf("waiting for cancelled turn to end: %v", ctx.Err())
 		}
 		if result, _ := f.finished(t, start.TurnID); result.Outcome != "cancelled" {
 			t.Fatalf("cancel outcome: %+v", result)
 		}
-		if v := status(); len(v.Pending) != 1 {
-			t.Fatalf("the member is not pending after an owner cancel: %s; %+v", serviceMemberStates(v), v)
+		for {
+			if _, err := f.service.ReconcileServiceEvidence(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			v, err := f.service.ServiceStatus(ctx, f.origin.AgentID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Recovery.UncoveredObservations == 0 && len(v.Pending) == 1 && v.Pending[0].CauseID == es[0].CauseID {
+				break
+			}
+			if err := ctx.Err(); err != nil {
+				t.Fatalf("waiting for covered pending member after owner cancel: %s; %+v: %v", serviceMemberStates(v), v, err)
+			}
 		}
 		f.liveSpend(t, colony, SpendTermsInput{Enabled: true, Mode: "finite", USD: "100.000000", PeriodKind: "utc_day"})
 		atDue()
+		// The service timer can run the same book recheck concurrently at due.
+		// Check the outcome, not which reconcile wrote the withdrawal.
+		dueCtx, cancelDue := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancelDue()
 		v := status()
+		for (v.State != "available" || len(v.Pending) != 0) && dueCtx.Err() == nil {
+			if _, err := f.service.ReconcileServiceEvidence(dueCtx, nil); err != nil {
+				t.Fatalf("at due after cancel: %+v, want available: %v", v, err)
+			}
+			next, err := f.service.ServiceStatus(dueCtx, f.origin.AgentID)
+			if err != nil {
+				t.Fatalf("at due after cancel: %+v, want available: %v", v, err)
+			}
+			v = next
+			if v.State != "available" || len(v.Pending) != 0 {
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
 		if v.State != "available" || len(v.Pending) != 0 {
 			t.Fatalf("at due after cancel: %+v, want available", v)
 		}
