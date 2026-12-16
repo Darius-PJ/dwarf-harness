@@ -335,6 +335,14 @@ func validateValue(value any) error {
 		if len(p.Requests) > 32 || p.More < 0 || p.Disabled != "" && p.Disabled != "validation_disabled" && p.Disabled != "unsupported_platform" {
 			return ErrProtocol
 		}
+	case MidTurnStartup:
+		if len(p.Runs) > 32 || p.More < 0 || p.Disabled != "" && p.Disabled != "checks_disabled" {
+			return ErrProtocol
+		}
+	case MidTurnRecovery:
+		if !refusalToken(p.State) || !refusalToken(p.Reason) || len(p.Directory) > 32767 || strings.ContainsFunc(p.Directory, func(r rune) bool { return r < 0x20 || r >= 0x7f && r <= 0x9f }) {
+			return ErrProtocol
+		}
 	case RefusalDetail:
 		if !refusalToken(p.Class) || !refusalToken(p.Reason) || len(p.Name) > 256 {
 			return ErrProtocol
@@ -437,7 +445,30 @@ func validateValue(value any) error {
 			return ErrProtocol
 		}
 	case TextEnd:
-		if p.Kind != "text_end" || p.Code == "" {
+		if p.Kind != "text_end" || p.Code == "" || p.Code == OK && p.Cause != nil {
+			return ErrProtocol
+		}
+	case ChecksCause:
+		if !slices.Contains([]string{"checks_disabled", "unsupported_platform", "checks_invalid_names", "checks_undeclared", "checks_read_scope", "checks_run_bound", "checks_time_bound", "checks_result_bound", "checks_input_bound", "checks_queue_full", "checks_native_capacity", "checks_priority_waiting", "checks_policy_changed", "checks_cancelled", "checks_interrupted", "checks_native_quarantined", "checks_content_invalid", "checks_recording_failed", "checks_cleanup_failed", "checks_stopping", "checks_recovery_pending", "checks_capture_busy", "checks_host_recovery_pending", "checks_inputs_invalid", "checks_failed", "checks_finished"}, p.Code) || !refusalToken(p.Reason) {
+			return ErrProtocol
+		}
+		if !slices.Contains([]string{"", "checks", "validation_capacity.mid_turn_checks", "mid_turn_checks.max_runs_per_turn", "mid_turn_checks.total_ms", "turn.deadline_utc_ns", "turn_policy.max_result_bytes", "validation_capacity.queued_jobs", "validation_capacity.jobs_per_pair", "validation_capacity.per_job.materialized_bytes"}, p.Name) {
+			return ErrProtocol
+		}
+		if p.RunID != (uuid.UUID{}) && (p.RunID[6]>>4 != 7 || p.RunID[8]&0xc0 != 0x80) {
+			return ErrProtocol
+		}
+		if p.CheckName != "" {
+			if len(p.CheckName) < 38 || len(p.CheckName) > 101 || p.CheckName[36] != ':' || !refusalToken(p.CheckName[37:]) || p.CheckName[37] < 'a' || p.CheckName[37] > 'z' {
+				return ErrProtocol
+			}
+			id, err := uuid.Parse(p.CheckName[:36])
+			if err != nil || id.String() != p.CheckName[:36] || id[6]>>4 != 7 || id[8]&0xc0 != 0x80 {
+				return ErrProtocol
+			}
+		}
+	case ChecksNotice:
+		if p.ToolID == (uuid.UUID{}) || !refusalToken(p.Outcome) || !slices.Contains([]string{"", "not_started", "closed", "released", "quarantined", "cleanup_pending"}, p.ResourceState) {
 			return ErrProtocol
 		}
 	case TextPart:
@@ -520,6 +551,8 @@ func eventDataType(kind string) (reflect.Type, string) {
 		return reflect.TypeFor[RecordPayload](), record
 	}
 	switch kind {
+	case "checks.check_finished", "checks.ended", "checks.refused":
+		return reflect.TypeFor[ChecksNotice](), ""
 	case "tool.output":
 		return reflect.TypeFor[ObjectRef](), ""
 	case "eligibility.changed":

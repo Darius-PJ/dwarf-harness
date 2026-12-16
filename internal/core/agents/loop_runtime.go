@@ -642,6 +642,10 @@ func (s *Service) loopBoundary(t *loopTurn) string {
 			stop = reason
 			return nil
 		}
+		if s.validation != nil && s.validation.stopping {
+			stop = "shutdown"
+			return nil
+		}
 		lost := func(err error) error {
 			if isHistoryNeed(err) {
 				return err

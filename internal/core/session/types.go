@@ -17,6 +17,33 @@ var (
 	ErrServicePageStale = errors.New("agents: service outage page is stale")
 )
 
+// ChecksCause contains only Core-selected tokens and validated identities;
+// diagnostic output and native errors never enter the owner notice channel.
+type ChecksCause struct {
+	Code      string    `json:"code"`
+	Reason    string    `json:"reason"`
+	Name      string    `json:"name,omitempty"`
+	RunID     uuid.UUID `json:"run_id,omitzero"`
+	CheckName string    `json:"check_name,omitempty"`
+}
+
+type ChecksNotice struct {
+	ToolID        uuid.UUID   `json:"tool_id"`
+	Outcome       string      `json:"outcome"`
+	ResourceState string      `json:"resource_state,omitempty"`
+	Cause         ChecksCause `json:"cause"`
+}
+
+// ChecksError preserves the ordinary session error class while carrying the
+// content-free cause of an unfinalized checks child.
+type ChecksError struct {
+	Cause ChecksCause
+	Err   error
+}
+
+func (e *ChecksError) Error() string { return "checks: " + e.Cause.Code }
+func (e *ChecksError) Unwrap() error { return e.Err }
+
 // Session is a trusted-host owner view bound to one existing agent/session.
 // Closing a view neither cancels its turns nor shuts down Core.
 type Session interface {

@@ -469,6 +469,8 @@ func nativeResult(value any) (any, error) {
 }
 func nativeEvent(event launcher.Event) (any, error) {
 	switch p := event.Data.(type) {
+	case launcher.ChecksNotice:
+		return session.ChecksNotice{ToolID: p.ToolID, Outcome: p.Outcome, ResourceState: p.ResourceState, Cause: session.ChecksCause(p.Cause)}, nil
 	case launcher.ValidationView:
 		return nativeValidation(p), nil
 	case launcher.ValidationHookRefusal:

@@ -197,6 +197,17 @@ func printSummary(output io.Writer, summary *launcher.StartupSummary) {
 			fmt.Fprintf(output, "[terminal] validation recovery: %d additional requests\n", validation.More)
 		}
 	}
+	if checks := summary.MidTurn; checks != nil {
+		if checks.Disabled != "" {
+			_ = terminal.WriteHostCause(output, checks.Disabled)
+		}
+		for _, run := range checks.Runs {
+			_ = terminal.WriteMidTurnRecovery(output, run.RunID.String(), run.State, run.Reason, run.Directory)
+		}
+		if checks.More > 0 {
+			fmt.Fprintf(output, "[terminal] mid-turn recovery: %d additional runs\n", checks.More)
+		}
+	}
 }
 func connectionCode(err error) string {
 	var failure *host.ConnectionFailure

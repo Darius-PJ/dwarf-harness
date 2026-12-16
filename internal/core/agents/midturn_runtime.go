@@ -12,6 +12,7 @@ import (
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/validation"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/workspace"
 )
@@ -108,7 +109,7 @@ func (s *Service) midTurnCapture(runtime *validationRuntime, plan validationPlan
 		if err != nil {
 			return nil, err
 		}
-		m.turn.writers[m.request.RootScratchID] = writer
+		defer writer.Close()
 	}
 	root := midTurnRoot(runtime, m.request.RunID)
 	if err := os.Mkdir(root, 0700); err != nil {
@@ -119,13 +120,8 @@ func (s *Service) midTurnCapture(runtime *validationRuntime, plan validationPlan
 		_ = removeValidationRoot(root)
 		return nil, err
 	}
-	for _, body := range [][]byte{captured.RawManifest(), captured.MaterializedManifest()} {
-		if _, _, err := s.store.PublishBody(m.ctx, bytes.NewReader(body)); err != nil {
-			if m.ctx.Err() == nil {
-				err = errors.Join(errMidTurnRecording, err)
-			}
-			return captured, err
-		}
+	if err := s.publishMidTurnBodies(m.ctx, m.turn.credential, []loopContent{{raw: captured.RawManifest()}, {raw: captured.MaterializedManifest()}}); err != nil {
+		return captured, err
 	}
 	capture := ledger.MidTurnCaptureArguments{RunID: m.request.RunID, CaptureID: uuid.NewV7(), ScratchID: captured.ScratchID(), ParentScratchID: captured.ParentScratchID(), ObjectFormat: captured.ObjectFormat(), Tree: captured.Tree(), CaptureInputsRevision: int64(captured.InputsRevision()), CaptureInputsSHA256: captured.InputsSHA256(), RawManifestSHA256: captured.RawManifestSHA256(), MaterializedManifestSHA256: captured.MaterializedManifestSHA256(), PinID: uuid.NewV7()}
 	_, err = s.midTurnTransition(m.ctx, m.request.RunID, "capture", capture, nil, true)
@@ -170,13 +166,8 @@ func (s *Service) midTurnAttempt(runtime *validationRuntime, plan validationPlan
 			},
 		}, validation.MidTurnNotices{
 			Prepared: func(ctx context.Context, inputs validation.MidTurnInputs) error {
-				for _, body := range [][]byte{inputs.MaterializedManifest, inputs.OverlayManifest} {
-					if _, _, err := s.store.PublishBody(ctx, bytes.NewReader(body)); err != nil {
-						if ctx.Err() == nil {
-							return errors.Join(errMidTurnRecording, err)
-						}
-						return err
-					}
+				if err := s.publishMidTurnBodies(ctx, m.turn.credential, []loopContent{{raw: inputs.MaterializedManifest}, {raw: inputs.OverlayManifest}}); err != nil {
+					return err
 				}
 				start := ledger.ValidationMidTurnCheckStarted{RunID: m.request.RunID, AttemptID: attempt, ExecutionID: execution, Ordinal: int64(ordinal + 1), CheckID: check.CheckID, RunnerSHA256: inputs.RunnerSHA256, AdapterSHA256: inputs.AdapterSHA256, BindingSHA256: inputs.BindingSHA256, Backend: midTurnBackend, NativeRootID: inputs.NativeRootID, WallMS: inputs.WallMS, StopGraceMS: inputs.StopGraceMS}
 				_, err := s.midTurnTransition(ctx, m.request.RunID, "start", ledger.MidTurnStartArguments(start), nil, true)
@@ -236,26 +227,85 @@ func (s *Service) midTurnAttempt(runtime *validationRuntime, plan validationPlan
 	return result, out, err
 }
 
-func (s *Service) midTurnRecordFinish(id uuid.UUID, result validation.Result, finish ledger.ValidationMidTurnCheckFinished) error {
+func (s *Service) publishMidTurnBodies(ctx context.Context, credential uuid.UUID, bodies []loopContent) error {
+	publishing := false
+	err := s.withLoopContent(credential, bodies, func() error {
+		publishing = true
+		for _, body := range bodies {
+			if _, _, err := s.store.PublishBody(ctx, bytes.NewReader(body.raw)); err != nil {
+				if ctx.Err() == nil {
+					return errors.Join(errMidTurnRecording, err)
+				}
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil && !publishing {
+		return midTurnRefuse("checks_content_invalid", "")
+	}
+	return err
+}
+
+func (s *Service) midTurnRecordFinish(m *midTurnPlan, result validation.Result, finish *ledger.ValidationMidTurnCheckFinished) error {
 	bodies := result.Bodies()
 	if facts, ok := result.MidTurn(); ok && len(finish.Artifacts) != 0 {
 		bodies[sha256.Sum256(facts.Receipt)] = facts.Receipt
 	}
 	var refs []ledger.Digest
+	var raw []loopContent
 	for digest, body := range bodies {
-		if _, _, err := s.store.PublishBody(context.Background(), bytes.NewReader(body)); err != nil {
-			return err
+		plain := false
+		for _, artifact := range finish.Attempt.Artifacts {
+			plain = plain || artifact.SHA256 == digest && (artifact.Kind == "stdout" || artifact.Kind == "stderr")
 		}
 		refs = append(refs, digest)
+		raw = append(raw, loopContent{raw: body, text: plain})
 	}
-	_, err := s.midTurnTransition(context.Background(), id, "finish", ledger.MidTurnFinishArguments(finish), refs, false)
+	if err := s.publishMidTurnBodies(context.Background(), m.turn.credential, raw); err != nil {
+		var refusal *midTurnRefusal
+		if !errors.As(err, &refusal) || refusal.reason != "checks_content_invalid" {
+			return err
+		}
+		// No member of the set was published. Retain process/status evidence,
+		// but no receipt can refer back to a rejected collected-data body.
+		finish.Outcome, finish.Reason = "incomplete", "checks_content_invalid"
+		finish.Attempt.Outcome, finish.Attempt.Reason = finish.Outcome, finish.Reason
+		finish.Attempt.Artifacts = []ledger.ValidationArtifact{}
+		finish.Artifacts = []ledger.ValidationArtifact{}
+		finish.PinID, refs = uuid.UUID{}, nil
+	}
+	_, err := s.midTurnTransition(context.Background(), m.request.RunID, "finish", ledger.MidTurnFinishArguments(*finish), refs, false)
 	return err
 }
 
 func (s *Service) midTurnFailed(runtime *validationRuntime, err error) {
+	type failed struct {
+		live  *loopLive
+		cause session.ChecksCause
+	}
+	var affected []failed
 	s.mu.Lock()
 	runtime.midTurnFailure = errors.Join(runtime.midTurnFailure, err)
+	for id, plan := range runtime.pending {
+		run := s.p.midturn[id]
+		if plan.midturn == nil || run == nil || run.ending != nil {
+			continue
+		}
+		cause := midTurnCause("checks_recording_failed", "")
+		cause.RunID = id
+		for _, attempt := range run.attempts {
+			if attempt.start != nil && attempt.finish == nil {
+				cause.CheckName = run.request.WorkspaceID.String() + ":" + attempt.start.CheckID
+				break
+			}
+		}
+		affected = append(affected, failed{plan.midturn.turn.live, cause})
+	}
 	s.mu.Unlock()
+	for _, item := range affected {
+		item.live.close("discarded", nil, &session.ChecksError{Cause: item.cause, Err: ErrUnavailable})
+	}
 }
 
 func midTurnStopReason(m *midTurnPlan, err error) (string, string) {
@@ -331,7 +381,12 @@ func (s *Service) finishMidTurn(runtime *validationRuntime, plan validationPlan,
 	}
 	defer release()
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer func() {
+		s.mu.Unlock()
+		if err != nil {
+			s.midTurnFailed(runtime, err)
+		}
+	}()
 	_, err = s.commitMidTurnLocked(context.Background(), uuid.NewV7(), func(*historyReadSet) (ledger.MidTurnSubmission, []ledger.Digest, error) {
 		run := s.p.midturn[m.request.RunID]
 		if run == nil || run.ending != nil {
@@ -345,7 +400,6 @@ func (s *Service) finishMidTurn(runtime *validationRuntime, plan validationPlan,
 		return ledger.MidTurnSubmission{Schema: 14, Actor: "core", Origin: run.origin, TurnID: run.turn, Operation: "checks.end", ExpectedVersion: run.version, Arguments: a}, nil, nil
 	})
 	if err != nil {
-		runtime.midTurnFailure = errors.Join(runtime.midTurnFailure, err)
 		return err
 	}
 	id := m.request.RunID
@@ -400,7 +454,7 @@ func (s *Service) runMidTurn(runtime *validationRuntime, plan validationPlan, li
 				s.midTurnFailed(runtime, runErr)
 				return
 			}
-			if err := s.midTurnRecordFinish(m.request.RunID, result, finish); err != nil {
+			if err := s.midTurnRecordFinish(m, result, &finish); err != nil {
 				s.midTurnFailed(runtime, err)
 				return
 			}

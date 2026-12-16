@@ -1591,9 +1591,31 @@
 // checks_run_v1 is a fixed model function, not an Owner validation request or
 // a landing gate. Its checks argument contains canonical workspace UUIDs and
 // declared check names, with no duplicates and only one workspace. The producer
-// runs that selection in declaration order. Its result contains only run and
-// check identities, outcomes and reasons, never captured output or evidence of
-// landing acceptance.
+// runs that selection in declaration order. Its result is {run_id,purpose,
+// checks}, with purpose mid_turn and a name, outcome, reason, output and
+// truncated flag for every selected check, including an unrun suffix. These
+// diagnostics are not evidence of landing acceptance. The validation package's
+// mid-turn documentation describes the backend's limitations.
+//
+// Text comes from digest-verified published bodies, not released directories;
+// a same-ID retry derives the identical result from those immutable bodies.
+// Go failures put failed required-test and package output before the remaining
+// output, including stderr; Python retains stderr order. Reserve all facts,
+// then divide the remaining encoded JSON bytes equally among checks with text.
+// Keep each longest rune-safe prefix, counting escapes, without redistributing
+// unused shares. Omitted text sets truncated. If the worst facts alone cannot
+// fit the pinned turn_policy.max_result_bytes, refuse checks_result_bound before
+// a promise or capture. Only the matching tool_result carries diagnostics;
+// neither live text, system instructions nor notices carry them.
+//
+// The shared pinned-credential guard checks every capture, Prepared and finish
+// body, including the native receipt, before any member is published. Rejected
+// finish content retains safe process facts but drops its artifact references,
+// records incomplete/checks_content_invalid in both finish layers and stops
+// the suffix with unavailable/checks_content_invalid. The model receives only
+// the existing fixed unavailable refusal. Captures and Prepared inputs are
+// guarded before their records; their rejection ends the run without those
+// records. Raw audit artifacts remain unavailable through the model tool.
 //
 // Admission requires the live turn's own root scratch and a current full-root
 // file.read grant. Prefix grants and foreign workspaces fail normal tool
@@ -1601,7 +1623,11 @@
 // continuation, eligibility and activated definitions are checked at admission,
 // capture and each Prepared notification. Disclosure checks current authority
 // again; a revoked grant gives the fixed denied result with the actual ending
-// receipt, not the run's facts.
+// receipt, not the run's facts. An authorized undeclared name returns declared
+// qualified names in declaration order, as an allowed string cut only between
+// names to fit the result bound. Entries of the form <workspace-uuid>: retain
+// their normalizer refusal but may supply that same authorized correction;
+// an empty array names no workspace. A foreign workspace discloses no names.
 //
 // ValidationCapacity.mid_turn_checks is optional, without defaults. Its positive
 // max_runs_per_turn, total_ms and stop_grace_ms bound admitted runs and their
@@ -1612,11 +1638,19 @@
 // capture, charge or launch. Unsupported hosts retain the tool but refuse before
 // effects. Capacity, declaration and bound refusals carry their fixed reason and
 // applicable setting name; a recording failure stops further mid-turn admission.
+// The first admission phase holds the queue and pair place under Service.mu,
+// releasing it on every exit without admission. A source-zero promise is never
+// dropped after a later refusal: reentry reuses it. Busy history or eligibility
+// holds remain unchanged, lost read authority stops as authority_lost, and
+// shutdown, deadline or recording failure parks for the existing stop path.
 //
 // Requests, captures, check starts, check finishes and endings use schema-14
 // F4-152 command/effect/receipt groups, with the binding and audit bodies pinned
 // before their referencing records. A capture is private to its run beneath
 // validation/runs/m<full run UUID>. It never observes or promotes the scratch.
+// A writer opened only for a check is closed after capture and never added to
+// the turn's writers; a check-only turn creates no unchanged observation or
+// observation hook. A writer already owned by the turn remains untouched.
 // Every launched check finishes before another begins. Assertion failures may
 // continue the declared selection; cancellation, infrastructure failure and
 // bounds cut the suffix and name all unrun checks.
@@ -1640,6 +1674,17 @@
 // history locks. Started takes no service lock. The tool waits outside the
 // scope gate and Service.mu, so turn cancellation can cancel and join its run.
 // StopValidations cancels and drains these runs through the same stop entrance.
+// A live interrupted run or a stopping validation runtime enters the loop's
+// shutdown stop path before another model call.
+//
+// Session notices project each own-context check finish and run ending with
+// its sequence, identities, outcome, reason and resource state, never bodies.
+// A pre-admission refusal projects only its fixed result correction. Direct
+// and detached terminals share bounded causes and fixed next actions; a live
+// quarantine asks for host restart, not directory reuse. A body or append
+// failure ends attached live subscriptions with a typed checks_recording_failed
+// cause while preserving the underlying error class. Once the recovery-pending
+// turn is evicted, a later attachment sees unavailable until host restart.
 //
 // After durable finishes and positive process closure, one release step releases
 // engine results and the snapshot before checks.end. The ending records released,
@@ -1654,14 +1699,17 @@
 // later startup confirms the root. It sets no validation recovery fence.
 // Otherwise recovery records interrupted finishes without nested attempts.
 // A closed native root, including one with cleanup pending, records native_state
-// closed; every other reopen result or error records quarantined, as does an
-// absent native root. Recovery then records the interrupted ending. A prior
-// positive finish is never revoked by a native reopen failure: its retained
-// directory is cleanup_pending. Safe attempt and capture roots are removed;
-// shared seeds and converters are untouched. An ended run whose directories are
-// gone prints no recovery line. A second reconcile appends nothing. Loop recovery
-// then closes ended tools and turns before landing validation recovery. Mid-turn
-// dispatch waits for both reconciliations, not for held runs.
+// closed; every other reopen result, with or without an error, records
+// quarantined, as does an absent native root. Recovery then records the
+// interrupted ending. A prior positive finish is never revoked by a native
+// reopen failure: its retained directory is cleanup_pending. Safe attempt and
+// capture roots are removed; shared seeds and converters are untouched.
+// A newly interrupted run reports checks_interrupted before any retained-root
+// repair line. A later startup reports only remaining retention; an ended run
+// whose directories are gone prints no recovery line. A second reconcile appends
+// nothing. Loop recovery then closes ended tools and turns before landing
+// validation recovery. Mid-turn dispatch waits for both reconciliations, not for
+// held runs.
 //
 // # Durable validation runner
 //

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -156,12 +157,57 @@ func midTurnRetry(t *testing.T, f *validationFixture, run *midTurnRun, arguments
 	if correction != nil {
 		t.Fatal(correction)
 	}
-	turn := &loopTurn{ctx: context.Background(), id: run.turn, origin: run.origin}
+	policy, original := midTurnRetryInputs(t, f, run)
+	turn := &loopTurn{ctx: context.Background(), id: run.turn, origin: run.origin, policy: policy}
 	inv := &loopInvocation{id: run.request.ToolID, effectID: run.request.RunID, normalized: normalized}
 	data, receipt, err := f.service.loop.checks(turn, inv)
-	if err != nil || receipt != uint64(run.endingReceipt) || string(modelJSON(data)) != string(modelJSON(midTurnResult(run))) || f.store.Durable() != before || midTurnCopy(t, f.service, run.request.RunID).ending.ChargedMS != run.ending.ChargedMS {
+	if err != nil || receipt != uint64(run.endingReceipt) || !bytes.Equal(modelJSON(data), original) || f.store.Durable() != before || midTurnCopy(t, f.service, run.request.RunID).ending.ChargedMS != run.ending.ChargedMS {
 		t.Fatalf("same-ID handler retry changed the run: receipt=%d err=%v", receipt, err)
 	}
+}
+
+func midTurnRetryInputs(t *testing.T, f *validationFixture, run *midTurnRun) (TurnPolicy, []byte) {
+	t.Helper()
+	var policy TurnPolicy
+	var original []byte
+	for cursor := uint64(0); ; {
+		page, err := f.view.Since(t.Context(), cursor, 128)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, event := range page.Events {
+			if event.TurnID != run.turn {
+				continue
+			}
+			switch value := event.Data.(type) {
+			case ledger.RuntimeTurnBound:
+				raw, err := f.service.readLoopObject(t.Context(), run.origin, value.PolicyObject)
+				if err != nil || decodeLoopJSON(raw, &policy) != nil {
+					t.Fatal("cannot read the original pinned turn policy", err)
+				}
+			case ledger.RuntimeToolResult:
+				if value.ToolID != run.request.ToolID {
+					continue
+				}
+				raw, err := f.service.readLoopObject(t.Context(), run.origin, value.ResultObject)
+				var stored struct {
+					Data json.RawMessage `json:"data"`
+				}
+				if err != nil || json.Unmarshal(raw, &stored) != nil {
+					t.Fatal("cannot read the original stored tool result", err)
+				}
+				original = stored.Data
+			}
+		}
+		if page.ThroughSequence == cursor {
+			break
+		}
+		cursor = page.ThroughSequence
+	}
+	if policy.MaxResultBytes == 0 || len(original) == 0 {
+		t.Fatal("original turn policy or tool result missing")
+	}
+	return policy, original
 }
 
 func midTurnLogFailure(t *testing.T, f *validationFixture, run *midTurnRun) {

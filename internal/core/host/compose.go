@@ -65,6 +65,7 @@ type Composition struct {
 	configuration   Configuration
 	managed         bool
 	validation      *launcher.ValidationStartup
+	midTurn         *launcher.MidTurnStartup
 }
 
 func NewComposition(dir string, configuration Configuration, output io.Writer) *Composition {
@@ -169,12 +170,21 @@ func (c *Composition) RecoverMidTurnChecks(ctx context.Context) *Failure {
 		return c.failure("validation recovery", err)
 	}
 	if c.Service.ValidationStartupReason() == "" && c.Service.MidTurnStartupReason() == "checks_disabled" {
+		c.midTurn = &launcher.MidTurnStartup{Disabled: "checks_disabled", Runs: []launcher.MidTurnRecovery{}}
 		if err := terminal.WriteHostCause(c.Output, "checks_disabled"); err != nil {
 			return c.failure("mid-turn recovery", err)
 		}
 	}
 	reports, err := c.Service.ReconcileMidTurnChecks(ctx)
 	for _, report := range reports {
+		if c.midTurn == nil {
+			c.midTurn = &launcher.MidTurnStartup{Runs: []launcher.MidTurnRecovery{}}
+		}
+		if len(c.midTurn.Runs) < 32 {
+			c.midTurn.Runs = append(c.midTurn.Runs, launcher.MidTurnRecovery{RunID: report.RunID, State: report.State, Reason: report.Reason, Directory: report.Directory})
+		} else {
+			c.midTurn.More++
+		}
 		if writeErr := terminal.WriteMidTurnRecovery(c.Output, report.RunID.String(), report.State, report.Reason, report.Directory); writeErr != nil {
 			return c.failure("mid-turn recovery", writeErr)
 		}
@@ -369,6 +379,11 @@ func (c *Composition) Summary() launcher.StartupSummary {
 		value := *c.validation
 		value.Requests = append([]launcher.ValidationRecovery{}, value.Requests...)
 		summary.Validation = &value
+	}
+	if c.midTurn != nil {
+		value := *c.midTurn
+		value.Runs = append([]launcher.MidTurnRecovery{}, value.Runs...)
+		summary.MidTurn = &value
 	}
 	return summary
 }

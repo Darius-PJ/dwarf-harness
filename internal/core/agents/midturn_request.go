@@ -11,10 +11,11 @@ import (
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/validation"
 )
 
-type midTurnRefusal struct{ outcome, reason, name string }
+type midTurnRefusal struct{ outcome, reason, name, allowed string }
 
 func (e *midTurnRefusal) Error() string { return "checks.run: " + e.reason }
 func midTurnRefuse(reason, name string) error {
@@ -26,6 +27,8 @@ func midTurnRefuse(reason, name string) error {
 		outcome = "invalid_argument"
 	case "checks_queue_full":
 		outcome = "busy"
+	case "checks_result_bound":
+		outcome = "too_large"
 	}
 	return &midTurnRefusal{outcome: outcome, reason: reason, name: name}
 }
@@ -188,8 +191,11 @@ func (s *Service) midTurnAdmission(ctx context.Context, reads *historyReadSet, t
 			declared = declared || check.CheckID == name[37:]
 		}
 		if !declared {
-			return plan, midTurnRefuse("checks_undeclared", name)
+			return plan, &midTurnRefusal{outcome: "invalid_argument", reason: "checks_undeclared", name: name, allowed: midTurnAllowed(t, inv, "checks_undeclared", name, checks)}
 		}
+	}
+	if !midTurnFactsFit(t, inv, checks, selected) {
+		return plan, midTurnRefuse("checks_result_bound", "turn_policy.max_result_bytes")
 	}
 	if runtime.engine == nil {
 		return plan, midTurnRefuse("unsupported_platform", "")
@@ -233,7 +239,7 @@ func (s *Service) midTurnAdmission(ctx context.Context, reads *historyReadSet, t
 	requested.BudgetMS = min(remaining, left)
 	jobs, pair := int64(0), int64(0)
 	for id, p := range runtime.pending {
-		if p.midturn == nil || s.p.midturn[id] == nil || s.p.midturn[id].ending != nil {
+		if id == inv.effectID || p.midturn == nil || s.p.midturn[id] != nil && s.p.midturn[id].ending != nil {
 			continue
 		}
 		jobs++
@@ -302,8 +308,11 @@ func (s *Service) midTurnAdmission(ctx context.Context, reads *historyReadSet, t
 	if runtime.midTurnFailure != nil {
 		return plan, midTurnRefuse("checks_recording_failed", "checks")
 	}
-	if runtime.stopping || !runtime.reconciled || !runtime.midTurnReconciled {
-		return plan, midTurnRefuse("checks_disabled", "validation_capacity.mid_turn_checks")
+	if runtime.stopping {
+		return plan, midTurnRefuse("checks_stopping", "")
+	}
+	if !runtime.reconciled || !runtime.midTurnReconciled {
+		return plan, midTurnRefuse("checks_recovery_pending", "")
 	}
 	plan.midturn = &midTurnPlan{request: requested, turn: t}
 	return plan, nil
@@ -312,19 +321,20 @@ func (s *Service) midTurnAdmission(ctx context.Context, reads *historyReadSet, t
 func (r *loopRuntime) checks(t *loopTurn, inv *loopInvocation) (any, uint64, error) {
 	s := r.service
 	if err := s.enter(t.ctx); err != nil {
-		return nil, 0, err
+		return nil, 0, midTurnPromisedError(err)
 	}
 	defer s.active.Done()
 	ids := submissionIDs{t.origin.AgentID, t.origin.SessionID, t.origin.ContextID}
 	release, err := s.acquireScope(t.ctx, keyFor(ids, "context"))
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, midTurnPromisedError(err)
 	}
 	// The scope spans the promise, request and sourced promise. owner.stop
 	// cannot snapshot a source-zero promise after its request has committed.
 	s.mu.Lock()
 	var plan validationPlan
 	var prior *midTurnRun
+	var promised bool
 	err = s.prepareHistoryLocked(t.ctx, &historyReadSet{}, &ids, true, func(reads *historyReadSet) error {
 		prior = s.p.midturn[inv.effectID]
 		if prior != nil {
@@ -334,23 +344,46 @@ func (r *loopRuntime) checks(t *loopTurn, inv *loopInvocation) (any, uint64, err
 			plan = s.validation.pending[inv.effectID]
 			return nil
 		}
-		var err error
-		plan, err = s.midTurnAdmission(t.ctx, reads, t, inv, false)
+		owner, err := s.loadContinuation(t.ctx, reads, t.id, s.p.through)
+		if err != nil {
+			return err
+		}
+		promised = slices.ContainsFunc(owner.Snapshot.Pending, func(p ledger.ContinuationPending) bool {
+			return p.Kind == "midturn_checks" && p.ID == inv.effectID
+		})
+		plan, err = s.midTurnAdmission(t.ctx, reads, t, inv, promised)
 		return err
 	})
+	if err == nil && prior == nil {
+		// A requestless plan reserves only the queue and pair place. The
+		// dispatcher requires its durable request before it can select it.
+		s.validation.pending[inv.effectID] = plan
+	}
 	s.mu.Unlock()
 	if err != nil {
 		release()
+		if promised {
+			err = midTurnPromisedError(err)
+		}
 		return nil, 0, err
 	}
+	defer func() {
+		s.mu.Lock()
+		if s.p.midturn[inv.effectID] == nil && s.validation != nil {
+			delete(s.validation.pending, inv.effectID)
+		}
+		s.mu.Unlock()
+	}()
 	if prior == nil {
 		promise := ledger.ContinuationPending{Kind: "midturn_checks", ID: inv.effectID, CommandID: inv.effectID, ExpectedVersion: 1}
-		owner, err := r.recordPending(t, promise)
-		if err != nil {
-			release()
-			return nil, 0, err
+		if !promised {
+			owner, err := r.recordPending(t, promise)
+			if err != nil {
+				release()
+				return nil, 0, midTurnPromisedError(err)
+			}
+			inv.token = owner.token(inv.id)
 		}
-		inv.token = owner.token(inv.id)
 		pin := uuid.NewV7()
 		s.mu.Lock()
 		_, err = s.commitMidTurnLocked(t.ctx, inv.effectID, func(reads *historyReadSet) (ledger.MidTurnSubmission, []ledger.Digest, error) {
@@ -373,31 +406,23 @@ func (r *loopRuntime) checks(t *loopTurn, inv *loopInvocation) (any, uint64, err
 		}
 		s.mu.Unlock()
 		if err != nil {
-			owner, dropErr := s.updateContinuation(context.Background(), t.origin, t.id, "owner.advance", nil, func(a *ledger.ContinuationArguments, _ continuationState, _ uuid.UUID) error {
-				a.Pending = slices.DeleteFunc(a.Pending, func(p ledger.ContinuationPending) bool { return p.Kind == "midturn_checks" && p.ID == inv.effectID })
-				return nil
-			})
-			inv.token = owner.token(inv.id)
 			release()
-			if dropErr != nil {
-				return nil, 0, dropErr
-			}
-			return nil, 0, err
+			return nil, 0, midTurnPromisedError(err)
 		}
-		owner, err = r.recordPending(t, promise)
+		owner, err := r.recordPending(t, promise)
 		if err == nil {
 			inv.token = owner.token(inv.id)
 		}
 		s.mu.Lock()
-		if err != nil {
-			s.validation.midTurnFailure = errors.Join(s.validation.midTurnFailure, err)
-		} else {
+		runtime := s.validation
+		if err == nil {
 			s.dispatchValidationsLocked()
 		}
 		s.mu.Unlock()
 		if err != nil {
 			release()
-			return nil, 0, midTurnRefuse("checks_recording_failed", "checks")
+			s.midTurnFailed(runtime, err)
+			return nil, 0, &BusyError{Reason: "child_unended"}
 		}
 	}
 	release()
@@ -413,36 +438,41 @@ func (r *loopRuntime) checks(t *loopTurn, inv *loopInvocation) (any, uint64, err
 				outcome, reason = "unavailable", "checks_time_bound"
 			}
 			if _, err := s.stopMidTurn(context.Background(), inv.effectID, outcome, reason); err != nil {
-				return nil, 0, err
+				return nil, 0, midTurnPromisedError(err)
 			}
 		}
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	current := s.p.midturn[inv.effectID]
 	if current == nil || current.ending == nil {
-		return nil, 0, midTurnRefuse("checks_recording_failed", "checks")
+		s.mu.Unlock()
+		return nil, 0, &BusyError{Reason: "child_unended"}
 	}
-	return midTurnResult(current), uint64(current.endingReceipt), nil
+	current = current.clone()
+	stopping := s.validation != nil && s.validation.stopping
+	s.mu.Unlock()
+	if stopping || current.ending.Reason == "checks_interrupted" {
+		if err := r.noteStop(t, "shutdown"); err != nil {
+			return nil, 0, err
+		}
+		return nil, 0, &BusyError{Reason: "child_unended"}
+	}
+	if current.ending.Reason == "checks_content_invalid" {
+		return nil, uint64(current.endingReceipt), midTurnRefuse("checks_content_invalid", "")
+	}
+	out, err := s.midTurnResult(context.Background(), current, t.policy.MaxResultBytes)
+	return out, uint64(current.endingReceipt), err
 }
 
-func midTurnResult(run *midTurnRun) any {
-	type checkResult struct {
-		Name    string `json:"name"`
-		Outcome string `json:"outcome"`
-		Reason  string `json:"reason"`
+// A promise remains a child until the ordinary stop/reconciliation path ends
+// it. Refusing a second admission phase cannot turn it into a tool result.
+func midTurnPromisedError(err error) error {
+	if errors.Is(err, ErrDenied) || loopBusy(err) || errors.Is(err, session.ErrEligibilityHeld) {
+		return err
 	}
-	out := struct {
-		RunID   uuid.UUID     `json:"run_id"`
-		Purpose string        `json:"purpose"`
-		Checks  []checkResult `json:"checks"`
-	}{RunID: run.request.RunID, Purpose: "mid_turn", Checks: []checkResult{}}
-	for i, check := range run.request.Checks {
-		row := checkResult{Name: run.request.WorkspaceID.String() + ":" + check.CheckID, Outcome: "not_run", Reason: run.ending.Reason}
-		if finish := run.attempts[i].finish; finish != nil {
-			row.Outcome, row.Reason = finish.Outcome, finish.Reason
-		}
-		out.Checks = append(out.Checks, row)
+	var refusal *midTurnRefusal
+	if errors.As(err, &refusal) && refusal.reason == "checks_read_scope" {
+		return ErrDenied
 	}
-	return out
+	return &BusyError{Reason: "child_unended"}
 }

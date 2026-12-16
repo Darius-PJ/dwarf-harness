@@ -182,14 +182,13 @@ func (s *Service) ReconcileMidTurnChecks(ctx context.Context) ([]MidTurnRecovery
 				s.midTurnFailed(runtime, err)
 				return reports, err
 			}
+			reports = append(reports, s.midTurnRecoveryReport(id, "interrupted", "checks_interrupted", ""))
 		}
-		state, reason, retained := "interrupted", "checks_interrupted", ""
 		if quarantined {
-			state, reason, retained = "quarantined", "checks_native_quarantined", root
+			reports = append(reports, s.midTurnRecoveryReport(id, "quarantined", "checks_native_quarantined", root))
 		} else if cleanupPending {
-			state, reason, retained = "cleanup_pending", "checks_cleanup_failed", root
+			reports = append(reports, s.midTurnRecoveryReport(id, "cleanup_pending", "checks_cleanup_failed", root))
 		}
-		reports = append(reports, s.midTurnRecoveryReport(id, state, reason, retained))
 	}
 	s.mu.Lock()
 	runtime.midTurnReconciled = true

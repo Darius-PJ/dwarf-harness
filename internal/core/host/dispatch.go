@@ -575,7 +575,13 @@ func (c *connection) attachText(r launcher.Request, view session.Session) {
 				if sub.Err() == nil || errors.Is(sub.Err(), session.ErrFinished) {
 					code = launcher.OK
 				}
-				c.streamOutput(outbound{end: &launcher.TextEnd{SubscriptionID: id, Code: code}})
+				end := &launcher.TextEnd{SubscriptionID: id, Code: code}
+				var cause *session.ChecksError
+				if errors.As(sub.Err(), &cause) {
+					value := launcher.ChecksCause(cause.Cause)
+					end.Cause = &value
+				}
+				c.streamOutput(outbound{end: end})
 				return
 			}
 			frame := &launcher.TextDelta{Envelope: launcher.Envelope{Version: launcher.DraftVersion, ConnectionID: c.id, Seq: 1, Kind: "text_delta"}, SubscriptionID: id, TurnID: a.TurnID, Index: int64(delta.Index), Text: delta.Text}
@@ -815,6 +821,8 @@ func wireEvent(e session.Event) (any, error) {
 		return launcher.RecordPayload{RecordType: typ, RecordVersion: 1, Payload: raw}, nil
 	}
 	switch v := e.Data.(type) {
+	case session.ChecksNotice:
+		return launcher.ChecksNotice{ToolID: v.ToolID, Outcome: v.Outcome, ResourceState: v.ResourceState, Cause: launcher.ChecksCause(v.Cause)}, nil
 	case session.ValidationView:
 		if e.Type != ledger.TypeValidationRequestEnded {
 			return nil, agents.ErrInvalid

@@ -109,6 +109,14 @@ func (r *loopRuntime) tool(t *loopTurn) error {
 		if err := r.eligibilityBoundary(t); err != nil {
 			return err
 		}
+		if inv.correction != nil && inv.normalized.Operation == "checks.run" && inv.normalized.Target != nil {
+			if err := r.midTurnDiscovery(t, inv); err != nil {
+				if loopBusy(err) {
+					return err
+				}
+				denied = true
+			}
+		}
 		if inv.correction == nil {
 			if err := r.toolAuthority(t, inv); err != nil {
 				if loopBusy(err) {
@@ -207,6 +215,9 @@ func (r *loopRuntime) tool(t *loopTurn) error {
 			if loopBusy(err) || errors.Is(err, session.ErrEligibilityHeld) {
 				return err
 			}
+			if inv.normalized.Operation == "checks.run" && errors.Is(err, ErrDenied) {
+				return r.noteStop(t, "authority_lost")
+			}
 			executed := loopToolExecution{data: data, receipt: receipt, outcome: "ok"}
 			if err != nil {
 				executed.outcome = loopToolError(err)
@@ -214,7 +225,10 @@ func (r *loopRuntime) tool(t *loopTurn) error {
 				var refusal *midTurnRefusal
 				if errors.As(err, &refusal) {
 					executed.outcome = refusal.outcome
-					executed.correction = &modelToolCorrection{Code: refusal.reason, Field: refusal.name}
+					executed.correction = &modelToolCorrection{Code: refusal.reason, Field: refusal.name, Allowed: refusal.allowed}
+					if refusal.reason == "checks_content_invalid" {
+						executed.correction = &modelToolCorrection{Code: "unavailable"}
+					}
 				}
 			}
 			inv.executed = &executed
@@ -321,7 +335,7 @@ func (r *loopRuntime) toolResultAuthority(ctx context.Context, t *loopTurn, inv 
 			if _, err := s.continuationCallback(ctx, reads, inv.token); err != nil {
 				return err
 			}
-			if err := s.guardedContinuation(ctx, reads, t.origin, t.id, "tool", inv.id, inv.effectID, s.p.through); err != nil {
+			if err := s.guardedContinuation(ctx, reads, t.origin, t.id, "tool", inv.id, inv.started.start.EffectCommandID, s.p.through); err != nil {
 				return err
 			}
 			if err := s.guardEligibility(t.origin, eligibilityWork{turn: t.id}, s.p.through); err != nil {
@@ -347,6 +361,12 @@ func (r *loopRuntime) recordToolResult(t *loopTurn, inv *loopInvocation, outcome
 	if correction != nil {
 		value.Status, value.Data, value.Error = "error", nil, correction
 	}
+	if correction != nil && correction.Allowed != "" && inv.normalized.Operation == "checks.run" {
+		if err := r.service.midTurnToolAuthority(t, inv); err != nil {
+			outcome, correction = "denied", &modelToolCorrection{Code: "denied"}
+			value = loopToolEnvelope{Schema: 1, ToolID: id, Status: "error", Error: correction}
+		}
+	}
 	raw := modelJSON(value)
 	if int64(len(raw)) > t.policy.MaxResultBytes {
 		outcome = "too_large"
@@ -359,8 +379,11 @@ func (r *loopRuntime) recordToolResult(t *loopTurn, inv *loopInvocation, outcome
 	}
 	var ref ledger.ObjectRef
 	var err error
-	if correction != nil && correction.Field == "" && correction.Allowed == "" {
-		fixed := loopRefusal{Schema: 1, ToolID: id, Status: "error", Error: loopFixedError{Code: correction.Code}}
+	fixed := loopRefusal{Schema: 1, ToolID: id, Status: "error"}
+	if correction != nil {
+		fixed.Error.Code = correction.Code
+	}
+	if correction != nil && correction.Field == "" && correction.Allowed == "" && loopMetadata(fixed) {
 		raw = modelJSON(fixed)
 		ref, err = r.service.publishLoopMetadata(context.Background(), t.origin, t.credential, fixed)
 	} else {
@@ -380,7 +403,7 @@ func (r *loopRuntime) recordToolResult(t *loopTurn, inv *loopInvocation, outcome
 	if err != nil {
 		return nil, err
 	}
-	if correction == nil && outcome == "ok" {
+	if correction == nil && outcome == "ok" || correction != nil && correction.Allowed != "" && inv.normalized.Operation == "checks.run" {
 		if e := r.toolResultAuthority(context.Background(), t, inv); e != nil {
 			outcome = "denied"
 			fixed := loopRefusal{Schema: 1, ToolID: id, Status: "error", Error: loopFixedError{Code: outcome}}

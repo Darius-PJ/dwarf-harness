@@ -185,21 +185,8 @@ func (s *Service) publishLoopObject(ctx context.Context, origin ledger.Origin, c
 	if len(raw) == 0 || len(raw) > maxObjectBytes {
 		return ledger.ObjectRef{}, ErrTooLarge
 	}
-	s.mu.Lock()
-	if s.paid == nil {
-		s.mu.Unlock()
-		return ledger.ObjectRef{}, ErrUnavailable
-	}
-	secret := s.paid.secrets[credential]
-	s.mu.Unlock()
-	if secret == nil {
-		return ledger.ObjectRef{}, ErrUnavailable
-	}
 	var ref ledger.ObjectRef
-	err := secret.WithBytes(func(key []byte) error {
-		if len(key) != 0 && (bytes.Contains(raw, key) || paidContainsSecret(raw, key)) {
-			return ErrInvalid
-		}
+	err := s.withLoopContent(credential, []loopContent{{raw: raw}}, func() error {
 		ids := submissionIDs{origin.AgentID, origin.SessionID, origin.ContextID}
 		scope, err := s.scopePath(ids, "context")
 		if err != nil {
@@ -224,4 +211,38 @@ func (s *Service) publishLoopObject(ctx context.Context, origin ledger.Origin, c
 		return nil
 	})
 	return ref, err
+}
+
+// JSON objects/events retain their decoded-token guard; stdio is a JSON string
+// at that same boundary, rather than being mistaken for malformed JSON.
+type loopContent struct {
+	raw  []byte
+	text bool
+}
+
+// Check every byte before publishing any member of a related body set. The
+// credential borrow spans publication, and no service lock spans either step.
+func (s *Service) withLoopContent(credential uuid.UUID, bodies []loopContent, publish func() error) error {
+	s.mu.Lock()
+	if s.paid == nil {
+		s.mu.Unlock()
+		return ErrUnavailable
+	}
+	secret := s.paid.secrets[credential]
+	s.mu.Unlock()
+	if secret == nil {
+		return ErrUnavailable
+	}
+	return secret.WithBytes(func(key []byte) error {
+		for _, body := range bodies {
+			content := body.raw
+			if body.text {
+				content = modelJSON(string(body.raw))
+			}
+			if len(key) != 0 && (bytes.Contains(body.raw, key) || paidContainsSecret(content, key)) {
+				return ErrInvalid
+			}
+		}
+		return publish()
+	})
 }

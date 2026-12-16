@@ -112,6 +112,30 @@ func WriteValidationStatus(output io.Writer, view session.ValidationView) error 
 	return err
 }
 
+func renderChecksCause(ids lineIDs, cause session.ChecksCause, outcome, resources string) string {
+	fixed := HostCauseFor(cause.Code)
+	if cause.Code == "checks_native_quarantined" {
+		fixed = HostCauseFor("checks_native_quarantined_live")
+	}
+	text := fmt.Sprintf("%s reason=%s", cause.Code, cause.Reason)
+	if cause.Name != "" {
+		text += " name=" + cause.Name
+	}
+	if cause.RunID != (uuid.UUID{}) {
+		text += " run=" + cause.RunID.String()
+	}
+	if cause.CheckName != "" {
+		text += " check=" + cause.CheckName
+	}
+	if outcome != "" {
+		text += " outcome=" + outcome
+	}
+	if resources != "" {
+		text += " resources=" + resources
+	}
+	return render(ids.label(), "checks", text+"; "+fixed.Cause+"; next: "+fixed.Next)
+}
+
 func renderValidationView(ids lineIDs, v session.ValidationView) string {
 	label := ids.label()
 	if v.Visibility == "sealed" || v.Visibility == "obsolete" {

@@ -126,8 +126,25 @@ type TextDelta struct {
 }
 type TextEnd struct {
 	Envelope
-	SubscriptionID uuid.UUID `json:"subscription_id"`
-	Code           Code      `json:"code"`
+	SubscriptionID uuid.UUID    `json:"subscription_id"`
+	Code           Code         `json:"code"`
+	Cause          *ChecksCause `json:"cause,omitempty"`
+}
+
+// ChecksCause is safe metadata, not check output or host error text.
+type ChecksCause struct {
+	Code      string    `json:"code"`
+	Reason    string    `json:"reason"`
+	Name      string    `json:"name,omitempty"`
+	RunID     uuid.UUID `json:"run_id,omitzero"`
+	CheckName string    `json:"check_name,omitempty"`
+}
+
+type ChecksNotice struct {
+	ToolID        uuid.UUID   `json:"tool_id"`
+	Outcome       string      `json:"outcome"`
+	ResourceState string      `json:"resource_state,omitempty"`
+	Cause         ChecksCause `json:"cause"`
 }
 
 type HostStatus struct{}
@@ -282,6 +299,18 @@ type StartupSummary struct {
 	Conditions       []string            `json:"conditions"`
 	Credentials      []CredentialVersion `json:"credentials"`
 	Validation       *ValidationStartup  `json:"validation,omitempty"`
+	MidTurn          *MidTurnStartup     `json:"mid_turn,omitempty"`
+}
+type MidTurnStartup struct {
+	Disabled string            `json:"disabled,omitempty"`
+	Runs     []MidTurnRecovery `json:"runs"`
+	More     int64             `json:"more,omitempty"`
+}
+type MidTurnRecovery struct {
+	RunID     uuid.UUID `json:"run_id"`
+	State     string    `json:"state"`
+	Reason    string    `json:"reason"`
+	Directory string    `json:"directory,omitempty"`
 }
 type ValidationStartup struct {
 	Disabled string               `json:"disabled,omitempty"`

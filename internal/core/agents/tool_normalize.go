@@ -14,7 +14,9 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 )
 
-// modelToolCorrection contains only static schema vocabulary, never input text.
+// modelToolCorrection contains static schema vocabulary, or declared names
+// selected under the workspace's current full-root read authority. Allowed
+// never carries model input or another workspace's names.
 // Renderable distinguishes a schema error from arguments unsafe to replay.
 type modelToolCorrection struct {
 	Code       string `json:"code"`
@@ -69,6 +71,14 @@ func normalizeModelTool(name string, raw []byte, origin ledger.Binding, maxArgum
 	}
 	normalized, leaf, correction := normalizeModelValue(schema, value, "")
 	if correction != nil {
+		if name == "checks_run_v1" && correction.Field == "checks" {
+			if workspace := emptyChecksWorkspace(value); workspace != (uuid.UUID{}) {
+				// Keep only a validated identity for authority-gated discovery.
+				// This remains a rejected call, with no normalized request bytes.
+				out.ToolName, out.Operation = name, "checks.run"
+				out.Target = &ledger.Resource{Kind: "workspace", Binding: origin, WorkspaceID: workspace}
+			}
+		}
 		return out, correction
 	}
 	args := normalized.(map[string]any)
@@ -98,6 +108,29 @@ func normalizeModelTool(name string, raw []byte, origin ledger.Binding, maxArgum
 	}
 	out.SHA256 = sha256.Sum256(out.Bytes)
 	return out, nil
+}
+
+func emptyChecksWorkspace(value map[string]any) uuid.UUID {
+	if len(value) != 2 || value["schema"] != json.Number("1") {
+		return uuid.UUID{}
+	}
+	values, ok := value["checks"].([]any)
+	if !ok || len(values) == 0 {
+		return uuid.UUID{}
+	}
+	var workspace uuid.UUID
+	for _, value := range values {
+		text, ok := value.(string)
+		if !ok || len(text) != 37 || text[36] != ':' {
+			return uuid.UUID{}
+		}
+		id, err := uuid.Parse(text[:36])
+		if err != nil || !validID(id) || id.String() != text[:36] || workspace != (uuid.UUID{}) && workspace != id {
+			return uuid.UUID{}
+		}
+		workspace = id
+	}
+	return workspace
 }
 
 func parseModelArguments(raw []byte, limit int64) (map[string]any, bool) {

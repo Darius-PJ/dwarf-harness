@@ -433,6 +433,11 @@ func (v *loopSession) Since(ctx context.Context, cursor uint64, limit int) (sess
 			if record.AgentID != v.ids.agent || record.ExecutionSessionID != v.ids.session {
 				continue
 			}
+			if notice, err := s.midTurnSessionEvent(ctx, record); err != nil {
+				return err
+			} else if notice != nil {
+				next = append(next, *notice)
+			}
 			if isValidationType(record.Type) {
 				events, err := s.validationSessionEvents(ids, record)
 				if err != nil {

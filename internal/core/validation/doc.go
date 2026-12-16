@@ -478,6 +478,10 @@
 //
 // # Mid-turn streams, facts and retention
 //
+// DiagnosticText derives ordered Go diagnostics through the existing event
+// decoder and required results, or Python stderr in stream order, from detached
+// bodies without changing runner or gate outcomes.
+//
 // For Go, successful build JSON is diagnostic stdout, never fed to the test reducer.
 // Failed-build JSON alone supplies that attempt's package start/terminal.
 // Otherwise cached test2json -p <inventory-import-path> -t converts native stdout

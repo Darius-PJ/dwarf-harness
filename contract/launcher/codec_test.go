@@ -49,7 +49,8 @@ func TestRoundTrip(t *testing.T) {
 		testHello(), testWelcome(), Refused{"refused", Unauthorized},
 		HostState{testEnvelope("host_state"), testID(3), "quiescing", 4, ""},
 		TextDelta{testEnvelope("text_delta"), testID(7), testID(8), 1, "a\U0001f642"},
-		TextEnd{testEnvelope("text_end"), testID(7), Closed},
+		TextEnd{testEnvelope("text_end"), testID(7), Closed, nil},
+		TextEnd{testEnvelope("text_end"), testID(7), Unavailable, &ChecksCause{Code: "checks_recording_failed", Reason: "checks_recording_failed", RunID: testID(9), CheckName: testID(10).String() + ":unit"}},
 	}
 	windows := testWelcome()
 	windows.Principal = Principal{Kind: "windows_logon", UserSID: "S-1-5-21-1000", AuthenticationID: "0000000000000001"}
@@ -74,6 +75,7 @@ func TestRoundTrip(t *testing.T) {
 	}
 	status := HostStatusResult{HostID: testID(3), ColonyID: testID(2), State: "ready", LifecycleRevision: 3, Startup: &StartupSummary{Conditions: []string{"previous_host_unclean"}, Credentials: []CredentialVersion{{testID(4), "synthetic", testID(5), 0}}}}
 	status.Startup.Validation = &ValidationStartup{Disabled: "validation_disabled", Requests: []ValidationRecovery{{ValidationID: testID(24), State: "interrupted", Reason: "host_restart"}}, More: 2}
+	status.Startup.MidTurn = &MidTurnStartup{Disabled: "checks_disabled", Runs: []MidTurnRecovery{{RunID: testID(25), State: "interrupted", Reason: "interrupted", Directory: "validation/runs/retained-root"}}, More: 1}
 	validation := ValidationView{ValidationID: testID(24), State: "failed", Visibility: "released", Reason: "check_failed", Gate: "failed", Checks: []ValidationCheckView{{CheckID: "unit", Outcome: "failed", Nodes: []ValidationNode{{Package: "example", Name: "TestBehavior", Outcome: "fail"}}}}}
 	landing := PromotionView{RequestID: testID(9), State: "rejected", Phase: "terminal", Reason: "required_check_failed", Visibility: "released", WorkspaceID: testID(10), ValidationID: testID(24), Checks: validation.Checks, ThroughSequence: 17}
 	heldLanding := PromotionView{RequestID: testID(11), State: "pending", Phase: "recovery_pending", Reason: "finalization_pending", Visibility: "sealed", WorkspaceID: testID(10), Checks: []ValidationCheckView{}, ThroughSequence: 17}
@@ -95,6 +97,7 @@ func TestRoundTrip(t *testing.T) {
 		{Sequence: 15, Type: "outage.began", Data: notice},
 		{Sequence: 16, Type: "validation.request_ended", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), OperationID: testID(25), Data: validation},
 		{Sequence: 17, Type: "validation.hook_refused", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), Data: ValidationHookRefusal{HookID: "after_turn", Reason: "validation_disabled"}},
+		{Sequence: 17, Type: "checks.check_finished", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), TurnID: testID(8), Data: ChecksNotice{ToolID: testID(7), Outcome: "failed", ResourceState: "closed", Cause: ChecksCause{Code: "checks_failed", Reason: "required_failed", RunID: testID(9), CheckName: testID(10).String() + ":unit"}}},
 	}
 	mutation := MutationResult{RequestID: testID(9), BindingSequence: 12, State: "resolved", Outcome: "applied", TurnID: testID(8)}
 	snapshot := SnapshotPart{ThroughSeq: 17, Contexts: []SnapshotContext{{
@@ -250,6 +253,26 @@ func (r *headerOnly) Read(p []byte) (int, error) {
 }
 func TestRefusals(t *testing.T) {
 	t.Parallel()
+	runs := make([]MidTurnRecovery, 33)
+	for i := range runs {
+		runs[i] = MidTurnRecovery{RunID: testID(byte(i + 25)), State: "interrupted", Reason: "interrupted"}
+	}
+	for _, row := range []struct {
+		name  string
+		value MidTurnStartup
+	}{
+		{"midturn_runs_bound", MidTurnStartup{Runs: runs}},
+		{"midturn_disabled", MidTurnStartup{Disabled: "validation_disabled", Runs: []MidTurnRecovery{}}},
+		{"midturn_directory_line", MidTurnStartup{Runs: []MidTurnRecovery{{RunID: testID(25), State: "interrupted", Reason: "interrupted", Directory: "retained\nforged"}}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			response := Response{Envelope: testEnvelope("response"), RPCID: 1, Code: OK, Last: true, Result: HostStatusResult{HostID: testID(3), ColonyID: testID(2), State: "ready", LifecycleRevision: 3, Startup: &StartupSummary{Conditions: []string{}, Credentials: []CredentialVersion{}, MidTurn: &row.value}}}
+			if _, err := Encode(response, "host.status"); !errors.Is(err, ErrProtocol) {
+				t.Fatalf("accepted unsafe startup metadata: %v", err)
+			}
+		})
+	}
 	for _, row := range []struct {
 		name   string
 		length uint32

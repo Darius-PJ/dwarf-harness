@@ -54,9 +54,16 @@
 // credentials [{scope_id,provider,version,other_versions}]. Optional validation
 // contains disabled? (validation_disabled or unsupported_platform), requests
 // [{validation_id,state,reason}] (at most 32) and more?, a count of other rows.
-// It is absent when enabled with no reconciled requests. The condition tokens
-// are process_unconfirmed, private_integrity, service_recovery_pending and
-// previous_host_unclean, at most eight. No setting, path, PID or secret is sent.
+// It is absent when enabled with no reconciled requests. Optional mid_turn
+// contains disabled? (only checks_disabled), runs [{run_id,state,reason,
+// directory?}] (at most 32), and nonnegative more?, a count of additional reports.
+// A newly interrupted run may have two entries: interruption, then retention.
+// Later startups repeat only retention while a directory remains.
+// State and reason are tokens. Directory is the host-computed owner repair
+// location, at most 32,767 bytes and without control characters. It is never
+// reconstructed by the client. The condition tokens are process_unconfirmed,
+// private_integrity, service_recovery_pending and previous_host_unclean, at
+// most eight. No setting value, PID or secret is sent.
 //
 // # Post-welcome frames
 //
@@ -72,8 +79,12 @@
 // validation refusals and busy reasons supply this detail, never Error() text.
 // host_state continues with host_id,state,lifecycle_revision,code?. text_delta
 // continues with subscription_id,turn_id,index,text. text_end continues with
-// subscription_id,code. Unknown frame kinds are protocol errors; unknown
-// required codes/tags are incompatible, never arbitrary Error() text.
+// subscription_id,code,cause?. The optional cause is
+// {code,reason,name?,run_id?,check_name?}, with closed checks cause codes, bounded
+// reason tokens and setting names, and canonical qualified check identities.
+// It preserves the base code and is absent on a normal end; it never contains
+// Error() text, output, a digest or a host path. Unknown frame kinds are protocol
+// errors; unknown required codes/tags are incompatible.
 //
 // # Operation table
 //
@@ -235,6 +246,9 @@
 //	outage.began/ended             OutageNotice                  none
 //	validation.request_ended      ValidationView                full
 //	validation.hook_refused       ValidationHookRefusal         full
+//	checks.check_finished         ChecksNotice                  full
+//	checks.ended                  ChecksNotice                  full
+//	checks.refused                ChecksNotice                  full
 //
 // Full requires agent, session and context. Agent-only requires agent and
 // forbids session/context; none forbids all three. Service/outage kinds also
@@ -243,6 +257,12 @@
 // the landed service-agent change; OutageNotice mirrors the landed public
 // incident notice, not a ServiceView substituted for either event. A member
 // forbidden for a kind is refused even when the sender knows a valid UUID.
+//
+// ChecksNotice is {tool_id,outcome,resource_state?,cause}; its cause has the
+// same content-free shape as TextEnd. The envelope supplies sequence, origin
+// and turn. Check finishes and run endings derive only from durable facts;
+// a pre-admission refusal supplies only the fixed correction metadata, never
+// its result data or authorized-name list.
 //
 // ServiceCauseView omits outage_id when Core has no outage (including pending
 // members) and first_source when Core has no member/source (an unsupported

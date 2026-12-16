@@ -1371,6 +1371,8 @@ func (r *runner) pump(connection *connectionState, a *Agent) {
 func (r *runner) event(e session.Event) {
 	ids := lineIDs{agent: e.AgentID, context: e.ContextID, turn: e.TurnID}
 	switch v := e.Data.(type) {
+	case session.ChecksNotice:
+		r.writeService(renderChecksCause(ids, v.Cause, v.Outcome, v.ResourceState))
 	case session.ValidationView:
 		r.writeService(renderValidationView(ids, v))
 	case session.ValidationHookRefusal:
@@ -1561,7 +1563,10 @@ func (r *runner) liveDone(ids lineIDs, err error) {
 		r.say(ids, "live (provisional):", string(t.live))
 		t.live = nil
 	}
-	if err != nil && !errors.Is(err, session.ErrFinished) && !errors.Is(err, session.ErrClosed) {
+	var checks *session.ChecksError
+	if errors.As(err, &checks) {
+		r.writeService(renderChecksCause(ids, checks.Cause, "", ""))
+	} else if err != nil && !errors.Is(err, session.ErrFinished) && !errors.Is(err, session.ErrClosed) {
 		r.say(ids, "live (provisional)", "stopped: "+r.describe(err))
 	}
 	t.liveDone = true

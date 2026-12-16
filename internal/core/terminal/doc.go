@@ -149,6 +149,15 @@
 // Other typed ends stop with their cause, except ErrFinished and ErrClosed,
 // which stay silent. Earlier-run turns remain unresumable; no resume is offered.
 //
+// Mid-turn checks notices print the bound context and turn, run and check IDs,
+// outcome, reason and resource state with a fixed host-cause action. They never
+// print the diagnostic body or native paths. A refusal before admission prints
+// its fixed code and applicable setting name. A live quarantine asks for host
+// restart while retaining the reservation; the startup quarantine and cleanup
+// remedies remain distinct. A typed ChecksError on live completion, including
+// the draft TextEnd cause from a detached host, prints the same cause before
+// its unchanged underlying error class. No raw Error() text becomes a cause.
+//
 // An interrupt while the selected context has an active turn requests its
 // cancellation; at an idle prompt it detaches. /quit, end of input or an idle
 // interrupt first finishes the commands already read and the durable answers

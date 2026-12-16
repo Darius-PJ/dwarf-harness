@@ -191,6 +191,9 @@ func (c *Client) read() {
 					} else if p.Code != launcher.OK {
 						end = &Refusal{Code: p.Code}
 					}
+					if p.Cause != nil {
+						end = &session.ChecksError{Cause: session.ChecksCause(*p.Cause), Err: end}
+					}
 					stream.endLocked(end)
 					delete(c.streams, p.SubscriptionID)
 				} else {
