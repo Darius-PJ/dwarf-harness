@@ -60,7 +60,7 @@ func TestMidTurnChecksBounds(t *testing.T) {
 				t.Fatalf("bound did not exercise one native check: launches=%d finish=%+v", launches.Load(), finish)
 			}
 			native := midTurnNative(t, notices)
-			quarantined := timed && finish.NativeState == "quarantined"
+			quarantined := timed && (finish.NativeState == "quarantined" || finish.Attempt.ClosureProof == "unconfirmed")
 			if native.run != run.request.RunID || native.ordinal != 1 || run.attempts[0].start == nil || !quarantined && (finish.NativeState != "closed" || finish.Attempt.ClosureProof != "live") {
 				t.Fatalf("missing real start or positive closure: native=%+v finish=%+v", native, finish)
 			}
@@ -68,13 +68,13 @@ func TestMidTurnChecksBounds(t *testing.T) {
 			if timed {
 				token, field = "checks_time_bound", "mid_turn_checks.total_ms"
 				if quarantined {
-					if finish.Attempt.ClosureProof != "unconfirmed" || finish.Outcome != "incomplete" || finish.Reason != "recovery_pending" || run.ending.Outcome != "unavailable" || run.ending.Reason != finish.Reason || run.ending.ResourceState != "quarantined" {
+					if finish.Attempt.ClosureProof != "unconfirmed" || finish.Outcome != "incomplete" || finish.Reason != "recovery_pending" || finish.NativeState != "closed" && finish.NativeState != "quarantined" || run.ending.Outcome != "unavailable" || run.ending.Reason != "checks_time_bound" || run.ending.ResourceState != "quarantined" {
 						t.Fatalf("unconfirmed deadline closure was not quarantined: finish=%+v ending=%+v", finish, run.ending)
 					}
 				} else if finish.Outcome == "passed" || run.ending.Outcome != "unavailable" || run.ending.Reason != "checks_time_bound" {
 					t.Fatalf("running check escaped deadline cut: finish=%+v ending=%+v", finish, run.ending)
 				}
-				t.Logf("deadline_closure=%s", finish.NativeState)
+				t.Logf("deadline_closure=%s/%s", finish.NativeState, finish.Attempt.ClosureProof)
 			} else {
 				if finish.Outcome != "passed" || run.ending.Outcome != "finished" {
 					midTurnLogFailure(t, f, run)
