@@ -290,7 +290,11 @@ func testServiceParkedMoney(t *testing.T, row string) {
 			t.Fatalf("at due: %+v (only F3-91 groups and owner parks may follow the park)", v)
 		}
 	case "owner_cancel_limit_raised_before_due":
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		// Hosted macOS once spent about 135 s of this row's active time
+		// before the cancel (run 235), where a quiet run takes seconds, so
+		// both waits leave room for a starved runner and still end a hang.
+		const wait = 5 * time.Minute
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
 		defer cancel()
 		r := f.service.loop
 		r.mu.Lock()
@@ -332,7 +336,7 @@ func testServiceParkedMoney(t *testing.T, row string) {
 		atDue()
 		// The service timer can run the same book recheck concurrently at due.
 		// Check the outcome, not which reconcile wrote the withdrawal.
-		dueCtx, cancelDue := context.WithTimeout(context.Background(), 60*time.Second)
+		dueCtx, cancelDue := context.WithTimeout(context.Background(), wait)
 		defer cancelDue()
 		v := status()
 		for (v.State != "available" || len(v.Pending) != 0) && dueCtx.Err() == nil {
