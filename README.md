@@ -111,6 +111,10 @@ strict `{"schema":1,"validation_capacity":{...}}`; `contexts` and
 `lanes` (at most 4), `queued_jobs`, `jobs_per_pair`, `materialized_bytes`,
 `output_bytes`, `memory_bytes`, `processes`, `cpu_units`, `incident_executions`,
 and `per_job` with the five resource limits, each no larger than its total.
+An optional `mid_turn_checks` object holds positive `max_runs_per_turn`,
+`total_ms` and `stop_grace_ms`, smaller than `total_ms`; it bounds the checks
+agents run during a turn, and without it their `checks_run_v1` tool refuses
+every call with `checks_disabled`.
 There are no defaults. Apply uses the approved document bytes and checks the
 startup revision; a later `startup set` takes effect on the next host start.
 
