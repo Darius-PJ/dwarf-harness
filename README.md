@@ -18,6 +18,40 @@ Setup and terminal turns are separate operations. Setup never starts a turn or s
 
 The first release needs only Windows. The code stays portable, and the check also runs on Linux and macOS.
 
+## Owner inspection
+
+After attaching to a ready host, use `/help inspect` for the owner-only controls:
+
+```text
+/timeline
+/more
+/timeline {"from":"2026-01-01","until":"2026-02-01"}
+/diagnostic on
+/diagnostic off
+/diagnostic status
+```
+
+`/timeline` uses the selected agent and a fixed durable ledger height. Its optional
+JSON accepts `agent_id`, `from` and `until`; dates mean UTC midnight, timestamps
+require an RFC3339 offset, and the interval is `[from, until)`. Rows stay in ledger
+order, retain recorded context and turn links, and say `turn=none` where no turn
+was recorded. Agent filtering excludes records with no recorded agent. `/more`
+continues the same query, including inside a multi-record commit; a new timeline
+or a mode change discards it. Pages hold at most 32 rows and 128 KiB. A bounded
+scan may report progress and leave the rest for `/more`, without reporting a
+false end.
+
+Ordinary rows omit local paths, free text and body contents, and preserve sealed
+validation evidence. Check rows distinguish mid-turn runs from landing gates and
+show recorded output selectors, sizes and availability, not output text.
+Diagnostic mode is private to this connection and resets on reconnect; it is not
+a Session command and cannot be sent with `/send`. Diagnostic string fields
+currently fail closed as `credential_guard_unavailable`: the host does not yet
+supply a resident-credential veto. Earlier sealed rows are not retroactively
+rewritten when a later release is recorded. Inspection does not append records,
+start a check or call a provider, and is independent of the live event pump.
+It is not a boundary against another process running as the same OS account.
+
 ## Colony setup
 
 Build the program with `GOTOOLCHAIN=local CGO_ENABLED=0 go build ./cmd/dwarf-harness`.
@@ -369,6 +403,7 @@ The workflow [`.github/workflows/check.yml`](.github/workflows/check.yml) runs t
 | `contract/` | Standard-library-only contract packages: the ledger format and reader, the ledger appender, the law format and the draft launcher wire protocol |
 | `cmd/dwarf-harness/` | The terminal program: it starts or attaches to the colony's detached Core host, serves a plain line terminal over local IPC and runs the owner's setup commands |
 | `internal/core/` | Core: agents, workspaces, validation, the ledger store, the detached host and its local IPC, providers and credentials, setup, durability, Git processes, the Windows executor and the graph wiring |
+| `internal/core/inspection/` | Owner-only, bounded ledger timeline projection; no appender or body/object reader |
 | `internal/core/session/` | Core's in-process Session seam: typed commands, durable-sequence results, events, live text and the durable final answer |
 | `internal/core/terminal/` | The terminal program's settings, commands and labelled live and final display |
 | `internal/undercurrent/` | Undercurrent's coupling graph service |

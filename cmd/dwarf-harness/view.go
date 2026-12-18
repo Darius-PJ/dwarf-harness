@@ -148,13 +148,10 @@ func viewConnection(ctx context.Context, client *launcherclient.Client) (connect
 		views[i].Contexts = append(views[i].Contexts, terminal.Context{ContextID: row.ContextID, Title: row.Title})
 		grouped[row.AgentID] = append(grouped[row.AgentID], row)
 	}
-	if len(views) == 0 {
-		return terminal.Connection{}, &host.ConnectionFailure{Code: "invalid_binding"}
-	}
 	for i := range views {
 		views[i].Session = client.Open(grouped[views[i].AgentID])
 	}
-	return terminal.Connection{HostID: client.Welcome.HostID, Agents: views, Done: client.Done(), Err: client.Err, Shutdown: client.Shutdown, Close: client.Close, Code: viewCode, HostLines: lines.String()}, nil
+	return terminal.Connection{Inspector: client, HostID: client.Welcome.HostID, Agents: views, Done: client.Done(), Err: client.Err, Shutdown: client.Shutdown, Close: client.Close, Code: viewCode, HostLines: lines.String()}, nil
 }
 
 func viewCode(err error) string {

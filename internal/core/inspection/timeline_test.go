@@ -1,0 +1,552 @@
+package inspection
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"uuid"
+
+	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
+	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
+)
+
+type savedStore struct {
+	colony  uuid.UUID
+	dir     string
+	through uint64
+}
+
+func (s savedStore) Colony() uuid.UUID { return s.colony }
+func (s savedStore) Durable() uint64   { return s.through }
+func (s savedStore) LogDir() string    { return s.dir }
+func savedChapter(t *testing.T, name string, through uint64) savedStore {
+	t.Helper()
+	return savedStore{uuid.MustParse("019a1700-0000-7000-8000-000000000001"), filepath.Join("..", "..", "..", "contract", "ledger", "testdata", filepath.FromSlash(name), "log"), through}
+}
+func timeline(t *testing.T, store Store, selection launcher.InspectTimeline, diagnostic bool, veto Veto, rows int) []launcher.TimelineRow {
+	t.Helper()
+	query, err := NewTimeline(store, selection, diagnostic, veto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := query.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	query.limits.rows = rows
+	var all []launcher.TimelineRow
+	for {
+		page, err := query.Next(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Rows) > rows || page.ThroughSequence != int64(store.Durable()) {
+			t.Fatalf("page bounds: %+v", page)
+		}
+		all = append(all, page.Rows...)
+		if !page.Next {
+			return all
+		}
+	}
+}
+func firstRows(rows []launcher.TimelineRow) map[int64]launcher.TimelineRow {
+	out := make(map[int64]launcher.TimelineRow)
+	for _, row := range rows {
+		if row.Subrow == 0 {
+			out[row.Sequence] = row
+		}
+	}
+	return out
+}
+func testID(suffix string) uuid.UUID            { return uuid.MustParse("0199c000-0000-7000-8000-" + suffix) }
+func cleanVeto(ContentClass, []byte) VetoResult { return Clean }
+
+func TestTimelineSavedChapters(t *testing.T) {
+	t.Parallel()
+	// No single frozen chapter has the owner landings and turn/tool runs.
+	// Exercise both unchanged chapters through real Readers, with two-row
+	// pages cutting the 128-131 and 81-84 multi-record commits.
+	for _, chapter := range []struct {
+		name   string
+		height uint64
+	}{{"f4/152", 378}, {"f2/20", 106}} {
+		t.Run(chapter.name, func(t *testing.T) {
+			store := savedChapter(t, chapter.name, chapter.height)
+			rows := timeline(t, store, launcher.InspectTimeline{}, false, nil, 2)
+			var sequences []int64
+			for _, row := range rows {
+				if row.Subrow == 0 {
+					sequences = append(sequences, row.Sequence)
+				}
+			}
+			want := make([]int64, chapter.height)
+			for i := range want {
+				want[i] = int64(i + 1)
+			}
+			if !reflect.DeepEqual(sequences, want) {
+				t.Fatalf("source order/siblings: %v", sequences)
+			}
+			bySequence := firstRows(rows)
+			if chapter.name == "f4/152" {
+				for _, seq := range []int64{71, 77, 123, 129, 136, 140, 143, 150, 154, 157, 247, 286, 298, 302} {
+					row := bySequence[seq]
+					if row.ContextID != testID("0000000000d2") || row.TurnID != uuid.MustParse("019a1300-0000-7000-8000-000000000421") {
+						t.Fatalf("first turn provenance at %d: %+v", seq, row)
+					}
+				}
+				for _, seq := range []int64{308, 311, 338, 344, 358, 361, 364, 370, 374} {
+					if row := bySequence[seq]; row.ContextID != testID("0000000000d2") || row.TurnID != uuid.MustParse("019a1520-0000-7000-8000-00000000c001") {
+						t.Fatalf("second turn provenance at %d: %+v", seq, row)
+					}
+				}
+				for _, seq := range []int64{129, 143, 150, 154, 247, 286, 358} {
+					if bySequence[seq].Purpose != "mid_turn" {
+						t.Fatalf("mid-turn mistaken for landing: %+v", bySequence[seq])
+					}
+				}
+			} else {
+				for _, seq := range []int64{27, 30, 51, 54, 57, 81, 82, 92, 98, 105} {
+					if row := bySequence[seq]; row.TurnID != (uuid.UUID{}) {
+						t.Fatalf("invented owner turn at %d: %+v", seq, row)
+					}
+				}
+				if row := bySequence[54]; row.AgentID != testID("0000000000a1") || row.ContextID != testID("0000000000d2") {
+					t.Fatalf("owner receipt provenance: %+v", row)
+				}
+				if row := bySequence[74]; row.Status != "sealed" || row.CheckName != "" || row.Output != nil {
+					t.Fatalf("unreleased generation disclosed: %+v", row)
+				}
+			}
+		})
+	}
+}
+
+func TestTimelineCheckMetadataAndVisibility(t *testing.T) {
+	t.Parallel()
+	ordinary := timeline(t, savedChapter(t, "f4/152", 378), launcher.InspectTimeline{}, false, nil, 32)
+	var tests []string
+	var artifacts []string
+	for _, row := range ordinary {
+		if row.Sequence != 143 {
+			continue
+		}
+		if row.CheckName != "unit" {
+			t.Fatalf("failing mid-turn check: %+v", row)
+		}
+		if row.TestName != "" {
+			tests = append(tests, row.TestName)
+		}
+		if row.Output != nil {
+			artifacts = append(artifacts, fmt.Sprintf("%s:%d:%s", row.Output.Artifact, row.Output.Bytes, row.Output.Availability))
+		}
+	}
+	if !reflect.DeepEqual(tests, []string{"TestUnit"}) || !reflect.DeepEqual(artifacts, []string{"events:44:recorded", "stderr:44:recorded", "stdout:44:recorded"}) {
+		t.Fatalf("failed check metadata: tests=%v artifacts=%v", tests, artifacts)
+	}
+	landing := timeline(t, savedChapter(t, "f2/20", 106), launcher.InspectTimeline{}, true, cleanVeto, 32)
+	var failures []string
+	for _, row := range landing {
+		if row.Sequence == 81 && row.TestName != "" {
+			failures = append(failures, row.CheckName+":"+row.TestName)
+			if row.Output != nil && row.Output.SourceSequence != 74 {
+				t.Fatal("invented output source", row)
+			}
+		}
+	}
+	if !reflect.DeepEqual(failures, []string{"unit:TestUnit"}) {
+		t.Fatalf("failed landing lost linked check: %v", failures)
+	}
+	canonical := timeline(t, savedChapter(t, "f4/17", 394), launcher.InspectTimeline{}, false, nil, 32)
+	var released []launcher.TimelineRow
+	for _, row := range canonical {
+		if row.Sequence == 345 {
+			released = append(released, row)
+		}
+		if row.Sequence == 331 && (row.Status != "sealed" || row.TestName != "" || row.Output != nil) {
+			t.Fatalf("obsolete result disclosed: %+v", row)
+		}
+	}
+	if len(released) < 2 || released[1].AttemptID == (uuid.UUID{}) || released[1].SourceSequence == 0 || released[1].Visibility != "released" {
+		t.Fatalf("release lost prior source references: %+v", released)
+	}
+}
+
+func TestTimelineTimeWindowAndScanContinuation(t *testing.T) {
+	t.Parallel()
+	store := savedChapter(t, "f2/20", 106)
+	from, until := int64(1793000826000000000), int64(1793000827000000000)
+	query, err := NewTimeline(store, launcher.InspectTimeline{From: &from, Until: &until}, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer query.Close()
+	query.limits.commits, query.limits.bytes = 1, 1
+	var seqs []int64
+	pending := 0
+	for {
+		page, err := query.Next(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.ScanPending {
+			pending++
+		}
+		for _, row := range page.Rows {
+			if row.Subrow == 0 {
+				seqs = append(seqs, row.Sequence)
+			}
+		}
+		if !page.Next {
+			break
+		}
+	}
+	if pending == 0 || !reflect.DeepEqual(seqs, []int64{81, 82, 83, 84}) {
+		t.Fatalf("window/commit continuation: pending=%d sequences=%v", pending, seqs)
+	}
+}
+
+func TestTimelineGuardAndNoEffects(t *testing.T) {
+	t.Parallel()
+	source := savedChapter(t, "f4/152", 378)
+	root := t.TempDir()
+	log := filepath.Join(root, "log")
+	if err := os.Mkdir(log, 0700); err != nil {
+		t.Fatal(err)
+	}
+	name := ledger.SegmentName(1)
+	data, err := os.ReadFile(filepath.Join(source.dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(log, name), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Deliberately absent body/object trees: metadata must not touch either.
+	store := savedStore{source.colony, log, source.through}
+	before := sha256.Sum256(data)
+	query, err := NewTimeline(store, launcher.InspectTimeline{}, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := query.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	query.limits.joins = 1
+	for {
+		page, e := query.Next(context.Background())
+		if e != nil {
+			err = e
+			break
+		}
+		if !page.Next {
+			t.Fatal("join bound did not refuse")
+		}
+	}
+	var failure *Failure
+	if !errors.As(err, &failure) || failure.Code != "inspection_range_too_large" {
+		t.Fatalf("bounded joins: %v", err)
+	}
+	if err = query.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_ = timeline(t, store, launcher.InspectTimeline{}, false, nil, 32)
+	after, err := os.ReadFile(filepath.Join(log, name))
+	if err != nil || sha256.Sum256(after) != before || store.Durable() != 378 {
+		t.Fatal("inspection changed saved colony", err)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "log" {
+		t.Fatal("inspection created private/body state", err)
+	}
+	// A source error is not a successful empty page or the end of history.
+	store.through++
+	query, err = NewTimeline(store, launcher.InspectTimeline{}, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		page, e := query.Next(context.Background())
+		if e != nil {
+			var f *Failure
+			if !errors.As(e, &f) || f.Code != "inspection_read_failed" {
+				t.Fatal(e)
+			}
+			break
+		}
+		if !page.Next {
+			t.Fatal("source truncation reported as end")
+		}
+	}
+	if err = query.Close(); err != nil {
+		t.Fatal(err)
+	}
+	after, err = os.ReadFile(filepath.Join(log, name))
+	if err != nil || sha256.Sum256(after) != before {
+		t.Fatal("source error changed evidence", err)
+	}
+}
+
+func TestTimelineDiagnosticVeto(t *testing.T) {
+	t.Parallel()
+	source := savedChapter(t, "f4/17", 394)
+	clean := timeline(t, source, launcher.InspectTimeline{}, true, cleanVeto, 32)
+	for _, row := range []struct {
+		name       string
+		diagnostic bool
+		veto       Veto
+		withheld   string
+		reveal     bool
+	}{
+		{"ordinary", false, cleanVeto, "withheld_local_content", false},
+		{"clean", true, cleanVeto, "", true},
+		{"match", true, func(ContentClass, []byte) VetoResult { return Match }, "content_withheld", false},
+		{"unavailable", true, nil, "credential_guard_unavailable", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			all := timeline(t, source, launcher.InspectTimeline{}, row.diagnostic, row.veto, 32)
+			var paths []launcher.TimelineRow
+			for _, r := range all {
+				if r.Kind == ledger.TypeWorkspaceRegistered && ((r.WorkspacePath != "") != row.reveal || r.Withheld != row.withheld) {
+					t.Fatalf("workspace directory bypassed veto: %+v", r)
+				}
+				if r.Sequence == 93 && r.Subrow != 0 {
+					paths = append(paths, r)
+				}
+			}
+			if len(paths) == 0 {
+				t.Fatal("missing changed-path result")
+			}
+			for _, r := range paths {
+				if (r.ChangedPath != "") != row.reveal || r.Withheld != row.withheld {
+					t.Fatalf("veto result: %+v", r)
+				}
+			}
+			if !row.reveal {
+				raw, _ := json.Marshal(all)
+				for _, r := range clean {
+					for _, path := range []string{r.ChangedPath, r.WorkspacePath} {
+						if path != "" && strings.Contains(string(raw), path) {
+							t.Fatal("veto leaked a path")
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestTimelineFixedHeightAndSourceFailures(t *testing.T) {
+	t.Parallel()
+	colony := uuid.NewV7()
+	root := t.TempDir()
+	path := filepath.Join(root, ledger.SegmentName(1))
+	chain := ledger.Genesis()
+	appendCommit := func(drafts ...ledger.Draft) {
+		t.Helper()
+		raw, next, err := ledger.EncodeCommit(chain, ledger.CommitHeader{ColonyID: colony, CommitID: uuid.NewV7(), EventTimeNS: int64(chain.Seq) + 1}, drafts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, writeErr := file.Write(raw)
+		if err = errors.Join(writeErr, file.Close()); err != nil {
+			t.Fatal(err)
+		}
+		chain = next
+	}
+	opaque := ledger.Draft{Type: "runtime.setup_applied", TypeVersion: 999, Actor: ledger.ActorCore, Payload: json.RawMessage(`{"unknown":"opaque-local-sentinel"}`)}
+	appendCommit(opaque, opaque)
+	store := savedStore{colony, root, 2}
+	query, err := NewTimeline(store, launcher.InspectTimeline{}, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer query.Close()
+	query.limits.rows = 1
+	page, err := query.Next(context.Background())
+	if err != nil || len(page.Rows) != 1 || page.Rows[0].Sequence != 1 {
+		t.Fatalf("first page: %+v %v", page, err)
+	}
+	appendCommit(opaque)
+	page, err = query.Next(context.Background())
+	if err != nil || page.Next || page.ThroughSequence != 2 || len(page.Rows) != 1 || page.Rows[0].Sequence != 2 || page.Rows[0].Kind != "envelope" {
+		t.Fatalf("fixed height/mid-commit resume: %+v %v", page, err)
+	}
+	store.through = 3
+	if rows := timeline(t, store, launcher.InspectTimeline{}, false, nil, 32); len(rows) != 3 {
+		t.Fatal("fresh query missed later commit", rows)
+	}
+	// An unknown consumed version fails, while the setup version above is
+	// deliberately opaque and does not acquire a second decoder.
+	unsupported := opaque
+	unsupported.Type = ledger.TypeRuntimeToolResult
+	appendCommit(unsupported)
+	store.through = 4
+	query, err = NewTimeline(store, launcher.InspectTimeline{}, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer query.Close()
+	_, err = query.Next(context.Background())
+	var failure *Failure
+	if !errors.As(err, &failure) || failure.Code != "inspection_unsupported_version" {
+		t.Fatalf("consumed version: %v", err)
+	}
+}
+
+func TestTimelineExactAndMissingJoins(t *testing.T) {
+	t.Parallel()
+	records := chapterRecords(t, savedChapter(t, "f4/152", 378))
+	start, result := records[122].Draft, records[156].Draft
+	for _, row := range []struct {
+		name   string
+		drafts []ledger.Draft
+		cause  string
+	}{
+		{"missing", []ledger.Draft{result}, ""},
+		{"contradictory", []ledger.Draft{start, result}, "inspection_inconsistent"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			colony := uuid.NewV7()
+			dir := t.TempDir()
+			raw, chain, err := ledger.EncodeCommit(ledger.Genesis(), ledger.CommitHeader{ColonyID: colony, CommitID: uuid.NewV7(), EventTimeNS: 1}, row.drafts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(filepath.Join(dir, ledger.SegmentName(1)), raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			query, err := NewTimeline(savedStore{colony, dir, chain.Seq}, launcher.InspectTimeline{}, false, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer query.Close()
+			page, err := query.Next(context.Background())
+			if row.cause != "" {
+				var f *Failure
+				if !errors.As(err, &f) || f.Code != row.cause {
+					t.Fatalf("contradictory named start: %v", err)
+				}
+				return
+			}
+			if err != nil || len(page.Rows) != 1 || page.Rows[0].Status != "record_unavailable" || page.Rows[0].Join != "tool" {
+				t.Fatalf("missing named start: %+v %v", page, err)
+			}
+		})
+	}
+}
+
+func TestTimelineReleasedLandingAndMixedAttempt(t *testing.T) {
+	t.Parallel()
+	records := chapterRecords(t, savedChapter(t, "f2/20", 106))
+	finished, err := ledger.DecodeValidationAttemptFinished(records[73].Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued, err := ledger.DecodeValidationAttemptQueued(records[63].Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mixed := range []bool{false, true} {
+		name := "released"
+		if mixed {
+			name = "unreleased_sibling"
+		}
+		t.Run(name, func(t *testing.T) {
+			var drafts []ledger.Draft
+			for _, record := range records[:77] {
+				drafts = append(drafts, record.Draft)
+			}
+			if mixed {
+				second := uuid.NewV7()
+				q, f := queued, finished
+				q.AttemptID, f.AttemptID = second, second
+				qraw, e := q.Encode()
+				if e != nil {
+					t.Fatal(e)
+				}
+				fraw, e := f.Encode()
+				if e != nil {
+					t.Fatal(e)
+				}
+				qdraft, fdraft := records[63].Draft, records[73].Draft
+				qdraft.Payload, fdraft.Payload = qraw, fraw
+				drafts = append(drafts, qdraft, fdraft)
+			}
+			release := ledger.ValidationVisibilityChanged{ValidationID: finished.ValidationID, AttemptIDs: []uuid.UUID{finished.AttemptID}, ExpectedVersion: 1, State: "released", AuthorizationSHA256: ledger.Digest(sha256.Sum256([]byte("recorded owner release")))}
+			payload, e := release.Encode()
+			if e != nil {
+				t.Fatal(e)
+			}
+			releaseDraft := records[73].Draft
+			releaseDraft.Type, releaseDraft.Payload = ledger.TypeValidationVisibilityChanged, payload
+			drafts = append(drafts, releaseDraft)
+			offset := int64(len(drafts) - 77)
+			for _, record := range records[77:84] {
+				drafts = append(drafts, record.Draft)
+			}
+			colony := uuid.NewV7()
+			dir := t.TempDir()
+			raw, chain, e := ledger.EncodeCommit(ledger.Genesis(), ledger.CommitHeader{ColonyID: colony, CommitID: uuid.NewV7(), EventTimeNS: 1}, drafts)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if e = os.WriteFile(filepath.Join(dir, ledger.SegmentName(1)), raw, 0600); e != nil {
+				t.Fatal(e)
+			}
+			rows := timeline(t, savedStore{colony, dir, chain.Seq}, launcher.InspectTimeline{}, false, nil, 32)
+			failingTest, coarse, releaseReference := false, false, false
+			for _, row := range rows {
+				if row.Sequence == 74 && row.Status != "sealed" {
+					t.Fatalf("release back-filled earlier attempt: %+v", row)
+				}
+				if row.Sequence == 77+offset && row.SourceSequence == 74 {
+					releaseReference = true
+				}
+				if row.Sequence == 81+offset {
+					failingTest = failingTest || row.CheckName == "unit" && row.TestName == "TestUnit"
+					coarse = coarse || row.Status == "sealed"
+				}
+			}
+			if !releaseReference || failingTest == mixed || coarse != mixed {
+				t.Fatalf("mixed=%v failing_test=%v coarse=%v release_reference=%v", mixed, failingTest, coarse, releaseReference)
+			}
+		})
+	}
+}
+
+// Read fixture records for narrow, independently encoded edge cases; never
+// change or regenerate the frozen chapter itself.
+func chapterRecords(t *testing.T, store savedStore) []ledger.Record {
+	t.Helper()
+	reader, err := ledger.OpenReaderWithCheckpoint(store.dir, ledger.ReadOptions{Colony: store.colony, Through: store.through, AllTypes: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	var records []ledger.Record
+	for {
+		commit, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			return records
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		records = append(records, commit.Records...)
+	}
+}

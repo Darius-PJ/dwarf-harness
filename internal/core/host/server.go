@@ -38,6 +38,7 @@ type connection struct {
 	streams         map[uuid.UUID]textStream
 	queued          int
 	resourceChanged chan struct{}
+	inspection      inspectionConnection
 }
 
 func (h *Host) accept() {
@@ -88,6 +89,7 @@ func (h *Host) accept() {
 				}
 				c.resources.Unlock()
 				c.workers.Wait()
+				c.stopInspection()
 				h.mu.Lock()
 				delete(h.connections, c)
 				h.mu.Unlock()
@@ -245,6 +247,16 @@ func (c *connection) resourceFreed() {
 	c.resourceChanged = make(chan struct{})
 }
 func (c *connection) enqueue(message outbound) {
+	if message.state != nil && message.state.State == "quiescing" {
+		// transitionLocked owns h.mu here. Do not wait for a private veto
+		// under that shared lock. The lifecycle drains this close before it
+		// closes Store, including an idle query between row pages.
+		c.host.submissions.Add(1)
+		go func() {
+			defer c.host.submissions.Done()
+			c.stopInspection()
+		}()
+	}
 	c.resources.Lock()
 	if c.ctx.Err() != nil {
 		c.resources.Unlock()
@@ -341,7 +353,11 @@ type operationHandler func(*connection, launcher.Request)
 // The draft codec's per-row scope/expected/idempotency metadata is authoritative.
 // Dispatch remains keyed by operation, not a global mutation/binding switch.
 var operations = map[string]operationHandler{
-	"host.status": func(c *connection, r launcher.Request) { c.respond(r, launcher.OK, c.host.Status()) },
+	"inspect.timeline":   (*connection).dispatchInspection,
+	"inspect.next":       (*connection).dispatchInspection,
+	"inspect.close":      (*connection).dispatchInspection,
+	"inspect.diagnostic": (*connection).dispatchInspection,
+	"host.status":        func(c *connection, r launcher.Request) { c.respond(r, launcher.OK, c.host.Status()) },
 	"host.watch": func(c *connection, r launcher.Request) {
 		c.workers.Add(1)
 		go func() {

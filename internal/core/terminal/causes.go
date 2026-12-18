@@ -175,6 +175,9 @@ func ValidationNext(reason string) (string, bool) {
 }
 
 func HostCauseFor(code string) HostCause {
+	if cause, ok := inspectionCauses[code]; ok {
+		return cause
+	}
 	if cause, ok := hostCauses[code]; ok {
 		return cause
 	}

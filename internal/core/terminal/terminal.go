@@ -35,12 +35,13 @@ type Context struct {
 // Connection owns all views on one host transport. Run closes it on replacement,
 // loss or exit; closing a view alone never closes a shared transport.
 type Connection struct {
-	HostID   uuid.UUID
-	Agents   []Agent
-	Done     <-chan struct{}
-	Err      func() error
-	Shutdown func(context.Context, func(string)) error
-	Close    func()
+	Inspector Inspector
+	HostID    uuid.UUID
+	Agents    []Agent
+	Done      <-chan struct{}
+	Err       func() error
+	Shutdown  func(context.Context, func(string)) error
+	Close     func()
 	// Code returns a safe wire error token, or empty for a native error.
 	Code func(error) string
 	// HostLines is the executable's rendered host state and startup summary.
@@ -63,41 +64,44 @@ type Config struct {
 	Describe func(error) string
 }
 
-// ErrConfig refuses a Config without agents, I/O or with duplicate identities.
+// ErrConfig refuses missing I/O, duplicate identities, or a connection without
+// either enabled agents or an owner inspector.
 var ErrConfig = errors.New("terminal: invalid configuration")
 
 type runner struct {
-	cfg             Config
-	ctx             context.Context
-	notes           chan posted
-	jobs            chan *job
-	pending         []job
-	resume          chan struct{}
-	wg              sync.WaitGroup
-	agents          map[uuid.UUID]*Agent
-	owners          map[uuid.UUID]uuid.UUID
-	titles          map[uuid.UUID]string
-	selected        lineIDs
-	turns           map[uuid.UUID]*turnState
-	origins         map[uuid.UUID]lineIDs
-	finalPrinted    map[uuid.UUID]bool // Retained across reconnects, released when Run ends.
-	cursors         map[cursorKey]eventCursor
-	promotions      map[uuid.UUID]*promotionTracking
-	paused          bool
-	finals          int
-	inflight        int
-	exit            bool
-	forced          bool
-	written         error
-	notices         map[uuid.UUID]bool
-	shutting        bool
-	joins           map[outageJoin]bool
-	connection      *connectionState
-	epoch           uint64
-	connectionDone  <-chan struct{}
-	disconnected    bool
-	connectionError error
-	running         *job
+	cfg                  Config
+	ctx                  context.Context
+	notes                chan posted
+	jobs                 chan *job
+	pending              []job
+	resume               chan struct{}
+	wg                   sync.WaitGroup
+	agents               map[uuid.UUID]*Agent
+	owners               map[uuid.UUID]uuid.UUID
+	titles               map[uuid.UUID]string
+	selected             lineIDs
+	turns                map[uuid.UUID]*turnState
+	origins              map[uuid.UUID]lineIDs
+	finalPrinted         map[uuid.UUID]bool // Retained across reconnects, released when Run ends.
+	cursors              map[cursorKey]eventCursor
+	promotions           map[uuid.UUID]*promotionTracking
+	paused               bool
+	finals               int
+	inflight             int
+	exit                 bool
+	forced               bool
+	written              error
+	notices              map[uuid.UUID]bool
+	shutting             bool
+	joins                map[outageJoin]bool
+	connection           *connectionState
+	epoch                uint64
+	connectionDone       <-chan struct{}
+	disconnected         bool
+	connectionError      error
+	running              *job
+	inspectionQuery      uuid.UUID // owned by the serial command worker
+	inspectionConnection *connectionState
 }
 
 type connectionState struct {
@@ -169,6 +173,7 @@ type outageListing struct {
 }
 
 type job struct {
+	inspection       *inspectionCommand
 	session          session.Session
 	command          session.Command
 	ids              lineIDs
@@ -211,8 +216,10 @@ func Run(ctx context.Context, cfg Config) error {
 	for i := range cfg.Connection.Agents {
 		r.start(&cfg.Connection.Agents[i])
 	}
-	first := cfg.Connection.Agents[0]
-	r.selected = lineIDs{agent: first.AgentID, context: first.Contexts[0].ContextID}
+	if len(cfg.Connection.Agents) != 0 {
+		first := cfg.Connection.Agents[0]
+		r.selected = lineIDs{agent: first.AgentID, context: first.Contexts[0].ContextID}
+	}
 	r.say(lineIDs{}, "ready", "selected "+r.selected.label()+" "+r.titles[r.selected.context]+"; commands: /context <agent> <context>, /status <turn>, /final <turn>, /cancel <turn>, /send <command JSON>, /reconnect, /shutdown, /quit")
 	// Finish already-read commands and final answers unless another interrupt
 	// forces detachment. Connection loss retires their epoch without waiting.
@@ -221,7 +228,7 @@ func Run(ctx context.Context, cfg Config) error {
 		var next *job
 		if len(r.pending) > 0 && r.running == nil {
 			j := r.pending[0]
-			if !j.reconnect && j.command.Operation != "host.shutdown" && !r.enabled(j.ids) {
+			if !j.reconnect && j.inspection == nil && j.command.Operation != "host.shutdown" && !r.enabled(j.ids) {
 				r.pending = r.pending[1:]
 				continue
 			}
@@ -308,7 +315,7 @@ func (r *runner) bind(connection Connection) bool {
 			owners[c.ContextID], titles[c.ContextID] = a.AgentID, c.Title
 		}
 	}
-	if len(agents) == 0 {
+	if len(agents) == 0 && connection.Inspector == nil {
 		return false
 	}
 	r.agents, r.owners, r.titles = agents, owners, titles
@@ -364,7 +371,7 @@ func (r *runner) unsent(j job, code string) {
 }
 
 func (j job) mutation() bool {
-	if j.final || j.reconnect {
+	if j.final || j.reconnect || j.inspection != nil {
 		return false
 	}
 	switch j.command.Operation {
@@ -673,6 +680,14 @@ func (r *runner) line(line string) {
 	}
 	fields := strings.Fields(rest)
 	switch name {
+	case "/timeline", "/more", "/diagnostic":
+		r.inspectionLine(name, rest)
+	case "/help":
+		if strings.TrimSpace(rest) == "inspect" || strings.TrimSpace(rest) == "" {
+			r.inspectHelp()
+		} else {
+			r.cause(lineIDs{}, "inspection_invalid_selection", "")
+		}
 	case "/quit":
 		r.exit = true
 		r.forced = r.disconnected
@@ -939,6 +954,8 @@ func (r *runner) worker() {
 					}
 				}
 				result.Data = answer
+			} else if j.inspection != nil {
+				result.Data, err = r.inspect(j)
 			} else if j.command.Operation == "host.shutdown" {
 				err = j.connection.Shutdown(ctx, func(state string) { r.post(j.connection, func() { r.say(lineIDs{}, "host", state) }) })
 			} else if j.session == nil {
@@ -1089,6 +1106,10 @@ func collectServiceOutages(ctx context.Context, s session.Session, command sessi
 
 func (r *runner) result(j job, result session.CommandResult, err error) {
 	r.inflight--
+	if j.inspection != nil {
+		r.inspectionResult(result.Data, err)
+		return
+	}
 	if j.reconnect {
 		r.reconnected(result.Data.(reconnectAnswer), err)
 		return

@@ -52,6 +52,10 @@ func operationOf[A, R any](scope Scope, idempotency Idempotency, expected ...str
 }
 
 var operations = map[string]operation{
+	"inspect.timeline":     operationOf[InspectTimeline, InspectionPage](ColonyOwnerScope, NoIdempotency),
+	"inspect.next":         operationOf[InspectQuery, InspectionPage](ColonyOwnerScope, NoIdempotency),
+	"inspect.close":        operationOf[InspectQuery, EmptyResult](ColonyOwnerScope, NoIdempotency),
+	"inspect.diagnostic":   operationOf[InspectDiagnostic, DiagnosticStatus](ColonyOwnerScope, NoIdempotency),
 	"host.status":          operationOf[HostStatus, HostStatusResult](HostScope, NoIdempotency),
 	"host.watch":           operationOf[HostWatch, HostStatusResult](HostScope, NoIdempotency),
 	"host.shutdown":        operationOf[HostShutdown, HostStatusResult](HostScope, HostIncarnation, "host"),
@@ -276,6 +280,9 @@ func validSID(s string) bool {
 }
 
 func validateValue(value any) error {
+	if err := validateInspection(value); err != nil {
+		return err
+	}
 	switch p := value.(type) {
 	case Hello:
 		if p.Kind != "hello" {
