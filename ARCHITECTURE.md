@@ -39,16 +39,25 @@ No test-only dependency is recorded yet.
 
 | Package | What it is |
 |---|---|
-| `cmd/dwarf-harness` | The host and terminal program (D45): it opens an initialized colony's ledger store, agent and workspace services, binds the configured credentials, enables the turn loop and runs `internal/core/terminal`, then drains Core on exit. |
+| `cmd/dwarf-harness` | The terminal program (D45): it starts or attaches to the colony's detached Core host and serves a terminal view over local IPC; positional setup commands review and apply the owner's configuration operations. |
+| `contract/launcher` | The draft, unfrozen wire protocol between the terminal program and a colony's detached host. |
 | `contract/ledger` | The `ledger-format` and `ledger-reader` contract: the on-disk encoding of a colony's history, the rules that verify it, and the read-only Reader through which every consumer replays it. |
 | `contract/ledger/appender` | The `ledger-appender` contract (D50): the restricted way a producer adds records to one colony's ledger. Core's writer is its only implementation. |
 | `contract/law` | Loads and identifies the shared field law and the local validation policy (D47), independently of field execution. |
-| `internal/core/agents` | Core's identities, private state, scoped authority, tasks and non-paid work projections. The ledger selects state; directory contents and mutable Markdown never select a revision or confer authority. |
+| `internal/core/agents` | Core's identities, private state, scoped authority, tasks and work projections, and the services built on them: the turn loop, paid calls, service loss and restoration, validation requests, landings and mid-turn checks. The ledger selects state; directory contents and mutable Markdown never select a revision or confer authority. |
+| `internal/core/credentials` | Resolves the owner's configured credential sources once into owned, bounded memory; sources are host configuration, never agent input. |
 | `internal/core/durable` | Core's narrow adapter to the operating system's file locking and directory durability (B3). |
+| `internal/core/gitprocess` | Owns the workspace's Git child processes, each in its own Windows Job; not an agent execution capability. |
 | `internal/core/graphfoundation` | The explicit Core-to-graph wiring boundary: its artifact reader reads Git objects through the workspace service, and its appender is the ledger store itself. |
+| `internal/core/host` | Composes and owns one colony's detached Core, holding the ledger writer's claim before it publishes an owner-authenticated endpoint. |
+| `internal/core/launcherclient` | A Session over one authenticated owner-local connection to the host; closing it detaches only. |
 | `internal/core/ledgerstore` | Core's store for one colony's ledger (D50): the colony directory and its `colony.json`, the writer lock, the sequencer, the writer and recovery behind `appender.Appender`, the body store with its pins and explicit collection, and command identities. |
+| `internal/core/localipc` | The owner-local native endpoints, peer checks, advisory discovery and detached spawning; only the colony claim holder may listen or publish. |
+| `internal/core/providers` | Record-free Anthropic and OpenAI profiles, sealed requests, exact pricing, one-shot HTTPS transport and bounded response interpretation. |
 | `internal/core/session` | Core's in-process Session seam (ticket 15): a closed command union with durable-sequence results, `Since`/`Wake` events carrying recorded identities, bounded live text and `FinalText` for a finished turn's durable answer. Closing a Session detaches its views; it neither cancels turns nor stops Core. |
-| `internal/core/terminal` | The terminal program's strict settings and command parsers and its line terminal over Core's Sessions: every line is labelled from the turn's bound IDs, provisional live text is shown before the durable final answer, and exit drains Core. It imports only `internal/core/session`, `contract/...` and the standard library. |
+| `internal/core/setup` | The owner's reviewed configuration operations and the F3-150 configuration fold; it grants no authority and never calls a provider. |
+| `internal/core/terminal` | The terminal program's strict settings and command parsers and its line terminal over Core's Sessions: every line is labelled from the turn's bound IDs, provisional live text is shown before the durable final answer, and exit drains Core. It imports only `internal/core/session`, `internal/core/workspace`, `contract/...` and the standard library. |
+| `internal/core/validation` | C4's synchronous Windows validation engines: the landing gate's run and the mid-turn backend. It appends no records, grants no authority and cannot promote a workspace. |
 | `internal/core/winexec` | Runs one authorized Windows executable in a fresh AppContainer with zero capabilities and in a non-breakaway Job. A Core-internal OS adapter; on other platforms it refuses without effects. |
 | `internal/core/workspace` | Core's registered Git workspaces, bound private scratches, exact capture, bounded checkpoints and integration generations. It writes the F2-05 to F2-09 records through the colony store and accepts no promotion. |
 | `internal/undercurrent/graph` | U3's artifact and module analysis, strict replay and explicitly driven durable worker. It depends on contracts, never on Core. |
@@ -81,7 +90,7 @@ For the contract packages, the package documentation is the format; see [`contra
 
 ## Tests
 
-The specification's testing decisions shape the tests: they go through each producer's public boundary and assert behaviour, such as permissions, durable effects, state transitions, ordering, boundaries and recovery, not wiring. Where their effects are the subject, tests use real temporary stores, Git repositories and child processes. Time-dependent tests in `ledgerstore` and `workspace` use `testing/synctest`. The check runs every test with caching off (`-count=1`) and a 30-minute limit per package; `internal/core/agents` runs as two halves with that limit each (D198).
+The specification's testing decisions shape the tests: they go through each producer's public boundary and assert behaviour, such as permissions, durable effects, state transitions, ordering, boundaries and recovery, not wiring. Where their effects are the subject, tests use real temporary stores, Git repositories and child processes. Time-dependent tests in `ledgerstore` and `workspace` use `testing/synctest`. The check runs every test with caching off (`-count=1`) and a 30-minute limit per package; `internal/core/agents` runs as two halves with that limit each (D198), and on hosted Windows the check runs as two jobs, the agents halves and everything else (D199).
 
 - **Goldens.** `contract/ledger/testdata/` holds golden logs for the F0, F2, F3 and U3 families, and `contract/law/testdata/` holds golden laws and validation policies. A test fails when an encoding differs from its stored golden. The ledger goldens are regenerated with `-update` only for an intended format change.
 - **Fuzz targets.** Plain `go test` runs only their seed corpora; a fuzzing run uses `go test -fuzz`.
@@ -90,15 +99,18 @@ The specification's testing decisions shape the tests: they go through each prod
   |---|---|
   | `contract/ledger` | Checking logs that are truncated, torn or corrupted; decoding each F2, F3 and U3 payload family |
   | `contract/law` | Loading field laws and validation policies |
-  | `internal/core/agents` | Replay of private-state, scoped-authority and review records |
+  | `internal/core/agents` | Replay of each record group the agent service writes (private, scoped, review, paid, service, eligibility, registration, continuation and loop); loop inputs, transcripts and model tool arguments |
+  | `internal/core/gitprocess` | Decoding the Git process fence and slots |
+  | `internal/core/providers` | Provider profiles, request encoding, SSE streams, money and failure interpretation |
+  | `internal/core/terminal` | Terminal settings and command JSON |
   | `internal/core/winexec` | Decoding the executor's persistent fence |
   | `internal/core/workspace` | Parsing Git's output and the capture inputs; CRLF streaming |
   | `internal/undercurrent/graph` | The SQL subset, graph-helper responses and replay prefixes |
   | `helpers/go-analyzer` | `go version` output and helper requests |
 
 - **The race step.** Step 7 runs every test again with `-race`, `CGO_ENABLED=1` and `CC` set to the platform's C compiler: on Windows, the pinned clang that `DWARF_CC` names. A test can read the `race` build tag; `internal/core/graphfoundation` uses it to skip one production-scale test under the race detector, where a scaled test covers the same behaviour.
-- **Windows-only tests.** Files named `*_windows_test.go` run only on Windows. They test the executor in `internal/core/winexec` and Windows behaviour in `agents`, `durable`, `graphfoundation`, `ledgerstore`, `workspace`, `internal/undercurrent/graph` and `helpers/go-analyzer`.
-- **Native tools.** Tests that need the Go dependency resolver or installed Python, Node or TypeScript skip, with their reason, when the variables naming those tools are unset. The check's tests step builds `helpers/go-analyzer` and sets its variables; the [README](README.md#building-and-checking) lists the others.
+- **Windows-only tests.** Files named `*_windows_test.go` run only on Windows. They test the executor in `internal/core/winexec` and Windows behaviour in `cmd/dwarf-harness`, `agents`, `credentials`, `durable`, `gitprocess`, `graphfoundation`, `ledgerstore`, `localipc`, `validation`, `workspace`, `internal/undercurrent/graph` and `helpers/go-analyzer`.
+- **Native tools.** Tests that need the Go dependency resolver, installed Python, Node or TypeScript, or the approved Python interpreter for real Python validation rows skip, with their reason, when the variables naming those tools are unset. The check's tests step builds `helpers/go-analyzer` and sets its variables; the [README](README.md#building-and-checking) lists the others.
 
 ## Design documents
 

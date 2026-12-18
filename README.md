@@ -360,15 +360,15 @@ GOTOOLCHAIN=local CGO_ENABLED=0 go test ./contract/ledger/...
 
 Some tests need native tools. Tests of the Go dependency resolver skip, with their reason, unless `DWARF_GRAPH_GO_HELPER`, `DWARF_GRAPH_GO` and `DWARF_GRAPH_GOROOT` are set; the check's tests step builds `helpers/go-analyzer` and sets them itself. Tests of installed language tools skip unless `DWARF_GRAPH_PYTHON` (Python 3.13.15), `DWARF_GRAPH_NODE` (Node v24.18.0) and `DWARF_GRAPH_TYPESCRIPT` (the `lib/typescript.js` of TypeScript 6.0.3) hold absolute paths. The real Python validation fixture rows skip unless `DWARF_HARNESS_PYTHON_FIXTURE` names the approved interpreter folder.
 
-The workflow [`.github/workflows/check.yml`](.github/workflows/check.yml) runs the full check on Windows, Linux and macOS runners, with Go archives and, on Windows, the llvm-mingw compiler verified against pinned SHA-256 digests. It runs on every push to a work branch (`build/`, `docs/` or `fix/`) and on manual dispatch. A push reports a pass without running the full check when nothing but Markdown files has changed since the branch's merge base with `main`; manual dispatch always runs the full check. A ruleset on `main` accepts only commits whose `Check result` job has passed.
+The workflow [`.github/workflows/check.yml`](.github/workflows/check.yml) runs the full check on Windows, Linux and macOS runners, with Go archives and, on Windows, the llvm-mingw compiler verified against pinned SHA-256 digests. It runs on every push to a work branch (`build/`, `docs/` or `fix/`) and on manual dispatch. On Windows the check runs as two jobs, the `internal/core/agents` package's two halves and everything else (D199). A push reports a pass without running the full check when nothing but Markdown files has changed since the branch's merge base with `main`; manual dispatch always runs the full check. A ruleset on `main` accepts only commits whose `Check result` job has passed.
 
 ## Repository map
 
 | Path | Contents |
 |---|---|
-| `contract/` | Standard-library-only contract packages: the ledger format and reader, the ledger appender, and the law format |
-| `cmd/dwarf-harness/` | The terminal program: it opens an initialized colony's Core and runs a plain line terminal over its Sessions |
-| `internal/core/` | Core: agents, workspaces, the ledger store, durability, the Windows executor and the graph wiring |
+| `contract/` | Standard-library-only contract packages: the ledger format and reader, the ledger appender, the law format and the draft launcher wire protocol |
+| `cmd/dwarf-harness/` | The terminal program: it starts or attaches to the colony's detached Core host, serves a plain line terminal over local IPC and runs the owner's setup commands |
+| `internal/core/` | Core: agents, workspaces, validation, the ledger store, the detached host and its local IPC, providers and credentials, setup, durability, Git processes, the Windows executor and the graph wiring |
 | `internal/core/session/` | Core's in-process Session seam: typed commands, durable-sequence results, events, live text and the durable final answer |
 | `internal/core/terminal/` | The terminal program's settings, commands and labelled live and final display |
 | `internal/undercurrent/` | Undercurrent's coupling graph service |
