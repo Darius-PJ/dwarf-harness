@@ -349,7 +349,7 @@ func (s *Service) recordGeneration(ctx context.Context, w workspaceState, r requ
 		drafts, ended = append(drafts, endings...), ids
 	}
 	before := s.retainedRefs(w.ID)
-	err = s.appendLocked(ctx, drafts)
+	err = s.appendLocked(ctx, drafts, nil)
 	if err != nil {
 		s.mu.Unlock()
 		return err

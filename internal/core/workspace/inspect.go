@@ -26,6 +26,9 @@ type inspectionStore struct{ inspectionReader }
 func (inspectionStore) Append(context.Context, []ledger.Draft) (appender.Committed, error) {
 	return appender.Committed{}, errInspectionReadOnly
 }
+func (inspectionStore) AppendAt(context.Context, uint64, []ledger.Draft) (appender.Committed, error) {
+	return appender.Committed{}, errInspectionReadOnly
+}
 func (inspectionStore) SubmitAt(context.Context, uint64, ledger.Draft, []ledger.Draft) (ledgerstore.Receipt, error) {
 	return ledgerstore.Receipt{}, errInspectionReadOnly
 }

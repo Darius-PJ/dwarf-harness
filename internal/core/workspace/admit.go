@@ -107,7 +107,7 @@ func (s *Service) admit(ctx context.Context, plan requestPlan, token *reservatio
 		return state, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	drafts[0].Payload = payload
-	if err = s.appendLocked(ctx, drafts); err != nil {
+	if err = s.appendLocked(ctx, drafts, nil); err != nil {
 		keepCapture = errors.Is(err, ErrPoisoned)
 		return state, err
 	}

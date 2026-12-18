@@ -51,7 +51,7 @@ func (s *Service) changeActivationHoldLocked(ctx context.Context, hold string, o
 	if err != nil {
 		return err
 	}
-	return s.appendLocked(ctx, []ledger.Draft{{Type: ledger.TypePolicyActivationHoldChanged, TypeVersion: 1, Actor: ledger.ActorCore, Payload: payload}})
+	return s.appendLocked(ctx, []ledger.Draft{{Type: ledger.TypePolicyActivationHoldChanged, TypeVersion: 1, Actor: ledger.ActorCore, Payload: payload}}, nil)
 }
 
 // observeActivationLocked installs only changed holds. Due is durable and final.
@@ -186,7 +186,7 @@ func (s *Service) advanceActivation(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return s.appendLocked(ctx, []ledger.Draft{{Type: ledger.TypePolicyActivated, TypeVersion: 1, Actor: ledger.ActorCore, BodyRefs: current.refs, Payload: payload}})
+	return s.appendLocked(ctx, []ledger.Draft{{Type: ledger.TypePolicyActivated, TypeVersion: 1, Actor: ledger.ActorCore, BodyRefs: current.refs, Payload: payload}}, nil)
 }
 
 func activationDelay(notBefore, now int64) time.Duration {

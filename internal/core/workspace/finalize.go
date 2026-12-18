@@ -323,7 +323,7 @@ func (s *Service) finalizeRequest(ctx context.Context, requestID, generationID u
 		payload, err = intent.Encode()
 	}
 	if err == nil {
-		err = s.appendLocked(ctx, []ledger.Draft{{Type: ledger.TypeFinalizationIntended, TypeVersion: 1, Actor: ledger.ActorCore, ContextID: r.admission.ContextID, Payload: payload}})
+		err = s.appendLocked(ctx, []ledger.Draft{{Type: ledger.TypeFinalizationIntended, TypeVersion: 1, Actor: ledger.ActorCore, ContextID: r.admission.ContextID, Payload: payload}}, nil)
 	}
 	s.mu.Unlock()
 	if err != nil {
@@ -407,7 +407,7 @@ func (s *Service) finishFinalization(ctx context.Context, workspaceID uuid.UUID,
 
 func (s *Service) finishFinalizationLocked(ctx context.Context, workspaceID uuid.UUID, drafts []ledger.Draft, ended []uuid.UUID) (map[string]retainedRef, error) {
 	before := s.retainedRefs(workspaceID)
-	if err := s.appendLocked(ctx, drafts); err != nil {
+	if err := s.appendLocked(ctx, drafts, nil); err != nil {
 		return nil, err
 	}
 	for _, id := range ended {

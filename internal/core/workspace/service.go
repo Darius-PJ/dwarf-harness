@@ -23,6 +23,7 @@ import (
 
 type workspaceStore interface {
 	appender.Appender
+	AppendAt(context.Context, uint64, []ledger.Draft) (appender.Committed, error)
 	SubmitAt(context.Context, uint64, ledger.Draft, []ledger.Draft) (ledgerstore.Receipt, error)
 	PublishBody(context.Context, io.Reader) (ledger.Digest, int64, error)
 	ReadBody(context.Context, ledger.Digest) ([]byte, error)
@@ -35,6 +36,7 @@ type serviceDeps struct {
 	environ                func() []string
 	newID                  func() uuid.UUID
 	beforeAppend           func()
+	beforeScratchWait      func()
 	removeAll              func(string) error
 	beforeRequestReserve   func()
 	beforeCloseReserve     func()
@@ -340,12 +342,12 @@ func (s *Service) SetReleaseNotifier(notify func()) {
 func (s *Service) append(ctx context.Context, drafts []ledger.Draft) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.appendLocked(ctx, drafts)
+	return s.appendLocked(ctx, drafts, nil)
 }
 
 // Admission transfers its slot and endings release theirs under this same
 // lock, after acknowledgement, before another operation can observe them.
-func (s *Service) appendLocked(ctx context.Context, drafts []ledger.Draft) error {
+func (s *Service) appendLocked(ctx context.Context, drafts []ledger.Draft, tail *uint64) error {
 	if s.poisoned {
 		return ErrPoisoned
 	}
@@ -356,6 +358,9 @@ func (s *Service) appendLocked(ctx context.Context, drafts []ledger.Draft) error
 		}
 	}
 	first := s.store.Durable() + 1
+	if tail != nil {
+		first = *tail + 1
+	}
 	undo, err := s.apply(ctx, drafts, first, true)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalid, err)
@@ -363,7 +368,12 @@ func (s *Service) appendLocked(ctx context.Context, drafts []ledger.Draft) error
 	if s.deps.beforeStoreAppend != nil {
 		s.deps.beforeStoreAppend(drafts)
 	}
-	committed, err := s.store.Append(ctx, drafts)
+	var committed appender.Committed
+	if tail == nil {
+		committed, err = s.store.Append(ctx, drafts)
+	} else {
+		committed, err = s.store.AppendAt(ctx, *tail, drafts)
+	}
 	if err != nil {
 		undo()
 		if errors.Is(err, appender.ErrUncertain) || errors.Is(err, appender.ErrPoisoned) {

@@ -38,7 +38,7 @@ var (
 	// the one refusal that depends on the clock: the same request may
 	// succeed later.
 	ErrCommandTime = errors.New("ledgerstore: command ID is dated after the commit time allows")
-	// ErrTailMoved reports a SubmitAt whose expected tail is no longer the
+	// ErrTailMoved reports an AppendAt or SubmitAt whose expected tail is no longer the
 	// log's tail: another writer committed first. Unlike appender.ErrRefused
 	// it says nothing about the request, which may succeed once the caller
 	// has planned it again at the new tail. Nothing was written.

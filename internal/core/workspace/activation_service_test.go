@@ -808,7 +808,7 @@ func appendActivationTestIntent(t *testing.T, f *serviceFixture, r Request, g le
 	defer f.svc.mu.Unlock()
 	witness := f.svc.witnesses[f.w.ID]
 	intent := ledger.FinalizationIntended{IntentID: uuid.NewV7(), RequestID: r.RequestID, GenerationID: g.GenerationID, PredecessorWitnessSeq: int64(witness.sequence), PredecessorCommit: g.PredecessorCommit, PredecessorTree: g.PredecessorTree, TargetCommit: g.DerivedCommit, TargetTree: g.DerivedTree, FinalizationRules: "finalization-rules/1", ActivationRecordHash: f.svc.activePolicy.RecordHash}
-	if err := f.svc.appendLocked(context.Background(), []ledger.Draft{{Type: ledger.TypeFinalizationIntended, TypeVersion: 1, Actor: ledger.ActorCore, ContextID: r.ContextID, Payload: encoded(t, intent)}}); err != nil {
+	if err := f.svc.appendLocked(context.Background(), []ledger.Draft{{Type: ledger.TypeFinalizationIntended, TypeVersion: 1, Actor: ledger.ActorCore, ContextID: r.ContextID, Payload: encoded(t, intent)}}, nil); err != nil {
 		t.Fatal(err)
 	}
 }

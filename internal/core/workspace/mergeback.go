@@ -1051,7 +1051,7 @@ func (s *Service) closeMergedSource(ctx context.Context, w workspaceState, sourc
 			drafts = append(drafts, draft)
 		}
 		before := s.retainedRefs(w.ID)
-		err = s.appendLocked(ctx, drafts)
+		err = s.appendLocked(ctx, drafts, nil)
 		after := s.retainedRefs(w.ID)
 		s.mu.Unlock()
 		if err != nil {

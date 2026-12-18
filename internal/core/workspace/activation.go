@@ -287,7 +287,7 @@ func (s *Service) requestActivation(ctx context.Context, r ActivationRequest, re
 		drafts = append(drafts, ended)
 	}
 	drafts = append(drafts, ledger.Draft{Type: ledger.TypePolicyActivationRequested, TypeVersion: 1, Actor: ledger.ActorOwner, BodyRefs: refs, Payload: payload}, ledger.Draft{Type: ledger.TypeBodyPin, TypeVersion: 1, Actor: ledger.ActorOwner, BodyRefs: refs, Payload: pin})
-	if err := s.appendLocked(ctx, drafts); err != nil {
+	if err := s.appendLocked(ctx, drafts, nil); err != nil {
 		return ActivationState{}, err
 	}
 	s.wakeActivationLocked()
@@ -343,7 +343,7 @@ func (s *Service) CancelActivation(ctx context.Context, c ActivationCancellation
 	if err != nil {
 		return result, err
 	}
-	if err := s.appendLocked(ctx, []ledger.Draft{draft}); err != nil {
+	if err := s.appendLocked(ctx, []ledger.Draft{draft}, nil); err != nil {
 		return result, err
 	}
 	s.wakeActivationLocked()

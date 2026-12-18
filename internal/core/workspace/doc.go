@@ -152,6 +152,29 @@
 // Creation uses worktree add --no-checkout followed by private read-tree -u
 // --reset against the anchor tree, writing the real index under pinned conversion.
 // A creation failure attempts cleanup; reconciliation later owns any orphan.
+//
+// Scratch is the unguarded creator. UseScratch is guarded first use: it returns
+// an already-open dedicated scratch without calling its preflight, or reserves
+// the same per-pair flight as Scratch and materializes one candidate. The
+// preflight is a trusted closure supplied by the caller, never stored. It runs
+// without workspace locks after materialization and returns the ledger tail
+// at which publication is authorized. AppendAt publishes the frozen creation
+// record only at that tail. A moved tail undoes the tentative projection and
+// repeats the preflight with the same candidate, up to three attempts; exhaustion
+// returns BusyError with reason ledger_tail. No readiness or input-revision
+// recheck is added at publication. BeginWrite's temporary creation shares the
+// same creation mechanics with no preflight, retaining its per-task routing.
+//
+// A preflight refusal, cancellation or definite append failure removes the
+// candidate directory, branch and anchor and leaves no creation record. A
+// cleanup failure preserves the primary error and leaves reconciliation to
+// remove the orphan at the next Open. An uncertain or poisoned append retains
+// the candidate and poisons the service; replay decides whether it survived.
+// OpenScratch only looks up the named open dedicated scratch. Missing, closed
+// or temporary scratches give ErrNoScratch; that lookup never creates a
+// replacement. After closure, the task context's next authorized file call
+// through UseScratch creates a fresh dedicated scratch from canonical.
+//
 // Before materialization, a recursive NUL-delimited tree listing rejects case
 // collisions over paths and directory prefixes on every platform, naming both
 // paths. An unmaterializable baseline is never checked out first.

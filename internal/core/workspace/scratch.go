@@ -10,6 +10,7 @@ import (
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/ledgerstore"
 )
 
 // Scratch is a private worktree bound to one context and workspace. Dir is absolute.
@@ -48,9 +49,49 @@ func (s Scratch) worktree() scratchWorktree {
 	return scratchWorktree{Dir: s.Dir, Branch: s.Branch, BaseCommit: s.BaseCommit, AnchorTree: s.AnchorTree, AnchorRef: "refs/dwarf-harness/anchors/" + s.ID.String()}
 }
 
-// Scratch returns the pair's open scratch, creating it on first use. Concurrent
-// first uses of that pair wait within ctx; unrelated pairs proceed independently.
+// Scratch is the unguarded creator: it returns the pair's open scratch, creating
+// it on first use. Concurrent first uses share UseScratch's per-pair flight.
 func (s *Service) Scratch(ctx context.Context, contextID, workspaceID uuid.UUID) (Scratch, error) {
+	return s.scratch(ctx, contextID, workspaceID, nil)
+}
+
+// UseScratch returns the pair's open dedicated scratch without a preflight, or
+// creates one and publishes it only at the tail authorized by preflight.
+// The trusted closure is required, never stored and called without workspace
+// locks, after materialization. Three moved tails give BusyError "ledger_tail".
+func (s *Service) UseScratch(ctx context.Context, contextID, workspaceID uuid.UUID, preflight func(context.Context) (uint64, error)) (Scratch, error) {
+	if preflight == nil {
+		return Scratch{}, ErrInvalid
+	}
+	return s.scratch(ctx, contextID, workspaceID, preflight)
+}
+
+// OpenScratch returns only the named open dedicated scratch. Missing, closed
+// and temporary scratches give ErrNoScratch; this lookup never creates.
+func (s *Service) OpenScratch(ctx context.Context, scratchID uuid.UUID) (Scratch, error) {
+	if err := s.start(); err != nil {
+		return Scratch{}, err
+	}
+	defer s.ops.Done()
+	if !validID(scratchID) {
+		return Scratch{}, ErrInvalid
+	}
+	if err := ctx.Err(); err != nil {
+		return Scratch{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.usableLocked(); err != nil {
+		return Scratch{}, err
+	}
+	scratch, ok := s.scratches[scratchID]
+	if !ok || scratch.closed || scratch.ParentScratchID != (uuid.UUID{}) {
+		return Scratch{}, ErrNoScratch
+	}
+	return scratch.Scratch, nil
+}
+
+func (s *Service) scratch(ctx context.Context, contextID, workspaceID uuid.UUID, preflight func(context.Context) (uint64, error)) (Scratch, error) {
 	if err := s.start(); err != nil {
 		return Scratch{}, err
 	}
@@ -64,9 +105,9 @@ func (s *Service) Scratch(ctx context.Context, contextID, workspaceID uuid.UUID)
 			return Scratch{}, err
 		}
 		s.mu.Lock()
-		if s.poisoned {
+		if err := s.usableLocked(); err != nil {
 			s.mu.Unlock()
-			return Scratch{}, ErrPoisoned
+			return Scratch{}, err
 		}
 		w, ok := s.workspaces[workspaceID]
 		if !ok {
@@ -80,6 +121,9 @@ func (s *Service) Scratch(ctx context.Context, contextID, workspaceID uuid.UUID)
 		}
 		if waiting := s.creating[pair]; waiting != nil {
 			s.mu.Unlock()
+			if s.deps.beforeScratchWait != nil {
+				s.deps.beforeScratchWait()
+			}
 			select {
 			case <-ctx.Done():
 				return Scratch{}, ctx.Err()
@@ -95,11 +139,11 @@ func (s *Service) Scratch(ctx context.Context, contextID, workspaceID uuid.UUID)
 			delete(s.creating, pair)
 			s.mu.Unlock()
 		}()
-		return s.createScratch(ctx, pair, w, uuid.UUID{}, "")
+		return s.createScratch(ctx, pair, w, uuid.UUID{}, "", preflight)
 	}
 }
 
-func (s *Service) createScratch(ctx context.Context, pair scratchPair, w workspaceState, parent uuid.UUID, base string) (Scratch, error) {
+func (s *Service) createScratch(ctx context.Context, pair scratchPair, w workspaceState, parent uuid.UUID, base string, preflight func(context.Context) (uint64, error)) (Scratch, error) {
 	if s.git.unavailable != nil {
 		return Scratch{}, s.git.unavailable
 	}
@@ -165,7 +209,31 @@ func (s *Service) createScratch(ctx context.Context, pair scratchPair, w workspa
 		s.deps.beforeAppend()
 	}
 	if err == nil {
-		err = s.append(ctx, []ledger.Draft{{Type: ledger.TypeScratchCreated, TypeVersion: 1, Actor: ledger.ActorCore, ContextID: pair.context, Payload: payload}})
+		drafts := []ledger.Draft{{Type: ledger.TypeScratchCreated, TypeVersion: 1, Actor: ledger.ActorCore, ContextID: pair.context, Payload: payload}}
+		if preflight == nil {
+			err = s.append(ctx, drafts)
+		} else {
+			for range 3 {
+				if err = ctx.Err(); err != nil {
+					break
+				}
+				var tail uint64
+				tail, err = preflight(ctx)
+				if err != nil {
+					break
+				}
+				s.mu.Lock()
+				err = s.usableLocked()
+				if err == nil {
+					err = s.appendLocked(ctx, drafts, &tail)
+				}
+				s.mu.Unlock()
+				if !errors.Is(err, ledgerstore.ErrTailMoved) {
+					break
+				}
+				err = &BusyError{Reason: "ledger_tail"}
+			}
+		}
 	}
 	if err != nil {
 		// An uncertain commit may be retained on recovery. Never remove its
@@ -357,7 +425,7 @@ func (s *Service) CloseScratch(ctx context.Context, closure Closure) (ClosureRes
 		}
 		s.mu.Lock()
 		before := s.retainedRefs(w.ID)
-		err = s.appendLocked(ctx, drafts)
+		err = s.appendLocked(ctx, drafts, nil)
 		after := s.retainedRefs(w.ID)
 		s.mu.Unlock()
 		if err != nil {

@@ -22,6 +22,7 @@ import (
 )
 
 const workspaceChildColony = "DWARF_WORKSPACE_CHILD_COLONY"
+const workspaceChildScratchContext = "DWARF_WORKSPACE_CHILD_SCRATCH_CONTEXT"
 
 func TestHelperScratchCrash(t *testing.T) {
 	colony := os.Getenv(workspaceChildColony)
@@ -54,7 +55,11 @@ func TestHelperScratchCrash(t *testing.T) {
 		_, err = admission(service, rootRequest(Scratch{ContextID: c, WorkspaceID: workspaceID}))
 		t.Fatalf("parent failed to kill admission before append: %v", err)
 	}
-	if _, err := service.Scratch(context.Background(), uuid.NewV7(), workspaceID); err != nil {
+	contextID, err := uuid.Parse(os.Getenv(workspaceChildScratchContext))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.UseScratch(context.Background(), contextID, workspaceID, func(context.Context) (uint64, error) { return store.Durable(), nil }); err != nil {
 		t.Fatal(err)
 	}
 	t.Fatal("parent failed to kill creation before append")
@@ -69,10 +74,9 @@ func TestOpenReconciles(t *testing.T) {
 		if err := f.store.Close(); err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		t.Cleanup(cancel)
-		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestHelperScratchCrash$")
-		cmd.Env = append(slices.Clone(f.env), workspaceChildColony+"="+f.colony, "DWARF_WORKSPACE_CHILD_ID="+f.w.ID.String())
+		contextID := uuid.NewV7()
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestHelperScratchCrash$")
+		cmd.Env = append(slices.Clone(f.env), workspaceChildColony+"="+f.colony, "DWARF_WORKSPACE_CHILD_ID="+f.w.ID.String(), workspaceChildScratchContext+"="+contextID.String())
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		stdout, err := cmd.StdoutPipe()
@@ -132,6 +136,18 @@ func TestOpenReconciles(t *testing.T) {
 		if f.store.Durable() != 3 {
 			t.Fatal("crashed creation left a scratch record")
 		}
+		scratch, err := f.svc.UseScratch(context.Background(), contextID, f.w.ID, func(context.Context) (uint64, error) { return f.store.Durable(), nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := string(readTestFile(t, filepath.Join(scratch.Dir, "base.txt"))); got != "one\ntwo\n" {
+			t.Fatalf("recovered first use bytes: %q", got)
+		}
+		records := scratchCreations(t, f, contextID)
+		if len(records) != 1 || records[0].ScratchID != scratch.ID {
+			t.Fatalf("recovered creation records: %+v", records)
+		}
+		assertScratchMaterializations(t, f, scratch)
 	})
 	t.Run("closed_leftover", func(t *testing.T) {
 		t.Parallel()
@@ -255,28 +271,55 @@ type uncertainStore struct {
 }
 
 func (s *uncertainStore) Append(ctx context.Context, drafts []ledger.Draft) (appender.Committed, error) {
+	return s.append(ctx, drafts, nil)
+}
+
+func (s *uncertainStore) AppendAt(ctx context.Context, tail uint64, drafts []ledger.Draft) (appender.Committed, error) {
+	return s.append(ctx, drafts, &tail)
+}
+
+func (s *uncertainStore) append(ctx context.Context, drafts []ledger.Draft, tail *uint64) (appender.Committed, error) {
 	inject := false
 	s.once.Do(func() { inject = true })
-	if inject {
-		if s.persist {
-			if _, err := s.Store.Append(ctx, drafts); err != nil {
-				return appender.Committed{}, err
-			}
+	var committed appender.Committed
+	var err error
+	if !inject || s.persist {
+		if tail == nil {
+			committed, err = s.Store.Append(ctx, drafts)
+		} else {
+			committed, err = s.Store.AppendAt(ctx, *tail, drafts)
 		}
+		if err != nil {
+			return appender.Committed{}, err
+		}
+	}
+	if inject {
 		return appender.Committed{}, appender.ErrUncertain
 	}
-	return s.Store.Append(ctx, drafts)
+	return committed, nil
 }
 
 func TestUncertainAppendPoisons(t *testing.T) {
 	t.Parallel()
-	for _, persist := range []bool{false, true} {
-		t.Run(fmt.Sprintf("persist_%t", persist), func(t *testing.T) {
+	for _, row := range []struct {
+		name             string
+		persist, guarded bool
+	}{
+		{name: "persist_false"},
+		{name: "persist_true", persist: true},
+		{name: "guarded_persist_true", persist: true, guarded: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			f := newServiceFixture(t)
-			f.svc.store = &uncertainStore{Store: f.store, persist: persist}
+			f.svc.store = &uncertainStore{Store: f.store, persist: row.persist}
 			c := uuid.NewV7()
-			_, err := f.svc.Scratch(context.Background(), c, f.w.ID)
+			var err error
+			if row.guarded {
+				_, err = f.svc.UseScratch(context.Background(), c, f.w.ID, func(context.Context) (uint64, error) { return f.store.Durable(), nil })
+			} else {
+				_, err = f.svc.Scratch(context.Background(), c, f.w.ID)
+			}
 			if !errors.Is(err, appender.ErrUncertain) {
 				t.Fatalf("initial failure: %v", err)
 			}
@@ -298,8 +341,37 @@ func TestUncertainAppendPoisons(t *testing.T) {
 			if f.store.Durable() != before {
 				t.Fatal("poisoned service wrote")
 			}
+			var recorded uuid.UUID
+			if row.guarded {
+				records := scratchCreations(t, f, c)
+				if len(records) != 1 {
+					t.Fatalf("uncertain committed records: %+v", records)
+				}
+				recorded = records[0].ScratchID
+				if err := f.svc.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.store.Close(); err != nil {
+					t.Fatal(err)
+				}
+				f.store, _, err = ledgerstore.Open(f.colony, ledger.Defined())
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			f.reopen(t, serviceConfig())
-			s := mustScratch(t, f, c)
+			var s Scratch
+			if row.guarded {
+				s, err = f.svc.UseScratch(context.Background(), c, f.w.ID, func(context.Context) (uint64, error) {
+					return 0, errors.New("recovered scratch must be reused")
+				})
+				if err != nil || s.ID != recorded {
+					t.Fatalf("uncertain scratch not reused: %+v %v", s, err)
+				}
+				assertScratchMaterializations(t, f, s)
+			} else {
+				s = mustScratch(t, f, c)
+			}
 			if _, err := os.Stat(s.Dir); err != nil {
 				t.Fatalf("recovery lost acknowledged scratch: %v", err)
 			}

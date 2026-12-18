@@ -17,6 +17,215 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 )
 
+// assertScratchMaterializations checks the complete scratch namespace, not only
+// the returned identity: a refused candidate must leave no unrecorded sibling.
+func assertScratchMaterializations(t *testing.T, f *serviceFixture, want ...Scratch) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(f.colony, "scratch"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirs := map[string]bool{}
+	branches, err := f.svc.listRefs(context.Background(), f.svc.workspaces[f.w.ID], "refs/heads/dwarf-harness/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchors, err := f.svc.anchorRefs(context.Background(), f.svc.workspaces[f.w.ID])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		dirs[entry.Name()] = entry.IsDir()
+	}
+	if len(dirs) != len(want) || len(branches) != len(want) || len(anchors) != len(want) {
+		t.Fatalf("scratch inventory: directories=%v branches=%v anchors=%v; want %d scratches", dirs, branches, anchors, len(want))
+	}
+	for _, scratch := range want {
+		if !dirs[filepath.Base(scratch.Dir)] || branches[scratch.Branch] != scratch.BaseCommit || anchors[scratch.worktree().AnchorRef] != scratch.BaseCommit {
+			t.Fatalf("missing scratch materialization: %+v", scratch)
+		}
+	}
+}
+
+func scratchCreations(t *testing.T, f *serviceFixture, contextID uuid.UUID) []ledger.ScratchCreated {
+	t.Helper()
+	var result []ledger.ScratchCreated
+	for _, commit := range serviceCommits(t, f.store) {
+		for _, record := range commit.Records {
+			if record.Type != ledger.TypeScratchCreated {
+				continue
+			}
+			created, err := ledger.DecodeScratchCreated(record.Payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if created.ContextID == contextID && created.WorkspaceID == f.w.ID {
+				result = append(result, created)
+			}
+		}
+	}
+	return result
+}
+
+func TestScratchUseGuarded(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		move   bool
+		refuse bool
+	}{
+		{name: "create_and_reuse"},
+		{name: "refused_after_materialization", refuse: true},
+		{name: "tail_moved_then_refused", move: true, refuse: true},
+		{name: "tail_moved_then_authorized", move: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f := newServiceFixture(t)
+			ctx := context.Background()
+			contextID := uuid.NewV7()
+			refusal := &os.PathError{Op: "preflight", Err: os.ErrPermission}
+			calls := 0
+			var retained []Scratch
+			preflight := func(context.Context) (uint64, error) {
+				calls++
+				if calls == 1 {
+					entries, err := os.ReadDir(filepath.Join(f.colony, "scratch"))
+					if err != nil || len(entries) != 1 {
+						t.Fatalf("preflight preceded materialization: %v %v", entries, err)
+					}
+					if got := string(readTestFile(t, filepath.Join(f.colony, "scratch", entries[0].Name(), "base.txt"))); got != "one\ntwo\n" {
+						t.Fatalf("candidate bytes: %q", got)
+					}
+					if row.move {
+						tail := f.store.Durable()
+						retained = append(retained, mustScratch(t, f, uuid.NewV7()))
+						return tail, nil
+					}
+				}
+				if row.refuse {
+					return 0, refusal
+				}
+				return f.store.Durable(), nil
+			}
+			got, err := f.svc.UseScratch(ctx, contextID, f.w.ID, preflight)
+			wantCalls := 1
+			if row.move {
+				wantCalls++
+			}
+			if calls != wantCalls {
+				t.Fatalf("preflight calls=%d, want %d", calls, wantCalls)
+			}
+			if row.refuse {
+				var pathError *os.PathError
+				if !errors.Is(err, os.ErrPermission) || !errors.As(err, &pathError) || pathError != refusal {
+					t.Fatalf("preflight error identity lost: %v", err)
+				}
+				if got != (Scratch{}) || len(scratchCreations(t, f, contextID)) != 0 {
+					t.Fatal("refused creation returned or recorded a scratch")
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				retained = append(retained, got)
+				again, err := f.svc.UseScratch(ctx, contextID, f.w.ID, func(context.Context) (uint64, error) {
+					t.Error("reused scratch called preflight")
+					return 0, refusal
+				})
+				if err != nil || again != got {
+					t.Fatalf("reuse: %+v %v; want %+v", again, err, got)
+				}
+				records := scratchCreations(t, f, contextID)
+				if len(records) != 1 || records[0].ScratchID != got.ID {
+					t.Fatalf("creation records: %+v", records)
+				}
+			}
+			assertScratchMaterializations(t, f, retained...)
+		})
+	}
+}
+
+func TestScratchUseConcurrentFirstUse(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	ctx := context.Background()
+	contextID := uuid.NewV7()
+	materialized, release, joined := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	f.svc.deps.beforeAppend = func() {
+		close(materialized)
+		<-release
+	}
+	f.svc.deps.beforeScratchWait = func() { close(joined) }
+	type result struct {
+		scratch Scratch
+		err     error
+	}
+	first, second := make(chan result, 1), make(chan result, 1)
+	go func() {
+		scratch, err := f.svc.UseScratch(ctx, contextID, f.w.ID, func(context.Context) (uint64, error) { return f.store.Durable(), nil })
+		first <- result{scratch, err}
+	}()
+	select {
+	case <-materialized:
+	case got := <-first:
+		t.Fatalf("creator did not reach materialization: %v", got.err)
+	}
+	go func() {
+		scratch, err := f.svc.UseScratch(ctx, contextID, f.w.ID, func(context.Context) (uint64, error) {
+			return 0, errors.New("waiter must reuse the winner")
+		})
+		second <- result{scratch, err}
+	}()
+	select {
+	case <-joined:
+	case got := <-second:
+		t.Fatalf("waiter did not join the flight: %+v", got)
+	}
+	unblock()
+	a, b := <-first, <-second
+	if a.err != nil || b.err != nil || a.scratch != b.scratch {
+		t.Fatalf("first uses differ: %+v %+v", a, b)
+	}
+	records := scratchCreations(t, f, contextID)
+	if len(records) != 1 || records[0].ScratchID != a.scratch.ID {
+		t.Fatalf("creation records: %+v", records)
+	}
+	assertScratchMaterializations(t, f, a.scratch)
+}
+
+func TestOpenScratch(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	ctx := context.Background()
+	open := mustScratch(t, f, uuid.NewV7())
+	closed := mustScratch(t, f, uuid.NewV7())
+	if _, err := f.svc.CloseScratch(ctx, ownerClosure(closed)); err != nil {
+		t.Fatal(err)
+	}
+	binding := testWriteBinding(open)
+	binding.ContextID = uuid.NewV7()
+	writer := mustWriter(t, f, binding)
+	temporary := writer.Scratch()
+	before := f.store.Durable()
+	got, err := f.svc.OpenScratch(ctx, open.ID)
+	if err != nil || got != open {
+		t.Fatalf("open lookup: %+v %v", got, err)
+	}
+	for _, id := range []uuid.UUID{closed.ID, temporary.ID, uuid.NewV7()} {
+		if got, err := f.svc.OpenScratch(ctx, id); !errors.Is(err, ErrNoScratch) || got != (Scratch{}) {
+			t.Fatalf("non-open dedicated lookup: %+v %v", got, err)
+		}
+	}
+	if f.store.Durable() != before {
+		t.Fatal("lookup appended a record")
+	}
+	assertScratchMaterializations(t, f, open, temporary)
+}
+
 func TestScratchOnePerPair(t *testing.T) {
 	t.Parallel()
 	f := newServiceFixture(t)

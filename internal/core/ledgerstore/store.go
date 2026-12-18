@@ -693,6 +693,17 @@ func (s *Store) Durable() uint64 { return s.acked.Load() }
 // does not hold, or that ledger.EncodeCommit rejects. ctx bounds only the wait
 // for the writer turn. See package appender for the other errors.
 func (s *Store) Append(ctx context.Context, drafts []ledger.Draft) (appender.Committed, error) {
+	return s.append(ctx, drafts, nil)
+}
+
+// AppendAt is Append, except that it writes only at the expected tail. Under
+// the writer turn, after the closed and poisoned checks and before validation,
+// a mismatch returns ErrTailMoved, writes nothing and uses no sequence.
+func (s *Store) AppendAt(ctx context.Context, tail uint64, drafts []ledger.Draft) (appender.Committed, error) {
+	return s.append(ctx, drafts, &tail)
+}
+
+func (s *Store) append(ctx context.Context, drafts []ledger.Draft, tail *uint64) (appender.Committed, error) {
 	// select chooses at random between a free turn and an ended ctx, so an
 	// ended ctx is checked first and never takes the turn.
 	if err := ctx.Err(); err != nil {
@@ -709,6 +720,9 @@ func (s *Store) Append(ctx context.Context, drafts []ledger.Draft) (appender.Com
 		return appender.Committed{}, appender.ErrClosed
 	case s.poison != nil:
 		return appender.Committed{}, fmt.Errorf("%w: %w", appender.ErrPoisoned, s.poison)
+	}
+	if tail != nil && s.chain.Seq != *tail {
+		return appender.Committed{}, fmt.Errorf("%w: expected tail %d, log tail %d", ErrTailMoved, *tail, s.chain.Seq)
 	}
 	if err := s.checkCatalogue(drafts); err != nil {
 		return appender.Committed{}, err

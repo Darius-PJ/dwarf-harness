@@ -243,7 +243,7 @@ func (s *Service) BeginWrite(ctx context.Context, b WriteBinding) (_ *Writer, er
 		if err := s.repairScratchTip(ctx, w, parent); err != nil {
 			return nil, err
 		}
-		created, err := s.createScratch(ctx, scratchPair{b.ContextID, parent.WorkspaceID}, w, parent.ID, parent.TipCommit)
+		created, err := s.createScratch(ctx, scratchPair{b.ContextID, parent.WorkspaceID}, w, parent.ID, parent.TipCommit, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -685,7 +685,7 @@ func (w *Writer) CommitObserved(ctx context.Context) (result Observation, err er
 		s.deps.beforeAppend()
 	}
 	s.mu.Lock()
-	err = s.appendLocked(ctx, drafts)
+	err = s.appendLocked(ctx, drafts, nil)
 	if err == nil {
 		scratch = s.scratches[scratch.ID]
 		result = Observation{ID: id, ScratchID: scratch.ID, Commit: p.ScratchCommit, Tree: p.ScratchTree, Sequence: scratch.observationSequence}
