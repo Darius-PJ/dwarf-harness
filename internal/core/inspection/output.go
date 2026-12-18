@@ -125,10 +125,10 @@ func (q *Query) outputPage(ctx context.Context, page launcher.InspectionPage) (l
 	}
 	code := ""
 	switch {
-	case !found:
-		code = "not_recorded"
 	case o.sealed && !q.diagnostic:
 		code = "sealed"
+	case !found:
+		code = "not_recorded"
 	case !q.diagnostic:
 		code = "withheld_local_content"
 	}

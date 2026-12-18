@@ -20,7 +20,7 @@ type inspectionBodies struct {
 	bodies string
 }
 
-func outputFixture(t *testing.T, chapter string, height, sequence uint64, events string) (inspectionBodies, ledger.Digest) {
+func outputFixture(t *testing.T, chapter string, height, sequence uint64, events string, kinds ...string) (inspectionBodies, ledger.Digest) {
 	t.Helper()
 	records := chapterRecords(t, savedChapter(t, chapter, height))
 	draft := records[sequence-1].Draft
@@ -28,6 +28,9 @@ func outputFixture(t *testing.T, chapter string, height, sequence uint64, events
 	bodies := map[ledger.Digest][]byte{}
 	var first ledger.Digest
 	for _, entry := range []struct{ kind, text string }{{"events", events}, {"stderr", "stderr-last\n"}, {"stdout", "stdout-only\n"}} {
+		if len(kinds) != 0 && !slices.Contains(kinds, entry.kind) {
+			continue
+		}
 		digest := ledger.Digest(sha256.Sum256([]byte(entry.text)))
 		if entry.kind == "events" {
 			first = digest
@@ -173,7 +176,7 @@ func TestOutputCollectedBodyIsNotCorruption(t *testing.T) {
 }
 func TestOutputSealedSelectorCannotBypassMode(t *testing.T) {
 	t.Parallel()
-	store, _ := outputFixture(t, "f2/20", 106, 74, "{\"Action\":\"output\",\"Output\":\"sealed-text\\n\"}\n")
+	store, _ := outputFixture(t, "f2/20", 106, 74, "{\"Action\":\"output\",\"Output\":\"sealed-text\\n\"}\n", "events", "stderr")
 	selection := launcher.InspectOutput{Sequence: 74, Artifact: "events"}
 	ordinary := outputRows(t, store, selection, false, cleanVeto)
 	if ordinary[0].Output.Availability != "sealed" || ordinary[0].Text != "" {
@@ -183,4 +186,21 @@ func TestOutputSealedSelectorCannotBypassMode(t *testing.T) {
 	if audit[0].Text != "sealed-text\n" {
 		t.Fatalf("explicit audit unavailable: %+v", audit)
 	}
+	t.Run("unrecorded_stdout", func(t *testing.T) {
+		t.Parallel()
+		selection := launcher.InspectOutput{Sequence: 74, Artifact: "stdout"}
+		row := outputRows(t, store, selection, false, cleanVeto)[0]
+		if row.Status != "sealed" || row.Visibility != "sealed" || row.Reason != "" || row.CheckName != "" || row.TestName != "" || row.AttemptID != (uuid.UUID{}) || row.Text != "" || row.Output.Availability != "sealed" || row.Output.SHA256 != "" || row.Output.Bytes != 0 {
+			t.Fatalf("unrecorded kind bypassed seal: %+v", row)
+		}
+		records := chapterRecords(t, savedStore{store.Colony(), store.LogDir(), store.Durable()})
+		finish, err := ledger.DecodeValidationAttemptFinished(records[73].Payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		audit := outputRows(t, store, selection, true, cleanVeto)[0]
+		if audit.Output.Availability != "not_recorded" || audit.Status != finish.Outcome || audit.Reason != finish.Reason || audit.AttemptID != finish.AttemptID {
+			t.Fatalf("explicit audit changed: %+v", audit)
+		}
+	})
 }

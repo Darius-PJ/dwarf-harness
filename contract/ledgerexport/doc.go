@@ -48,12 +48,13 @@
 // inferred from current configuration. Agent attribution also has the existing
 // bounded context-origin map; ID selections do not build that map. All selectors
 // retain the timeline projector's bounded concurrently-open joins. In ordinary
-// mode a sealed or audit-only attempt exports only its coarse projected row:
-// no body descriptors and no payload-only dependencies. Its own defining
-// identities remain usable as support, and its direct needs come only from the
-// coarse row. A chosen selector naming that row counts as found without
-// disclosing whether the artifact exists. Diagnostic export is an explicit owner
-// audit: rows, descriptors and chosen bodies remain subject to the credential veto.
+// mode every coarse sealed record exports only its coarse projected row, with
+// no descriptors and no payload-derived support. Its own defining identities
+// remain usable as support, and its direct needs come only from the coarse row.
+// A chosen selector naming that row counts as found without disclosing whether
+// the artifact exists. Diagnostic export is an explicit owner audit. In both
+// modes the credential veto applies to exported row payloads and chosen bodies,
+// not to descriptors, which carry metadata including digests and sizes.
 //
 // A body's descriptor immediately follows its record, in reference_index order:
 // kind=body, source_sequence, reference_index, storage (body or context_object),
