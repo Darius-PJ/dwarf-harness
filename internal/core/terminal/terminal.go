@@ -1463,7 +1463,11 @@ func (r *runner) event(e session.Event) {
 	case ledger.RuntimeToolStarted:
 		r.say(ids, "event", e.Type+" "+v.ToolName+" "+v.Operation)
 	case ledger.RuntimeToolResult:
-		r.say(ids, "event", e.Type+" "+v.Outcome)
+		text := e.Type + " " + v.Outcome + " tool=" + v.ToolID.String()
+		if v.Outcome != "ok" {
+			text += fmt.Sprintf(" /cause {\"tool\":%q}", v.ToolID.String())
+		}
+		r.say(ids, "event", text)
 	case ledger.ObjectRef:
 		r.say(ids, "event", fmt.Sprintf("%s %d bytes", e.Type, v.Bytes))
 	case ledger.RuntimePaidResult:

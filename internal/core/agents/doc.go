@@ -1414,6 +1414,25 @@
 // never reads a task's dedicated scratch or its temporary through the file tool,
 // and another agent's binding is always denied.
 //
+// A task context's first authorized file call (read, search, write or edit)
+// creates its dedicated scratch before local admission. Only absence enters
+// this path: an existing scratch retains the ordinary checks and outcomes.
+// Safe paths and size bounds precede creation. A pure history-refreshed phase
+// checks the selected grant, active task, parent turn, eligibility, live
+// continuation and workspace registration before C2 and again after checkout.
+// C2 publishes only at that phase's authorized ledger tail; a definite refusal
+// removes its unrecorded candidate. Three moved tails requeue the tool.
+// No agents mutex or gate spans UseScratch. Selected reads use OpenScratch,
+// which cannot create a replacement after closure. A general context, or a
+// sibling before the owning task's first file call, gets file_scratch_required.
+// ScratchBinding remains read-only; creation grants no file or landing authority.
+//
+// First-use correction codes are file_scratch_required (denied), and
+// file_git_unavailable, file_inputs_unavailable, file_inputs_stale,
+// file_workspace_unverified and file_scratch_failed (unavailable). Each is
+// fixed advice through owner inspection, never native error or path text.
+// A poisoned store retains the ordinary host recovery path.
+//
 // Initialize/advance/park/resume/close take Service.mu for planned-tail CAS,
 // never a scope gate. Atomic tools retain their successful reservation across
 // resume and rerun the whole guarded phase before I/O/Submit, without acquiring

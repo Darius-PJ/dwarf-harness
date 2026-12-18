@@ -55,6 +55,7 @@ type serviceDeps struct {
 	beforeReplayWait        func()
 	afterCloseFence         func()
 	beforeFinishCommit      func(turn uuid.UUID) error // Test seam: its error stands in for CommitObserved's.
+	beforeScratchPreflight  func()                     // Test seam: after candidate materialization, before its authority recheck.
 	afterServiceCommit      func(*serviceGroup)
 	beforeServiceSubmit     func() error // Test seam: its error stands in for SubmitAt's.
 	afterServiceTimerArm    func()

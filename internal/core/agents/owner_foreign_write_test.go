@@ -108,6 +108,62 @@ func foreignProgram(t *testing.T, f *continuationCaptureFixture, calls []struct{
 
 func TestTurnLoopForeignTaskWrite(t *testing.T) {
 	t.Parallel()
+	t.Run("first_use_parent_then_sibling", func(t *testing.T) {
+		t.Parallel()
+		var calls []struct{ ID, Name, Arguments string }
+		var posts atomic.Int64
+		f := newTurnFixture(t, "anthropic", func(w http.ResponseWriter, r *http.Request) {
+			model, _ := turnRequest(t, r)
+			w.Header().Set("Content-Type", "text/event-stream")
+			if posts.Add(1)%2 == 1 {
+				_, _ = io.WriteString(w, turnAnthropic(model, calls, ""))
+			} else {
+				_, _ = io.WriteString(w, turnAnthropic(model, nil, "sibling work finished"))
+			}
+		}, nil)
+		registered := taskFileWorkspace(t, f)
+		parent := f.workSetting(t, 83000, "Parent task")
+		taskFileGrant(t, f, registered, parent.Binding, parent.Binding, "")
+		taskFileGrant(t, f, registered, bindingOf(f.origin), parent.Binding, "")
+		assertNoTaskScratch(t, f, registered)
+		f.enable(t, parent)
+		calls = []struct{ ID, Name, Arguments string }{
+			{"parent-read", "file_read_v1", fmt.Sprintf(`{"schema":1,"workspace_id":%q,"path":"seed.txt","max_bytes":1024}`, registered.ID)},
+			{"parent-write", "file_write_v1", fmt.Sprintf(`{"schema":1,"workspace_id":%q,"path":"parent.txt","expected_sha256":"absent","text":"parent acknowledged tip"}`, registered.ID)},
+		}
+		start, err := f.view.Do(context.Background(), turnMessage(parent.Binding.ContextID, "Prepare the parent"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, events := f.finished(t, start.TurnID)
+		for _, value := range taskFileResults(t, f, parent.Binding, events) {
+			if value.Status != "ok" {
+				t.Fatalf("own first use failed: %+v", value)
+			}
+		}
+		created := taskScratchRecords(t, f)
+		if result.Outcome != "finished" || len(created) != 1 || created[0].ContextID != parent.Binding.ContextID {
+			t.Fatalf("own first use did not create its parent: %+v %+v", result, created)
+		}
+		scratch, err := f.workspace.OpenScratch(context.Background(), created[0].ScratchID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls = turnCalls("file_edit_v1", fmt.Sprintf(`{"schema":1,"workspace_id":%q,"task_context_id":%q,"path":"parent.txt","expected_sha256":%q,"old_text":"parent","new_text":"sibling"}`, registered.ID, parent.Binding.ContextID, ledger.Digest(sha256.Sum256([]byte("parent acknowledged tip"))).String()))
+		_, start = f.send(t)
+		result, events = f.finished(t, start.TurnID)
+		results := f.toolResults(t, events)
+		records := foreignRecords(t, &continuationCaptureFixture{turnFixture: f, store: &continuationCaptureStore{Store: f.store}}, start.TurnID)
+		if result.Outcome != "finished" || len(results) != 1 || results[0].Status != "ok" || len(records.created) != 1 || records.created[0].ParentScratchID != scratch.ID || records.created[0].BaseCommit != scratch.TipCommit || len(records.merged) != 1 || len(records.closed) != 1 {
+			t.Fatalf("sibling did not fork the real parent tip and merge: %+v %+v %+v", result, results, records)
+		}
+		if got := string(readTestFile(t, filepath.Join(scratch.Dir, "parent.txt"))); got != "sibling acknowledged tip" {
+			t.Fatalf("parent lost merged sibling edit: %q", got)
+		}
+		if len(taskScratchRecords(t, f)) != 2 {
+			t.Fatal("sibling received an extra dedicated scratch")
+		}
+	})
 	f := newContinuationCapture(t, true, nil)
 	var turn uuid.UUID
 	t.Run("write_creates_temporary_and_merges_back", func(t *testing.T) {

@@ -7,6 +7,9 @@ import (
 
 // HostCause is fixed public text. Callers supply codes, never native errors,
 // settings values or locators. The table is shared by executable and terminal.
+// Task first-use advice covers file_scratch_required, file_git_unavailable,
+// file_inputs_unavailable, file_inputs_stale, file_workspace_unverified and
+// file_scratch_failed. Failed tool events print their exact /cause selector.
 type HostCause struct{ Cause, Next string }
 
 var hostCauses = map[string]HostCause{
@@ -72,6 +75,12 @@ var hostCauses = map[string]HostCause{
 	"unsupported_platform":              {"validation disabled: this platform cannot run validation", "restart Core on a supported platform"},
 	"validation_interrupted":            {"validation was interrupted by the previous host exit", "inspect validation.status before requesting new work"},
 	"validation_recovery_pending":       {"validation closure remains unconfirmed", "restart Core to retry recovery before requesting new work"},
+	"file_scratch_required":             {"this context cannot create the task's scratch", "use the task's own context, or let it make an authorized file call before a sibling writes"},
+	"file_git_unavailable":              {"the required Git executable is unavailable", "restore the required Git executable and run doctor before new work"},
+	"file_inputs_unavailable":           {"the pinned workspace inputs are unavailable", "restore retained input bodies or review workspace inputs while the host is stopped"},
+	"file_inputs_stale":                 {"the workspace's Git or input identity changed", "review and apply workspace inputs while the host is stopped; no reapproval is automatic"},
+	"file_workspace_unverified":         {"the repository or its canonical main cannot be verified", "repair workspace registration and inputs, keep main present and not checked out, then run doctor"},
+	"file_scratch_failed":               {"the task scratch could not be created", "check repository and storage access and free space, run doctor, and restart the host to reconcile leftovers"},
 	"checks_disabled":                   {"mid-turn checks disabled: validation_capacity.mid_turn_checks is not configured", "configure mid_turn_checks.max_runs_per_turn, mid_turn_checks.total_ms and mid_turn_checks.stop_grace_ms explicitly before starting new work"},
 	"checks_invalid_names":              {"the check names are invalid", "use exact declared qualified names from one authorized workspace"},
 	"checks_undeclared":                 {"a selected check is not declared", "use only the supplied authorized qualified names"},

@@ -149,6 +149,68 @@ func containsAll(line string, parts []string) bool {
 	return true
 }
 
+func TestTerminalTaskScratchCause(t *testing.T) {
+	t.Parallel()
+	var arguments string
+	var posts atomic.Int64
+	f := newTurnFixture(t, "anthropic", func(w http.ResponseWriter, r *http.Request) {
+		model, _ := turnRequest(t, r)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if posts.Add(1) == 1 {
+			_, _ = io.WriteString(w, turnAnthropic(model, turnCalls("file_read_v1", arguments), ""))
+		} else {
+			_, _ = io.WriteString(w, turnAnthropic(model, nil, "workspace refusal received"))
+		}
+	}, nil)
+	registered := taskFileWorkspace(t, f)
+	setting := f.workSetting(t, 84000, "Unready workspace")
+	taskFileGrant(t, f, registered, setting.Binding, setting.Binding, "")
+	// Registration remains recorded, but the real repository no longer proves
+	// this colony's ownership. Creation must refuse without leaving a scratch.
+	taskFileGit(t, filepath.Dir(registered.CommonDir), "update-ref", "-d", "refs/dwarf-harness/colony")
+	arguments = fmt.Sprintf(`{"schema":1,"workspace_id":%q,"path":"seed.txt","max_bytes":1024}`, registered.ID)
+	f.enable(t, setting)
+	inspector := &inspectionTestTerminal{service: f.service}
+	h := runTerminalConfig(t, terminal.Config{Connection: terminal.Connection{Inspector: inspector, Agents: []terminal.Agent{
+		{AgentID: setting.Binding.AgentID, Session: f.terminalView(t, setting.Binding), Contexts: []terminal.Context{{ContextID: setting.Binding.ContextID, Title: setting.DisplayTitle}}},
+	}}})
+	h.wait(t, 0, "ready")
+	h.send(t, "Read the task file")
+	started := h.wait(t, 0, "event turn.started")
+	turn := turnFrom(t, h.line(started))
+	line := h.wait(t, started, "event tool.finished", "unavailable", "/cause ")
+	printed := h.line(line)
+	command := printed[strings.Index(printed, "/cause "):]
+	var selection struct {
+		Tool uuid.UUID `json:"tool"`
+	}
+	if json.Unmarshal([]byte(strings.TrimPrefix(command, "/cause ")), &selection) != nil || selection.Tool == (uuid.UUID{}) || !strings.Contains(printed, "tool="+selection.Tool.String()) {
+		t.Fatalf("tool result did not print a usable cause selector: %s", printed)
+	}
+	result, _ := f.finished(t, turn)
+	if result.Outcome != "finished" {
+		t.Fatalf("unready workspace did not finish with a recorded refusal: %+v", result)
+	}
+	h.send(t, command)
+	cause := h.wait(t, line, "code=file_workspace_unverified", "evidence=recorded", "next:")
+	if !strings.Contains(h.line(cause), "doctor") || !strings.Contains(h.line(cause), "main") {
+		t.Fatalf("cause omitted workspace recovery advice: %s", h.line(cause))
+	}
+	h.send(t, "/quit")
+	if err := <-h.done; err != nil {
+		t.Fatal(err)
+	}
+	if inspector.query != nil {
+		defer inspector.query.Close()
+	}
+	for _, line := range h.all() {
+		if strings.Contains(line, registered.CommonDir) || strings.Contains(line, f.root) || strings.Contains(line, "workspace:") || strings.Contains(line, "canonical first-use sentinel") {
+			t.Fatalf("terminal disclosed private failure detail: %s", line)
+		}
+	}
+	assertNoTaskScratch(t, f, registered)
+}
+
 func terminalTail(id uuid.UUID) string {
 	if id == (uuid.UUID{}) {
 		return "--------"

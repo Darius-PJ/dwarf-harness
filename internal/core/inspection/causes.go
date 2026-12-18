@@ -10,6 +10,11 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 )
 
+// Verified tool-result causes admit the fixed first-use codes
+// file_scratch_required, file_git_unavailable, file_inputs_unavailable,
+// file_inputs_stale, file_workspace_unverified and file_scratch_failed.
+// Unknown codes and ordinary denied keep their existing coarse fallback.
+
 type causeState struct {
 	selection                      launcher.InspectCause
 	owner                          Owner
@@ -191,7 +196,10 @@ func (q *Query) projectCauses(ctx context.Context, record ledger.Record, rows []
 				if json.Unmarshal(raw, &metadata) == nil && metadata.Error != nil {
 					// Only declared correction categories become public facts;
 					// arbitrary result values and member paths are never echoed.
-					if slices.Contains([]string{"checks_disabled", "checks_undeclared", "checks_invalid_names", "checks_read_scope", "checks_run_bound", "checks_time_bound", "checks_result_bound", "checks_input_bound", "checks_queue_full", "checks_native_capacity", "checks_capture_busy", "checks_recording_failed", "checks_recovery_pending", "checks_stopping"}, metadata.Error.Code) {
+					if slices.Contains([]string{
+						"checks_disabled", "checks_undeclared", "checks_invalid_names", "checks_read_scope", "checks_run_bound", "checks_time_bound", "checks_result_bound", "checks_input_bound", "checks_queue_full", "checks_native_capacity", "checks_capture_busy", "checks_recording_failed", "checks_recovery_pending", "checks_stopping",
+						"file_scratch_required", "file_git_unavailable", "file_inputs_unavailable", "file_inputs_stale", "file_workspace_unverified", "file_scratch_failed",
+					}, metadata.Error.Code) {
 						row.Reason = metadata.Error.Code
 						if code != "checks_refused_before_admission" {
 							code = metadata.Error.Code

@@ -186,7 +186,19 @@ func loopReadFile(root *os.Root, name string, limit int64) ([]byte, os.FileInfo,
 	return data[:n], info, nil
 }
 
+var errLoopScratchAbsent = errors.New("agents: dedicated scratch absent")
+
 func (r *loopRuntime) fileAuthority(t *loopTurn, inv *loopInvocation) (string, uuid.UUID, error) {
+	prefix, scratch, err := r.fileSelection(t, inv)
+	if errors.Is(err, errLoopScratchAbsent) {
+		err = ErrDenied
+	}
+	return prefix, scratch, err
+}
+
+// Only the initial file entrance distinguishes absence. Dispatch and disclosure
+// keep fileAuthority's ordinary refusal and never create a replacement.
+func (r *loopRuntime) fileSelection(t *loopTurn, inv *loopInvocation) (string, uuid.UUID, error) {
 	s, target := r.service, *inv.normalized.Target
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -202,22 +214,16 @@ func (r *loopRuntime) fileAuthority(t *loopTurn, inv *loopInvocation) (string, u
 		if target.Binding.AgentID != t.origin.AgentID {
 			return ErrDenied
 		}
-		if err := s.workspaceReady(t.ctx, reads, target, s.p.through); err != nil {
-			if isHistoryNeed(err) {
-				return err
-			}
+		registered, err := s.registeredResource(t.ctx, reads, target, s.p.through)
+		if isHistoryNeed(err) {
+			return err
+		}
+		if err != nil || !registered {
 			return ErrDenied
 		}
-		found := false
-		for _, resource := range chain[0].resources {
-			if resource.Kind == "workspace" && resource.WorkspaceID == target.WorkspaceID && resource.Binding == target.Binding && (resource.PathPrefix == "" || target.PathPrefix == resource.PathPrefix || strings.HasPrefix(target.PathPrefix, resource.PathPrefix+"/")) {
-				if !found || len(resource.PathPrefix) > len(prefix) {
-					prefix, found = resource.PathPrefix, true
-				}
-			}
-		}
-		if !found {
-			return ErrDenied
+		prefix, err = fileGrantPrefix(chain, target)
+		if err != nil {
+			return err
 		}
 		for id, scratch := range s.p.scratches {
 			if scratch.WorkspaceID == target.WorkspaceID && scratch.ContextID == target.Binding.ContextID && scratch.ParentScratchID == (uuid.UUID{}) && !scratch.closed {
@@ -225,9 +231,120 @@ func (r *loopRuntime) fileAuthority(t *loopTurn, inv *loopInvocation) (string, u
 				return nil
 			}
 		}
-		return ErrDenied
+		return errLoopScratchAbsent
 	})
 	return prefix, scratchID, err
+}
+
+func fileGrantPrefix(chain []grantRules, target ledger.Resource) (string, error) {
+	prefix, found := "", false
+	for _, resource := range chain[0].resources {
+		if resource.Kind == "workspace" && resource.WorkspaceID == target.WorkspaceID && resource.Binding == target.Binding && (resource.PathPrefix == "" || target.PathPrefix == resource.PathPrefix || strings.HasPrefix(target.PathPrefix, resource.PathPrefix+"/")) {
+			if !found || len(resource.PathPrefix) > len(prefix) {
+				prefix, found = resource.PathPrefix, true
+			}
+		}
+	}
+	if !found {
+		return "", ErrDenied
+	}
+	return prefix, nil
+}
+
+type fileScratchRefusal struct {
+	reason, outcome string
+	err             error
+}
+
+func (e *fileScratchRefusal) Error() string { return "agents: " + e.reason }
+func (e *fileScratchRefusal) Unwrap() error { return e.err }
+
+// The same pure phase runs before C2 and before each conditional publication.
+// No agents lock or gate spans the workspace call or its Git work.
+func (r *loopRuntime) scratchPreflight(ctx context.Context, t *loopTurn, inv *loopInvocation, maxBytes int64) (uint64, error) {
+	s, target := r.service, *inv.normalized.Target
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	bound := submissionIDs{t.origin.AgentID, t.origin.SessionID, t.origin.ContextID}
+	err := s.prepareHistoryLocked(ctx, &historyReadSet{}, &bound, true, func(reads *historyReadSet) error {
+		chain, err := s.authorize(ctx, reads, t.origin, inv.grant, inv.normalized.Operation, []ledger.Resource{target}, nil, maxBytes, s.p.through)
+		if err != nil {
+			return err
+		}
+		if chain[0].task != (ledger.TaskBinding{}) && (t.settings.TaskBinding == nil || *t.settings.TaskBinding != chain[0].task) {
+			return ErrDenied
+		}
+		if _, err := s.activeWorkTask(ctx, reads, t.origin, t.settings.TaskBinding, s.p.through); err != nil {
+			return err
+		}
+		parent, found, err := s.loadWork(ctx, reads, t.id, s.p.through)
+		if err != nil {
+			return err
+		}
+		if !found || parent.admission.Kind != "turn" || parent.ended || parent.released || parent.origin != t.origin || !sameScopedValue(parent.admission.TaskBinding, t.settings.TaskBinding) {
+			return ErrDenied
+		}
+		if err := s.guardEligibility(t.origin, eligibilityWork{turn: t.id}, s.p.through); err != nil {
+			return err
+		}
+		if err := s.guardedContinuation(ctx, reads, t.origin, t.id, "tool", inv.id, inv.effectID, s.p.through); err != nil {
+			return err
+		}
+		if _, err := s.continuationCallback(ctx, reads, inv.token); err != nil {
+			return err
+		}
+		registered, err := s.registeredResource(ctx, reads, target, s.p.through)
+		if err != nil {
+			return err
+		}
+		if !registered {
+			return ErrDenied
+		}
+		_, err = fileGrantPrefix(chain, target)
+		return err
+	})
+	return s.p.through, err
+}
+
+func (r *loopRuntime) createTaskScratch(t *loopTurn, inv *loopInvocation, maxBytes int64) error {
+	target := *inv.normalized.Target
+	if target.Binding != ledger.Binding(bindingOf(t.origin)) || t.settings.TaskBinding == nil {
+		return &fileScratchRefusal{reason: "file_scratch_required", outcome: "denied", err: ErrDenied}
+	}
+	if _, err := r.scratchPreflight(t.ctx, t, inv, maxBytes); err != nil {
+		return err
+	}
+	var preflightErr error
+	_, err := r.workspace.UseScratch(t.ctx, t.origin.ContextID, target.WorkspaceID, func(ctx context.Context) (uint64, error) {
+		if hook := r.service.deps.beforeScratchPreflight; hook != nil {
+			hook()
+		}
+		var tail uint64
+		tail, preflightErr = r.scratchPreflight(ctx, t, inv, maxBytes)
+		return tail, preflightErr
+	})
+	r.serviceProcessRefusal(t, err)
+	if err == nil || preflightErr != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, workspace.ErrPoisoned) {
+		return err
+	}
+	var busy *workspace.BusyError
+	if errors.As(err, &busy) && busy.Reason == "ledger_tail" {
+		return &BusyError{Reason: "ledger_tail"}
+	}
+	reason := "file_scratch_failed"
+	var unavailable *workspace.UnavailableError
+	switch {
+	case errors.Is(err, workspace.ErrGitUnavailable):
+		reason = "file_git_unavailable"
+	case errors.Is(err, workspace.ErrNoCanonical), errors.Is(err, workspace.ErrCanonicalCheckedOut):
+		reason = "file_workspace_unverified"
+	case errors.As(err, &unavailable):
+		switch unavailable.Reason {
+		case "git_unavailable", "inputs_unavailable", "inputs_stale", "workspace_unverified":
+			reason = "file_" + unavailable.Reason
+		}
+	}
+	return &fileScratchRefusal{reason: reason, outcome: "unavailable", err: err}
 }
 
 func (r *loopRuntime) file(t *loopTurn, inv *loopInvocation) (data any, receipt uint64, err error) {
@@ -236,8 +353,9 @@ func (r *loopRuntime) file(t *loopTurn, inv *loopInvocation) (data any, receipt 
 	if decodeLoopJSON(inv.normalized.Arguments, &args) != nil {
 		return nil, 0, ErrInvalid
 	}
-	prefix, scratchID, err := r.fileAuthority(t, inv)
-	if err != nil {
+	prefix, scratchID, err := r.fileSelection(t, inv)
+	absent := errors.Is(err, errLoopScratchAbsent)
+	if err != nil && !absent {
 		return nil, 0, err
 	}
 	if !loopSafePath(args.Path) {
@@ -246,6 +364,15 @@ func (r *loopRuntime) file(t *loopTurn, inv *loopInvocation) (data any, receipt 
 	maxBytes := int64(len(inv.normalized.Bytes))*6 + 6*t.policy.MaxResultBytes + 2*max(args.MaxBytes, int64(len(args.Text)+len(args.NewText))) + 4096
 	if maxBytes > s.limits.MaxScopedBytes {
 		return nil, 0, ErrTooLarge
+	}
+	if absent {
+		if err := r.createTaskScratch(t, inv, maxBytes); err != nil {
+			return nil, 0, err
+		}
+		prefix, scratchID, err = r.fileAuthority(t, inv)
+		if err != nil {
+			return nil, 0, err
+		}
 	}
 	agent := &Agent{service: s, ids: submissionIDs{t.origin.AgentID, t.origin.SessionID, t.origin.ContextID}}
 	s.mu.Lock()
@@ -337,12 +464,15 @@ func (r *loopRuntime) file(t *loopTurn, inv *loopInvocation) (data any, receipt 
 			return nil, 0, ErrDenied
 		}
 	} else {
-		scratch, err = r.workspace.Scratch(t.ctx, args.TaskContextID, args.WorkspaceID)
+		scratch, err = r.workspace.OpenScratch(t.ctx, scratchID)
 		r.serviceProcessRefusal(t, err)
+		if errors.Is(err, workspace.ErrNoScratch) || errors.Is(err, workspace.ErrInvalid) {
+			return nil, 0, ErrDenied
+		}
 		if err != nil {
 			return nil, 0, err
 		}
-		if scratch.ID != scratchID || scratch.ContextID != args.TaskContextID {
+		if scratch.ID != scratchID || scratch.ContextID != args.TaskContextID || scratch.WorkspaceID != args.WorkspaceID {
 			return nil, 0, ErrDenied
 		}
 	}

@@ -222,6 +222,11 @@ func (r *loopRuntime) tool(t *loopTurn) error {
 			if err != nil {
 				executed.outcome = loopToolError(err)
 				executed.correction = &modelToolCorrection{Code: executed.outcome}
+				var scratchRefusal *fileScratchRefusal
+				if errors.As(err, &scratchRefusal) {
+					executed.outcome = scratchRefusal.outcome
+					executed.correction = &modelToolCorrection{Code: scratchRefusal.reason}
+				}
 				var refusal *midTurnRefusal
 				if errors.As(err, &refusal) {
 					executed.outcome = refusal.outcome
