@@ -22,18 +22,87 @@ type DiagnosticPageResult struct {
 	TailBytes int
 }
 
+type diagnosticPhase struct{ artifact, selection string }
+
+func diagnosticPhases(finish ledger.ValidationAttemptFinished, selector string) []diagnosticPhase {
+	if selector != "diagnostic" {
+		return []diagnosticPhase{{selector, "all"}}
+	}
+	if finish.Outcome == "passed" {
+		return []diagnosticPhase{{"events", "all"}, {"stderr", "all"}}
+	}
+	return []diagnosticPhase{{"events", "priority"}, {"stderr", "all"}, {"events", "rest"}}
+}
+
+func diagnosticFailures(finish ledger.ValidationAttemptFinished) map[string]bool {
+	failed := make(map[string]bool)
+	for _, node := range finish.RequiredResults {
+		if node.Outcome == "failed" {
+			failed[node.Package+"\x00"+node.Name] = true
+		}
+	}
+	return failed
+}
+
+func diagnosticEventSelected(selection, pkg, test string, failed map[string]bool) bool {
+	priority := test == "" || failed[pkg+"\x00"+test]
+	return selection == "all" || selection == "priority" && priority || selection == "rest" && !priority
+}
+
+func diagnosticEventSource(body []byte, complete bool) ([]byte, int) {
+	if !complete && len(body) != 0 && body[len(body)-1] != '\n' {
+		end := bytes.LastIndexByte(body, '\n') + 1
+		return body[:end], len(body) - end
+	}
+	return body, 0
+}
+
+// CheckDiagnosticEvents checks each concatenated events-text sequence in the
+// pager's release order before any fragment is released. The caller separately
+// checks the raw source and the other artifacts. check must not retain text.
+func CheckDiagnosticEvents(finish ledger.ValidationAttemptFinished, selector string, body []byte, check func([]byte) error) error {
+	if !utf8.Valid(body) {
+		return ledger.ErrInvalid
+	}
+	for _, artifact := range finish.Artifacts {
+		if artifact.Kind == "events" {
+			body, _ = diagnosticEventSource(body, artifact.Complete)
+			break
+		}
+	}
+	failed := diagnosticFailures(finish)
+	// Decoded Output bytes cannot exceed their JSON source; reuse one buffer
+	// across phases rather than retaining both priority and rest.
+	text := make([]byte, 0, len(body))
+	for _, phase := range diagnosticPhases(finish, selector) {
+		if phase.artifact != "events" {
+			continue
+		}
+		text = text[:0]
+		for line := range bytes.SplitSeq(body, []byte{'\n'}) {
+			if len(line) == 0 {
+				continue
+			}
+			event, err := decodeGoEvent(line)
+			if err != nil {
+				return ledger.ErrInvalid
+			}
+			if diagnosticEventSelected(phase.selection, event.Package, event.Test, failed) {
+				text = append(text, event.Output...)
+			}
+		}
+		if err := check(text); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // DiagnosticPage reads at most one verified artifact at a time and retains at
 // most 16 KiB of decoded text. read must verify and veto the whole source before
 // returning it. A malformed complete event line rejects the entire fragment.
 func DiagnosticPage(finish ledger.ValidationAttemptFinished, selector string, cursor DiagnosticCursor, read func(string) ([]byte, error)) (DiagnosticPageResult, error) {
-	type phase struct{ artifact, selection string }
-	phases := []phase{{selector, "all"}}
-	if selector == "diagnostic" {
-		phases = []phase{{"events", "all"}, {"stderr", "all"}}
-		if finish.Outcome != "passed" {
-			phases = []phase{{"events", "priority"}, {"stderr", "all"}, {"events", "rest"}}
-		}
-	}
+	phases := diagnosticPhases(finish, selector)
 	if cursor.Phase < 0 || cursor.Phase >= len(phases) || cursor.SourceOffset < 0 || cursor.OutputOffset < 0 {
 		return DiagnosticPageResult{}, ledger.ErrInvalid
 	}
@@ -62,11 +131,7 @@ func DiagnosticPage(finish ledger.ValidationAttemptFinished, selector string, cu
 		return DiagnosticPageResult{}, ledger.ErrInvalid
 	}
 	if p.artifact == "events" {
-		if !artifact.Complete && len(body) != 0 && body[len(body)-1] != '\n' {
-			end := bytes.LastIndexByte(body, '\n') + 1
-			result.TailBytes = len(body) - end
-			body = body[:end]
-		}
+		body, result.TailBytes = diagnosticEventSource(body, artifact.Complete)
 		for line := range bytes.SplitSeq(body, []byte{'\n'}) {
 			if len(line) != 0 {
 				if _, err := decodeGoEvent(line); err != nil {
@@ -96,12 +161,7 @@ func DiagnosticPage(finish ledger.ValidationAttemptFinished, selector string, cu
 		}
 		return result, nil
 	}
-	failed := make(map[string]bool)
-	for _, node := range finish.RequiredResults {
-		if node.Outcome == "failed" {
-			failed[node.Package+"\x00"+node.Name] = true
-		}
-	}
+	failed := diagnosticFailures(finish)
 	var text strings.Builder
 	for result.Cursor.SourceOffset < len(body) {
 		start := result.Cursor.SourceOffset
@@ -118,8 +178,7 @@ func DiagnosticPage(finish ledger.ValidationAttemptFinished, selector string, cu
 				continue
 			}
 			event, _ := decodeGoEvent(line) // the entire source was checked above
-			priority := event.Test == "" || failed[event.Package+"\x00"+event.Test]
-			if p.selection == "priority" && !priority || p.selection == "rest" && priority {
+			if !diagnosticEventSelected(p.selection, event.Package, event.Test, failed) {
 				result.Cursor.SourceOffset = next
 				continue
 			}

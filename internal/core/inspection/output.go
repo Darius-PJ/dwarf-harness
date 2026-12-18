@@ -134,7 +134,22 @@ func (q *Query) outputPage(ctx context.Context, page launcher.InspectionPage) (l
 	}
 	if code == "" {
 		artifact := ""
-		read := func(kind string) ([]byte, error) {
+		veto := func(class ContentClass, body []byte) error {
+			if q.veto == nil {
+				return fail("credential_guard_unavailable")
+			}
+			switch q.veto(class, body) {
+			case Clean:
+				return nil
+			case Match:
+				return fail("content_withheld")
+			case Undecodable:
+				return fail("unsupported_body")
+			default:
+				return fail("credential_guard_unavailable")
+			}
+		}
+		readBody := func(kind string) ([]byte, error) {
 			artifact = kind
 			for _, a := range o.finish.Artifacts {
 				if a.Kind != kind {
@@ -157,20 +172,33 @@ func (q *Query) outputPage(ctx context.Context, page launcher.InspectionPage) (l
 						class = CutJSONLines
 					}
 				}
-				if q.veto == nil {
-					return nil, fail("credential_guard_unavailable")
+				if err := veto(class, body); err != nil {
+					return nil, err
 				}
-				switch q.veto(class, body) {
-				case Match:
-					return nil, fail("content_withheld")
-				case Undecodable:
-					return nil, fail("unsupported_body")
-				case GuardUnavailable:
-					return nil, fail("credential_guard_unavailable")
+				if kind == "events" {
+					if err := validation.CheckDiagnosticEvents(*o.finish, o.selection.Artifact, body, func(text []byte) error {
+						return veto(Text, text)
+					}); err != nil {
+						return nil, err
+					}
 				}
 				return body, nil
 			}
 			return nil, fail("inspection_output_not_recorded")
+		}
+		read := func(kind string) ([]byte, error) {
+			if o.selection.Artifact == "diagnostic" {
+				// Verify every other contributing body before retaining the body
+				// for this fragment. A withheld stderr must hide earlier events too.
+				for _, a := range o.finish.Artifacts {
+					if a.Kind != kind && (a.Kind == "events" || a.Kind == "stderr") {
+						if _, err := readBody(a.Kind); err != nil {
+							return nil, err
+						}
+					}
+				}
+			}
+			return readBody(kind)
 		}
 		fragment, err := validation.DiagnosticPage(*o.finish, o.selection.Artifact, o.cursor, read)
 		if err != nil {

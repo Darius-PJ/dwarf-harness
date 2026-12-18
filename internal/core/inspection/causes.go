@@ -153,7 +153,7 @@ func (q *Query) projectCauses(ctx context.Context, record ledger.Record, rows []
 	evidence := "recorded"
 	switch record.Type {
 	case ledger.TypeRuntimeTurnResult:
-		if row.Status == "completed" && code == "" {
+		if row.Status == "finished" {
 			return nil, nil
 		}
 	case ledger.TypeRuntimeContinuationChanged:
@@ -206,16 +206,43 @@ func (q *Query) projectCauses(ctx context.Context, record ledger.Record, rows []
 		delete(c.admitted, p.ToolID)
 	case ledger.TypePromotionFailed:
 	case ledger.TypeValidationAttemptFinished, ledger.TypeValidationRequestEnded, ledger.TypeValidationMidTurnCheckFinished, ledger.TypeValidationMidTurnEnded, ledger.TypeValidationHookRefused:
+		switch record.Type {
+		case ledger.TypeValidationRequestEnded:
+			ended, err := ledger.DecodeValidationRequestEnded(record.Payload)
+			if err != nil {
+				return nil, err
+			}
+			if ended.Outcome == "finished" {
+				return nil, nil
+			}
+		case ledger.TypeValidationMidTurnEnded:
+			ended, err := ledger.DecodeValidationMidTurnEnded(record.Payload)
+			if err != nil {
+				return nil, err
+			}
+			if ended.Outcome == "finished" {
+				return nil, nil
+			}
+			if ended.ResourceState == "quarantined" {
+				code = "checks_native_quarantined"
+			}
+		}
 		if row.Status == "passed" || row.Status == "succeeded" {
 			return nil, nil
 		}
 		if row.Purpose == "mid_turn" {
+			// Keep the notice's closed categories; unknown reasons use its default.
 			switch code {
+			case "checks_disabled", "unsupported_platform", "checks_invalid_names", "checks_undeclared", "checks_read_scope",
+				"checks_run_bound", "checks_time_bound", "checks_result_bound", "checks_input_bound", "checks_queue_full",
+				"checks_native_capacity", "checks_priority_waiting", "checks_policy_changed", "checks_cancelled",
+				"checks_interrupted", "checks_native_quarantined", "checks_content_invalid", "checks_recording_failed",
+				"checks_cleanup_failed", "checks_stopping", "checks_recovery_pending", "checks_capture_busy",
+				"checks_host_recovery_pending", "checks_finished":
 			case "interrupted":
 				code = "checks_interrupted"
-			case "checks_recording_failed":
-			case "native_quarantined", "checks_native_quarantined":
-				code = "checks_native_quarantined"
+			case "definition_unavailable", "environment_unavailable", "subject_unavailable", "checks_adapter_unsupported":
+				code = "checks_inputs_invalid"
 			default:
 				code = "checks_failed"
 			}

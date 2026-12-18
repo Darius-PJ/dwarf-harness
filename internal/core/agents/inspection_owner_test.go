@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -22,7 +23,7 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/internal/core/terminal"
 )
 
-func inspectionSecretPage(t *testing.T, service *Service, body string) launcher.TimelineRow {
+func inspectionSecretPage(t *testing.T, service *Service, body, stderr, selector string) launcher.TimelineRow {
 	t.Helper()
 	colony := uuid.MustParse("019a1700-0000-7000-8000-000000000001")
 	reader, err := ledger.OpenReaderWithCheckpoint(filepath.Join("..", "..", "..", "contract", "ledger", "testdata", "f2", "20", "log"), ledger.ReadOptions{Colony: colony, Through: 76, AllTypes: true}, nil)
@@ -51,13 +52,23 @@ func inspectionSecretPage(t *testing.T, service *Service, body string) launcher.
 	if err != nil {
 		t.Fatal(err)
 	}
-	digest := ledger.Digest(sha256.Sum256([]byte(body)))
-	finish.Artifacts = []ledger.ValidationArtifact{{Kind: "events", SHA256: digest, Bytes: int64(len(body)), Complete: true}}
+	bodies := map[ledger.Digest]string{}
+	finish.Artifacts = nil
+	drafts[73].BodyRefs = nil
+	for _, source := range []struct{ kind, text string }{{"events", body}, {"stderr", stderr}} {
+		if source.kind == "stderr" && source.text == "" {
+			continue
+		}
+		digest := ledger.Digest(sha256.Sum256([]byte(source.text)))
+		bodies[digest] = source.text
+		finish.Artifacts = append(finish.Artifacts, ledger.ValidationArtifact{Kind: source.kind, SHA256: digest, Bytes: int64(len(source.text)), Complete: true})
+		drafts[73].BodyRefs = append(drafts[73].BodyRefs, digest)
+	}
+	slices.SortFunc(drafts[73].BodyRefs, func(a, b ledger.Digest) int { return strings.Compare(a.String(), b.String()) })
 	drafts[73].Payload, err = finish.Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
-	drafts[73].BodyRefs = []ledger.Digest{digest}
 	var raw []byte
 	chain := ledger.Genesis()
 	for start := 0; start < len(records); {
@@ -86,10 +97,12 @@ func inspectionSecretPage(t *testing.T, service *Service, body string) launcher.
 		t.Fatal(err)
 	}
 	defer store.Close()
-	if _, _, err = store.PublishBody(context.Background(), strings.NewReader(body)); err != nil {
-		t.Fatal(err)
+	for _, text := range bodies {
+		if _, _, err = store.PublishBody(context.Background(), strings.NewReader(text)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	query, err := inspection.NewOutput(store, launcher.InspectOutput{Sequence: 74, Artifact: "events"}, true, service.InspectionVeto)
+	query, err := inspection.NewOutput(store, launcher.InspectOutput{Sequence: 74, Artifact: selector}, true, service.InspectionVeto)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,10 +130,28 @@ func TestInspectionCredentialVetoWholeSource(t *testing.T) {
 	s.p.paidCredentials = map[uuid.UUID]ledger.RuntimeCredentialChanged{id: {CredentialVersion: id}}
 	for _, text := range []string{strings.Repeat("x", 16380) + key, "prefix-" + strings.ReplaceAll(key, "&", `\u0026`)} {
 		body := `{"Action":"output","Output":"` + text + `"}` + "\n"
-		row := inspectionSecretPage(t, s, body)
+		row := inspectionSecretPage(t, s, body, "", "events")
 		if row.Text != "" || row.Output.Availability != "content_withheld" {
 			t.Fatalf("whole-source veto leaked: %+v", row)
 		}
+	}
+	prefix, suffix, _ := strings.Cut(key, "&")
+	suffix = "&" + suffix
+	event := func(test, output string) string {
+		return `{"Action":"output","Package":"example","Test":"` + test + `","Output":"` + output + `"}` + "\n"
+	}
+	for _, tc := range []struct{ name, selector, body, stderr, artifact string }{
+		{"consecutive_events", "events", event("TestSplit", prefix) + event("TestSplit", suffix), "", "events"},
+		{"priority_order", "diagnostic", event("", prefix) + event("TestOther", "safe") + event("", suffix), "", "events"},
+		{"rest_order", "diagnostic", event("TestSplit", prefix) + event("", "safe") + event("TestSplit", suffix), "", "events"},
+		{"withheld_stderr_hides_events", "diagnostic", event("", "safe-before-stderr"), key, "stderr"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := inspectionSecretPage(t, s, tc.body, tc.stderr, tc.selector)
+			if row.Text != "" || row.Output.Availability != "content_withheld" || row.Output.Artifact != tc.artifact {
+				t.Fatalf("released text before the whole selection passed its veto: %+v", row)
+			}
+		})
 	}
 	if got := s.InspectionVeto(inspection.JSON, []byte(`{"synthetic-inspection-\u0026secret":"safe"}`)); got != inspection.Match {
 		t.Fatalf("escaped key: %v", got)
