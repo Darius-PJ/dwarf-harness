@@ -108,6 +108,11 @@ func TestTimelineSavedChapters(t *testing.T) {
 						t.Fatalf("second turn provenance at %d: %+v", seq, row)
 					}
 				}
+				for _, seq := range []int64{305, 377} {
+					if row := bySequence[seq]; row.Status != "terminal" || row.Join != "" {
+						t.Fatalf("terminal continuation lost its recorded turn at %d: %+v", seq, row)
+					}
+				}
 				for _, seq := range []int64{129, 143, 150, 154, 247, 286, 358} {
 					if bySequence[seq].Purpose != "mid_turn" {
 						t.Fatalf("mid-turn mistaken for landing: %+v", bySequence[seq])
@@ -487,6 +492,11 @@ func TestTimelineReleasedLandingAndMixedAttempt(t *testing.T) {
 				qdraft.Payload, fdraft.Payload = qraw, fraw
 				drafts = append(drafts, qdraft, fdraft)
 			}
+			// Core records request_ended and its pin releases before deciding
+			// visibility; the landing remains open for that decision.
+			for _, record := range records[77:80] {
+				drafts = append(drafts, record.Draft)
+			}
 			release := ledger.ValidationVisibilityChanged{ValidationID: finished.ValidationID, AttemptIDs: []uuid.UUID{finished.AttemptID}, ExpectedVersion: 1, State: "released", AuthorizationSHA256: ledger.Digest(sha256.Sum256([]byte("recorded owner release")))}
 			payload, e := release.Encode()
 			if e != nil {
@@ -495,9 +505,21 @@ func TestTimelineReleasedLandingAndMixedAttempt(t *testing.T) {
 			releaseDraft := records[73].Draft
 			releaseDraft.Type, releaseDraft.Payload = ledger.TypeValidationVisibilityChanged, payload
 			drafts = append(drafts, releaseDraft)
-			offset := int64(len(drafts) - 77)
-			for _, record := range records[77:84] {
+			offset := int64(len(drafts) - 80)
+			for _, record := range records[80:84] {
 				drafts = append(drafts, record.Draft)
+			}
+			landingEnd := int64(len(drafts))
+			if !mixed {
+				for _, state := range []string{"released", "audit_only_obsolete"} {
+					release.State = state
+					late := releaseDraft
+					late.Payload, e = release.Encode()
+					if e != nil {
+						t.Fatal(e)
+					}
+					drafts = append(drafts, late)
+				}
 			}
 			colony := uuid.NewV7()
 			dir := t.TempDir()
@@ -511,10 +533,13 @@ func TestTimelineReleasedLandingAndMixedAttempt(t *testing.T) {
 			rows := timeline(t, savedStore{colony, dir, chain.Seq}, launcher.InspectTimeline{}, false, nil, 32)
 			failingTest, coarse, releaseReference := false, false, false
 			for _, row := range rows {
+				if row.Sequence > landingEnd && (row.Status != "visibility_changed" || row.Join != "" || row.SourceSequence != 0) {
+					t.Fatalf("late visibility made a false missing-history claim: %+v", row)
+				}
 				if row.Sequence == 74 && row.Status != "sealed" {
 					t.Fatalf("release back-filled earlier attempt: %+v", row)
 				}
-				if row.Sequence == 77+offset && row.SourceSequence == 74 {
+				if row.Sequence == 80+offset && row.SourceSequence == 74 {
 					releaseReference = true
 				}
 				if row.Sequence == 81+offset {
@@ -524,6 +549,105 @@ func TestTimelineReleasedLandingAndMixedAttempt(t *testing.T) {
 			}
 			if !releaseReference || failingTest == mixed || coarse != mixed {
 				t.Fatalf("mixed=%v failing_test=%v coarse=%v release_reference=%v", mixed, failingTest, coarse, releaseReference)
+			}
+		})
+	}
+}
+
+func TestTimelineContextAgentSelection(t *testing.T) {
+	t.Parallel()
+	records := chapterRecords(t, savedChapter(t, "f4/17", 394))
+	var registration ledger.Draft
+	for _, record := range records {
+		if record.Type == ledger.TypeRuntimeContextCreated {
+			registration = record.Draft
+			break
+		}
+	}
+	if registration.Type == "" {
+		t.Fatal("fixture has no context registration")
+	}
+	agentA, contextA := registration.AgentID, registration.ContextID
+	agentB, contextB, unknownContext := uuid.NewV7(), uuid.NewV7(), uuid.NewV7()
+	other := registration
+	other.AgentID, other.ExecutionSessionID, other.ContextID = agentB, uuid.NewV7(), contextB
+	change := records[92].Draft
+	observation, err := ledger.DecodeScratchChanged(change.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := func(contextID uuid.UUID) ledger.Draft {
+		t.Helper()
+		p := observation
+		p.ContextID, p.ObservationID = contextID, uuid.NewV7()
+		draft := change
+		draft.AgentID, draft.ExecutionSessionID, draft.ContextID = uuid.UUID{}, uuid.UUID{}, contextID
+		var err error
+		draft.Payload, err = p.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return draft
+	}
+	colony, dir := uuid.NewV7(), t.TempDir()
+	chain := ledger.Genesis()
+	var log []byte
+	appendCommit := func(at int64, drafts ...ledger.Draft) {
+		t.Helper()
+		raw, next, err := ledger.EncodeCommit(chain, ledger.CommitHeader{ColonyID: colony, CommitID: uuid.NewV7(), EventTimeNS: at}, drafts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		log, chain = append(log, raw...), next
+	}
+	appendCommit(1, registration, other)
+	appendCommit(2, changed(contextA), changed(contextB), changed(unknownContext), changed(contextA))
+	conflict := changed(contextA)
+	conflict.AgentID = agentB
+	appendCommit(3, conflict)
+	if err = os.WriteFile(filepath.Join(dir, ledger.SegmentName(1)), log, 0600); err != nil {
+		t.Fatal(err)
+	}
+	source := savedStore{colony, dir, 6}
+	from := int64(2)
+	rows := timeline(t, source, launcher.InspectTimeline{AgentID: agentA, From: &from}, false, nil, 2)
+	var sequences []int64
+	for _, row := range rows {
+		if row.AgentID != agentA || row.ContextID != contextA || row.TurnID != (uuid.UUID{}) {
+			t.Fatalf("invented or mixed origin: %+v", row)
+		}
+		if row.Subrow == 0 {
+			sequences = append(sequences, row.Sequence)
+		}
+	}
+	if !reflect.DeepEqual(sequences, []int64{3, 6}) {
+		t.Fatalf("selection lost own scratch changes or included another agent: %v", sequences)
+	}
+	all := firstRows(timeline(t, source, launcher.InspectTimeline{}, false, nil, 32))
+	if all[5].AgentID != (uuid.UUID{}) {
+		t.Fatalf("unknown context borrowed a selected origin: %+v", all[5])
+	}
+	for _, row := range []struct {
+		name    string
+		through uint64
+		limit   int
+		cause   string
+	}{
+		{"contradiction", 7, 4096, "inspection_inconsistent"},
+		{"bounded_contexts", 6, 1, "inspection_range_too_large"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			source.through = row.through
+			query, err := NewTimeline(source, launcher.InspectTimeline{AgentID: agentA}, false, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer query.Close()
+			query.limits.joins = row.limit
+			_, err = query.Next(context.Background())
+			var failure *Failure
+			if !errors.As(err, &failure) || failure.Code != row.cause {
+				t.Fatalf("origin failure: %v", err)
 			}
 		})
 	}

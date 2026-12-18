@@ -143,6 +143,9 @@ func (q *Query) Next(ctx context.Context) (page launcher.InspectionPage, err err
 			}
 		}
 		record := q.commit.Records[q.index]
+		if err := q.state.origins.observe(record); err != nil {
+			return page, err
+		}
 		rows, projectErr := q.project(record)
 		if projectErr != nil {
 			return page, projectErr
@@ -152,6 +155,9 @@ func (q *Query) Next(ctx context.Context) (page launcher.InspectionPage, err err
 			return page, fail("inspection_range_too_large")
 		}
 		for _, row := range rows {
+			if err := q.state.origins.attribute(&row); err != nil {
+				return page, err
+			}
 			if q.selection.AgentID != (uuid.UUID{}) && row.AgentID != q.selection.AgentID {
 				continue
 			}

@@ -35,8 +35,10 @@ After attaching to a ready host, use `/help inspect` for the owner-only controls
 JSON accepts `agent_id`, `from` and `until`; dates mean UTC midnight, timestamps
 require an RFC3339 offset, and the interval is `[from, until)`. Rows stay in ledger
 order, retain recorded context and turn links, and say `turn=none` where no turn
-was recorded. Agent filtering excludes records with no recorded agent. `/more`
-continues the same query, including inside a multi-record commit; a new timeline
+was recorded. Context-only records inherit their agent from the context's recorded
+registration, never from the current selection. Records without either link stay
+unattributed and are excluded by an agent selection. `/more` continues the same
+query, including inside a multi-record commit; a new timeline
 or a mode change discards it. Pages hold at most 32 rows and 128 KiB. A bounded
 scan may report progress and leave the rest for `/more`, without reporting a
 false end.

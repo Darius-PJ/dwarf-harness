@@ -251,7 +251,7 @@ func TestInspectionConnectionIsolationAndTerminal(t *testing.T) {
 	}
 	// A permanently stopped event pump must not block explicit owner reads.
 	var output bytes.Buffer
-	input := strings.NewReader("/timeline\n/more\n/diagnostic on\n/timeline\n/diagnostic off\n/diagnostic status\n/timeline {\"from\":\"private-input-sentinel\"}\n/diagnostic status\n/send {\"operation\":\"inspect.diagnostic\",\"arguments\":{\"enabled\":true}}\n")
+	input := strings.NewReader("/timeline\n/more\n/more\n/diagnostic on\n/timeline\n/diagnostic off\n/diagnostic status\n/timeline {\"from\":\"private-input-sentinel\"}\n/diagnostic status\n/send {\"operation\":\"inspect.diagnostic\",\"arguments\":{\"enabled\":true}}\n")
 	sessionRows, err := reconnected.Sessions(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -262,10 +262,25 @@ func TestInspectionConnectionIsolationAndTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	printed := output.String()
-	for _, want := range []string{"[timeline]", "inspection_no_query", "inspection_invalid_selection", "/help inspect"} {
+	for _, want := range []string{"[timeline]", "more_rows", "credential_guard_unavailable", "inspection_invalid_selection", "/help inspect"} {
 		if !strings.Contains(printed, want) {
 			t.Fatalf("terminal lacks %q: %s", want, printed)
 		}
+	}
+	var observed []int64
+	ordinaryOutput := strings.SplitN(printed, "[terminal] diagnostic on", 2)[0]
+	for _, line := range strings.Split(ordinaryOutput, "\n") {
+		var sequence, subrow int64
+		if n, _ := fmt.Sscanf(line, "[timeline] sequence=%d subrow=%d", &sequence, &subrow); n == 2 && subrow == 0 && strings.Contains(line, "kind="+ledger.TypeScratchChanged) {
+			observed = append(observed, sequence)
+		}
+	}
+	wantSequences := make([]int64, 40)
+	for i := range wantSequences {
+		wantSequences[i] = int64(height) - 39 + int64(i)
+	}
+	if !reflect.DeepEqual(observed, wantSequences) || strings.Contains(ordinaryOutput, "inspection_no_query") {
+		t.Fatalf("selected-agent pages lost context-linked scratch changes: %v", observed)
 	}
 	if strings.Contains(printed, sentinel) || strings.Contains(printed, "private-input-sentinel") {
 		t.Fatal("ordinary/invalid terminal line disclosed input", printed)

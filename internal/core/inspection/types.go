@@ -6,6 +6,7 @@ import (
 	"errors"
 	"uuid"
 
+	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 )
 
@@ -14,6 +15,38 @@ type Store interface {
 	Colony() uuid.UUID
 	Durable() uint64
 	LogDir() string
+}
+
+// contextOrigins is the shared, immutable context-to-agent provenance fold.
+// Only a recorded context registration establishes a link; a selection never
+// does. Its entries count toward the query's join bound.
+type contextOrigins map[uuid.UUID]uuid.UUID
+
+func (o contextOrigins) observe(record ledger.Record) error {
+	if record.Type != ledger.TypeRuntimeContextCreated {
+		return nil
+	}
+	if _, err := ledger.DecodeRuntimeContextCreated(record.Payload); err != nil {
+		return err
+	}
+	if record.ContextID == (uuid.UUID{}) || record.AgentID == (uuid.UUID{}) {
+		return fail("inspection_inconsistent")
+	}
+	if previous := o[record.ContextID]; previous != (uuid.UUID{}) && previous != record.AgentID {
+		return fail("inspection_inconsistent")
+	}
+	o[record.ContextID] = record.AgentID
+	return nil
+}
+
+func (o contextOrigins) attribute(row *launcher.TimelineRow) error {
+	if agent := o[row.ContextID]; agent != (uuid.UUID{}) {
+		if row.AgentID != (uuid.UUID{}) && row.AgentID != agent {
+			return fail("inspection_inconsistent")
+		}
+		row.AgentID = agent
+	}
+	return nil
 }
 
 type ContentClass string

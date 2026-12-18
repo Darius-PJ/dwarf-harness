@@ -33,11 +33,17 @@ type attempt struct {
 	check      string
 	visibility string
 }
-type timelineState struct{ open map[joinKey]*admission }
+type timelineState struct {
+	open    map[joinKey]*admission
+	origins contextOrigins
+}
 
-func (s *timelineState) init() { s.open = make(map[joinKey]*admission) }
+func (s *timelineState) init() {
+	s.open = make(map[joinKey]*admission)
+	s.origins = make(contextOrigins)
+}
 func (s *timelineState) size() int {
-	n := len(s.open)
+	n := len(s.open) + len(s.origins)
 	for _, entry := range s.open {
 		n += len(entry.checks) + len(entry.attempts) + len(entry.details)
 	}
@@ -105,10 +111,22 @@ func (s *timelineState) join(row *launcher.TimelineRow, kind string, id uuid.UUI
 	row.SourceSequence = a.sequence
 	return a, nil
 }
-func (s *timelineState) drop(kind string, id uuid.UUID) { delete(s.open, joinKey{kind, id}) }
+func (s *timelineState) drop(kind string, id uuid.UUID) {
+	delete(s.open, joinKey{kind, id})
+	if kind == "promotion" {
+		// Completed generation runs stay joinable for the visibility decision
+		// written after request_ended, but never beyond their landing.
+		for key, entry := range s.open {
+			if key.kind == "validation" && entry.row.RequestID == id && entry.ending != 0 {
+				delete(s.open, key)
+			}
+		}
+	}
+}
 
 func timelineConsumption() ledger.Consumption {
 	types := []string{
+		ledger.TypeRuntimeContextCreated,
 		ledger.TypeRuntimeWorkAdmitted, ledger.TypeRuntimeWorkDispatched, ledger.TypeRuntimeWorkEnded,
 		ledger.TypePrivateScopedRevision, ledger.TypePrivateTurnRevision,
 		ledger.TypeRuntimeTurnBound, ledger.TypeRuntimeToolStarted, ledger.TypeRuntimeToolResult, ledger.TypeRuntimeTurnResult, ledger.TypeRuntimeContinuationChanged,
@@ -272,7 +290,6 @@ func (q *Query) project(record ledger.Record) ([]launcher.TimelineRow, error) {
 		if p.FinalMessageObject != nil {
 			row.Output = output(record.Seq, "final", p.FinalMessageObject.Bytes, p.FinalMessageObject.SHA256)
 		}
-		q.state.drop("turn", p.TurnID)
 	case ledger.TypeRuntimeContinuationChanged:
 		p, e := ledger.DecodeRuntimeContinuationChanged(record.Payload)
 		if e != nil {
@@ -287,6 +304,9 @@ func (q *Query) project(record ledger.Record) ([]launcher.TimelineRow, error) {
 		}
 		if p.StopReason != "" {
 			row.Reason = p.StopReason
+		}
+		if p.State == "terminal" {
+			q.state.drop("turn", p.TurnID)
 		}
 	case ledger.TypeWorkspaceRegistered:
 		p, e := ledger.DecodeWorkspaceRegistered(record.Payload)
@@ -580,18 +600,22 @@ func (q *Query) project(record ledger.Record) ([]launcher.TimelineRow, error) {
 			return nil, e
 		}
 		row.ValidationID, row.Status, row.Visibility = p.ValidationID, "visibility_changed", p.State
-		a, e := q.state.join(&row, "validation", p.ValidationID, 0)
-		if e != nil {
-			return nil, e
-		}
+		a := q.state.open[joinKey{"validation", p.ValidationID}]
 		if a != nil {
+			if _, e = q.state.join(&row, "validation", p.ValidationID, 0); e != nil {
+				return nil, e
+			}
 			if promotion := q.state.open[joinKey{"promotion", a.row.RequestID}]; promotion != nil && promotion.row.GenerationID == a.row.GenerationID && promotion.row.ValidationID == a.row.ValidationID {
 				promotion.visibility = p.State
 			}
 			a.visibility = p.State
-			for _, id := range p.AttemptIDs {
-				sub := row
-				sub.AttemptID = id
+		}
+		// A late release or obsolete decision can outlive its landing.
+		// Its own IDs and state remain facts, not a missing-join claim.
+		for _, id := range p.AttemptIDs {
+			sub := row
+			sub.AttemptID = id
+			if a != nil {
 				if attempt := a.attempts[id]; attempt != nil {
 					attempt.visibility = p.State
 					sub.SourceSequence = attempt.sequence
@@ -601,8 +625,8 @@ func (q *Query) project(record ledger.Record) ([]launcher.TimelineRow, error) {
 				} else {
 					sub.Status, sub.Join = "record_unavailable", "attempt"
 				}
-				extra = append(extra, sub)
 			}
+			extra = append(extra, sub)
 		}
 	case ledger.TypeValidationRequestEnded:
 		p, e := ledger.DecodeValidationRequestEnded(record.Payload)
@@ -615,7 +639,11 @@ func (q *Query) project(record ledger.Record) ([]launcher.TimelineRow, error) {
 			return nil, e
 		}
 		sealed = a == nil || a.visibility != "" && a.visibility != "released"
-		q.state.drop("validation", p.ValidationID)
+		if a != nil && a.row.GenerationID != (uuid.UUID{}) && q.state.open[joinKey{"promotion", a.row.RequestID}] != nil {
+			a.ending = row.Sequence
+		} else {
+			q.state.drop("validation", p.ValidationID)
+		}
 	case ledger.TypeValidationHookRefused:
 		p, e := ledger.DecodeValidationHookRefused(record.Payload)
 		if e != nil {
