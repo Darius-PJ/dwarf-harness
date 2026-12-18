@@ -238,6 +238,51 @@ func TestSetupTerminalOnly(t *testing.T) {
 			terminalAuthority(t, h, name, entry.title, entry.settings)
 		}
 	}
+	code, output = h.command(t, "doctor", "--json")
+	if err := terminal.DecodeObject([]byte(output), setup.MaxReviewBytes, &report); err != nil || code != 1 {
+		t.Fatalf("unstarted tasks doctor exit=%d %s; %v", code, output, err)
+	}
+	waiting, _ := h.snapshot(t)
+	unstarted := map[uuid.UUID]int{}
+	for _, finding := range report.Findings {
+		if finding.Severity != "error" {
+			continue
+		}
+		if finding.Code != "task_not_started" || finding.Member != "task_readiness" || finding.FixCommand != "task start" {
+			t.Fatalf("unexpected unstarted-task finding: %+v", finding)
+		}
+		unstarted[finding.TargetID]++
+	}
+	for _, c := range waiting.Contexts {
+		want := 0
+		if c.Settings.TaskBinding != nil {
+			want = 1
+		}
+		if unstarted[c.ContextID] != want {
+			t.Fatalf("context %s has %d task-not-started findings, want %d", c.ContextID, unstarted[c.ContextID], want)
+		}
+		delete(unstarted, c.ContextID)
+	}
+	if len(unstarted) != 0 {
+		t.Fatalf("task findings name unknown contexts: %+v", unstarted)
+	}
+	for _, name := range []string{"Scout", "Builder"} {
+		review := h.review(t, "task start", map[string]any{}, "--context", name+"/Work")
+		doc := setupDocument(t, review)
+		args := []string{"task", "start", "--apply", review, "--approve", doc.ReviewSHA256.String(), "--json"}
+		code, output := h.command(t, args...)
+		if code != 0 {
+			t.Fatalf("task start exit=%d %s", code, output)
+		}
+		if name == "Scout" {
+			before, _ := h.snapshot(t)
+			code, duplicate := h.command(t, args...)
+			after, _ := h.snapshot(t)
+			if code != 0 || duplicate != output || before.ThroughSequence != after.ThroughSequence {
+				t.Fatalf("task-start retry changed the receipt or ledger: exit=%d %s", code, duplicate)
+			}
+		}
+	}
 	if code, output := h.command(t, "doctor", "--json"); code != 0 {
 		t.Fatalf("complete doctor exit=%d %s", code, output)
 	}

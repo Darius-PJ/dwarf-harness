@@ -34,7 +34,7 @@ func runSetup(directory string, externalSettings bool, args []string, out io.Wri
 	operations := map[string]string{
 		"colony create": "colony create", "workspace register": "workspace register", "workspace inputs": "workspace inputs",
 		"agent create": "agent create", "context create": "context create", "context configure": "context configure",
-		"task create": "task create", "grant issue": "grant issue", "capacity set": "capacity configure",
+		"task create": "task create", "task start": "task start", "grant issue": "grant issue", "capacity set": "capacity configure",
 		"route set": "route set", "credential bind": "credential bind", "credential revoke": "credential revoke", "spend set": "spend set",
 		"startup set": "startup set", "checks set": "checks set", "checks manifest": "checks manifest", "doctor": "doctor",
 	}
@@ -423,7 +423,7 @@ func prepareSetupInput(ctx context.Context, services setup.Services, operation s
 		}
 	}
 	if selector != "" {
-		if operation != "route set" && operation != "credential bind" && operation != "task create" && operation != "context configure" {
+		if operation != "route set" && operation != "credential bind" && operation != "task create" && operation != "task start" && operation != "context configure" {
 			return nil, invalid("context")
 		}
 		if _, exists := members["context_id"]; exists {
@@ -431,6 +431,10 @@ func prepareSetupInput(ctx context.Context, services setup.Services, operation s
 		}
 		binding, err := resolveSetupContext(ctx, services, selector)
 		if err != nil {
+			var failure *setup.Failure
+			if operation == "task start" && errors.As(err, &failure) && failure.Code == "review_invalid" {
+				return nil, invalid("context_id")
+			}
 			return nil, err
 		}
 		set("context_id", binding.ContextID)
@@ -558,4 +562,5 @@ func writeSetupFailure(out io.Writer, asJSON bool, err error, exit int) int {
 
 func writeSetupUsage(out io.Writer) {
 	_, _ = fmt.Fprintln(out, "usage: dwarf-harness --colony-dir DIR [doctor [--json] | <command> --input FILE --review-out NEW | <command> --apply FILE --approve SHA256]")
+	_, _ = fmt.Fprintln(out, "task start selects a configured Work context: task start --context AGENT/TITLE --input FILE --review-out NEW (FILE contains {})")
 }

@@ -98,6 +98,12 @@ func fail(code, operation string, target Target, cause error) error {
 		fix = "--colony-dir"
 	case "setup_required", "agent_exists":
 		fix = "agent create --input --review-out"
+	case "task_missing":
+		fix = "task create --input --review-out"
+	case "task_not_waiting":
+		fix = "doctor"
+	case "grant_missing":
+		fix = "grant issue --input --review-out"
 	case "context_busy":
 		fix = "/quit"
 	case "colony_in_use":
@@ -143,6 +149,8 @@ func commandForOperation(operation string) string {
 		return "context configure"
 	case "task.create":
 		return "task create"
+	case "task.start":
+		return "task start"
 	case "grant.issue":
 		return "grant issue"
 	case "capacity.configure", "capacity configure":

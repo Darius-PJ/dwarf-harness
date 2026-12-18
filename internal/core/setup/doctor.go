@@ -465,7 +465,9 @@ func doctorContexts(ctx context.Context, report *DoctorReport, state State, insp
 			view, err := inspection.TaskStatus(ctx, agents.TaskLookup{TaskID: task.TaskID})
 			if err != nil || view.Task.Assignment == nil || view.Task.Assignment.AssignmentID != task.AssignmentID || view.Task.Assignment.Generation != task.Generation || view.Task.Assignment.Assignee != (ledger.Binding{AgentID: c.AgentID, ContextID: c.ContextID}) {
 				report.add(4, "context", c.ContextID, "task_binding_invalid", "error", "task_binding", "task create")
-			} else if view.Readiness != "ready" && view.Readiness != "running" {
+			} else if view.Task.State == "waiting" && view.Readiness == "ready" {
+				report.add(4, "context", c.ContextID, "task_not_started", "error", "task_readiness", "task start")
+			} else if view.Task.State != "active" {
 				code, fix := "task_not_ready", "context create"
 				switch view.Reason {
 				case "task.start_denied", "turn.start_denied":

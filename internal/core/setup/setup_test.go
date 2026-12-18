@@ -200,6 +200,92 @@ func TestSetupWorkspaceRegistration(t *testing.T) {
 	requireCode(t, err, "stale_revision")
 }
 
+func TestSetupTaskStart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newSetupFixture(t)
+	general, _ := addAgent(t, f)
+	settings := contextInput()
+	settings.DisplayTitle = "Work"
+	settings.TaskBinding = &ledger.TaskBinding{TaskID: uuid.NewV7(), AssignmentID: uuid.NewV7(), Generation: 1}
+	work := applyFor(t, f, reviewFor(t, f, "context create", ContextCreateInput{AgentID: general.AgentID, Settings: settings}))
+	origin := ledger.Binding{AgentID: general.AgentID, ContextID: work[0].Target.ID}
+	task := settings.TaskBinding
+	applyFor(t, f, reviewFor(t, f, "task create", TaskInput{ContextID: origin.ContextID, Description: []byte("Deliver the assigned result."), AcceptanceSHA256: ledger.Digest(sha256.Sum256([]byte("accepted result"))), Dependencies: []uuid.UUID{}, Audience: []uuid.UUID{origin.AgentID}}))
+	input := map[string]any{"context_id": origin.ContextID}
+	review := reviewFor(t, f, "task start", input)
+
+	// These rows share one task and exercise its waiting-to-active transition.
+	t.Run("grant_missing", func(t *testing.T) {
+		before := f.services.Store.Durable()
+		_, err := Apply(ctx, f.services, f.dir, review, review.ReviewSHA256)
+		requireCode(t, err, "grant_missing")
+		var failure *Failure
+		if !errors.As(err, &failure) || failure.FixCommand != "grant issue --input --review-out" {
+			t.Fatalf("missing grant remediation: %v", err)
+		}
+		view, err := f.services.Agents.TaskStatus(ctx, agents.TaskLookup{TaskID: task.TaskID})
+		if err != nil || view.Task.State != "waiting" || view.Task.Version != 1 || f.services.Store.Durable() != before {
+			t.Fatalf("refused start changed the task or ledger: %+v; %v", view, err)
+		}
+	})
+	t.Run("owner_start", func(t *testing.T) {
+		limits := ledger.Capacity{TurnSlots: 1, LocalSlots: 1, BufferBytes: 1 << 20, LocalUnits: 100, MaxOperationBytes: 1 << 20}
+		applyFor(t, f, reviewFor(t, f, "grant issue", GrantInput{Origin: origin, Spec: ledger.GrantIssueArguments{GrantID: uuid.NewV7(), Grantee: origin, Operations: []string{"turn.start"}, Resources: []ledger.Resource{{Kind: "context", Binding: origin, Scope: "context", Slots: []string{}}}, DataClass: "private", Recipients: []ledger.Binding{origin}, Limits: limits, Lifetime: "until_revoked"}}))
+		before := f.services.Store.Durable()
+		receipts := applyFor(t, f, review)
+		view, err := f.services.Agents.TaskStatus(ctx, agents.TaskLookup{TaskID: task.TaskID})
+		if err != nil || view.Task.State != "active" || view.Task.Version != 2 {
+			t.Fatalf("task did not become active at the next version: %+v; %v", view, err)
+		}
+		if len(receipts) != 1 || receipts[0].Sequence != f.services.Store.Durable() {
+			t.Fatalf("start receipt: %+v", receipts)
+		}
+		reader, err := ledger.OpenReader(f.services.Store.LogDir(), ledger.ReadOptions{Colony: f.services.Store.Colony(), After: before, Through: f.services.Store.Durable(), Consume: ledger.Consumption{ledger.TypeRuntimeScopedReceipt: {1}}, AllTypes: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reader.Close()
+		commit, err := reader.Next()
+		if err != nil || commit.Last != receipts[0].Sequence {
+			t.Fatalf("start commit: %+v; %v", commit, err)
+		}
+		found := false
+		for _, record := range commit.Records {
+			if record.Type == ledger.TypeRuntimeSetupApplied || record.Type == ledger.TypeRuntimeSetupReceipt {
+				t.Fatal("native task start wrote an F3-150 record")
+			}
+			if record.Type != ledger.TypeRuntimeScopedReceipt {
+				continue
+			}
+			native, err := ledger.DecodeRuntimeScopedReceipt(record.Payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sub := native.Submission
+			if native.CommandID != review.Steps[0].CommandID || sub.Operation != "task.start" || sub.Actor != "owner" || sub.GrantID != (uuid.UUID{}) || sub.Origin.AgentID != origin.AgentID || sub.Origin.ContextID != origin.ContextID || sub.Target.TaskID != task.TaskID {
+				t.Fatalf("wrong task-start authority: %+v", native)
+			}
+			found = true
+		}
+		if !found {
+			t.Fatal("missing native task-start receipt")
+		}
+	})
+	t.Run("already_active", func(t *testing.T) {
+		before := f.services.Store.Durable()
+		path := filepath.Join(t.TempDir(), "active.review.json")
+		doc, err := Review(ctx, f.services, f.dir, "task start", inputBytes(t, input))
+		if err == nil {
+			err = WriteReview(path, doc)
+		}
+		requireCode(t, err, "task_not_waiting")
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) || f.services.Store.Durable() != before {
+			t.Fatalf("active task review created a file or changed the ledger: %v", err)
+		}
+	})
+}
+
 func TestSetupExactAgentAndContext(t *testing.T) {
 	t.Parallel()
 	f := newSetupFixture(t)

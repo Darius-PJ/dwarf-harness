@@ -4,8 +4,11 @@
 //
 // Review accepts the strict JSON form of the corresponding Input type, reads
 // native facts, allocates immutable command/object identities and expands the
-// finite context policy. A context selector on route set, credential bind or
-// task create resolves the configured forward references into the review.
+// finite context policy. A context selector on route set, credential bind,
+// task create or task start resolves the configured references into the review.
+// Task start reviews one native owner task.start, comparing the waiting task's
+// version and assignment. Apply requires the assignee's current turn.start
+// grant, admits no turn, and writes no F3-150 setup record.
 // Every apply request is built from that review. Small artifact bytes are
 // embedded with their exact size and SHA-256. Large check manifests remain
 // external until first publication; their digest and size are revalidated before
@@ -52,8 +55,10 @@
 // Independent sections continue after failures (legacy configuration stops with
 // one finding); unavailable dependencies become
 // not_run. Sound means all seven sections ran, at least one configured context
-// exists and there is no error/not_run finding: setup readiness, not a promise
-// of future capacity, successful checks/model calls or release readiness.
+// exists, every task-bound context's task is active, and there is no error/not_run
+// finding: setup readiness, not a promise of future capacity, successful
+// checks/model calls or release readiness. A waiting, ready task produces
+// task_not_started with fix task start; an active task produces no task finding.
 //
 // Doctor JSON schema 1 is {schema,colony_id?,through_sequence?,status,findings}.
 // A finding contains section, target_kind, target_id?, code, severity, member,

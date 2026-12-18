@@ -314,6 +314,8 @@ func applyNative(ctx context.Context, services Services, step Step, value any, a
 		if err == nil {
 			scoped, err = services.Agents.CreateTask(ctx, origin, agents.TaskCreation{CommandID: step.CommandID, TaskID: a.TaskID, ExpectedVersion: uint64(step.ExpectedRevision), Description: description, AcceptanceSHA256: a.AcceptanceSHA256, Dependencies: a.Dependencies, Audience: a.Audience, Assignment: a.Assignment})
 		}
+	case *ledger.TaskBinding:
+		scoped, err = services.Agents.TransitionTask(ctx, origin, agents.TaskMutation{CommandID: step.CommandID, TaskID: a.TaskID, ExpectedVersion: uint64(step.ExpectedRevision), ExpectedAssignmentID: a.AssignmentID, ExpectedGeneration: a.Generation, Action: "start"})
 	case *ledger.GrantIssueArguments:
 		recipients := make([]agents.Binding, len(a.Recipients))
 		for i, b := range a.Recipients {

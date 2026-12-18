@@ -234,6 +234,7 @@ Instructions are limited to 1 MiB and provider profiles to 32 KiB.
 | `context create` | `agent_id` or `--agent`, `title`, context settings below |
 | `context configure` | `context_id` or `--context`, `title`, complete replacement context settings |
 | `task create` | `description_base64`, `acceptance_sha256`, `dependencies`, `audience`; optional native `task_id`, `origin`, `assignment`, or `--context` |
+| `task start` | `context_id`, or `{}` with `--context`; starts the configured Work context's waiting task |
 | `grant issue` | `origin` or an origin selector; `spec`: native grantee, operations, typed resources, data class, recipients, limits, delegation depth, lifetime and optional grant ID, parent/task binding |
 | `capacity set` | `origin` or an origin selector; `scope`, `limits`: `turn_slots`, `local_slots`, `buffer_bytes`, `local_units`, `max_operation_bytes` |
 | `route set` | `enabled`, `profile_file`; `--context` or explicit `origin`, `route_id`, `credential_scope_id` |
@@ -302,15 +303,18 @@ dwarf-harness --colony-dir C context create --agent Scout --input work.json --re
 dwarf-harness --colony-dir C route set --context "Scout/General work" --input route.json --review-out route.review.json
 dwarf-harness --colony-dir C credential bind --context "Scout/General work" --input source.json --review-out source.review.json
 dwarf-harness --colony-dir C task create --context Scout/Research --input task.json --review-out task.review.json
+dwarf-harness --colony-dir C task start --context Scout/Research --input start.json --review-out start.review.json
 ```
 
 `--agent` accepts an exact registered name or UUID; a supplied `agent_id` must
 agree. `--context` accepts a context UUID alone, or an exact registered agent
 name/UUID followed by `/` and the configured context title/UUID. Unknown or
 ambiguous names are refused, never guessed. It is accepted by route setting,
-credential binding, task creation, context configuration and the origin-selector
+credential binding, task creation/start, context configuration and the origin-selector
 commands above. Task creation resolves the reviewed work context's intended
-assignment. Apply uses only the approved review, without selectors.
+assignment. After issuing its grants, review and apply `task start` for each Work
+context before `doctor` or its first turn; the host must be stopped. Apply uses
+only the approved review, without selectors.
 
 For `workspace inputs`, the repository's inspected common directory must match
 one applied registration exactly. Alternatively, select an existing workspace

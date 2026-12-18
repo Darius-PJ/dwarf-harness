@@ -345,6 +345,40 @@ func Review(ctx context.Context, services Services, directory, operation string,
 			id = uuid.NewV7()
 		}
 		add("task.create", Target{Kind: "task", ID: id}, 0, &input.Origin, ledger.TaskCreateArguments{TaskID: id, Description: artifact(input.Description), AcceptanceSHA256: input.AcceptanceSHA256, Dependencies: input.Dependencies, Audience: input.Audience, Assignment: input.Assignment})
+	case "task start":
+		var input struct {
+			ContextID uuid.UUID `json:"context_id"`
+		}
+		if err = decode(raw, &input); err != nil {
+			break
+		}
+		c, exists := state.contexts[input.ContextID]
+		if !exists || state.nativeContexts[input.ContextID].kind != "work" || c.Settings.TaskBinding == nil {
+			failure := fail("review_invalid", operation, Target{Kind: "context", ID: input.ContextID}, nil).(*Failure)
+			failure.Path = "context_id"
+			err = failure
+			break
+		}
+		task := c.Settings.TaskBinding
+		target := Target{Kind: "task", ID: task.TaskID}
+		origin := ledger.Binding{AgentID: c.AgentID, ContextID: c.ContextID}
+		var view agents.TaskView
+		view, err = services.Agents.TaskStatus(ctx, agents.TaskLookup{TaskID: task.TaskID})
+		if errors.Is(err, agents.ErrUnavailable) {
+			err = fail("task_missing", operation, target, err)
+		}
+		if err != nil {
+			break
+		}
+		if view.Task.Assignment == nil || view.Task.Assignment.AssignmentID != task.AssignmentID || view.Task.Assignment.Generation != task.Generation || view.Task.Assignment.Assignee != origin {
+			err = fail("task_missing", operation, target, nil)
+			break
+		}
+		if view.Task.State != "waiting" || view.Task.WaitReason != "" {
+			err = fail("task_not_waiting", operation, target, nil)
+			break
+		}
+		add("task.start", target, view.Task.Version, &origin, *task)
 	case "grant issue":
 		var input struct {
 			Origin ledger.Binding  `json:"origin"`
@@ -475,6 +509,8 @@ func stepValue(step Step) (any, error) {
 		value = &ledger.SetupContextArguments{}
 	case "task.create":
 		value = &ledger.TaskCreateArguments{}
+	case "task.start":
+		value = &ledger.TaskBinding{}
 	case "grant.issue":
 		return decodeGrantArguments(step.Arguments, step.ExpectedRevision)
 	case "capacity.configure":
@@ -537,7 +573,7 @@ func validateDocument(doc ReviewDocument) error {
 	if doc.Format != reviewFormat || doc.Schema != 1 || !filepath.IsAbs(doc.Directory) || len(doc.Steps) == 0 || len(doc.Steps) > 2 {
 		return fail("review_invalid", doc.Operation, Target{}, nil)
 	}
-	want := map[string][]string{"colony create": {"colony.create"}, "workspace register": {"workspace.register"}, "workspace inputs": {"workspace.inputs"}, "agent create": {"agent.register", "context.set"}, "context create": {"context.create", "context.set"}, "context configure": {"context.set"}, "task create": {"task.create"}, "grant issue": {"grant.issue"}, "capacity configure": {"capacity.configure"}, "route set": {"route.set"}, "credential bind": {"credential.bind"}, "credential revoke": {"credential.revoke"}, "spend set": {"spend.set"}, "startup set": {"startup.set"}, "checks set": {"checks.publish", "checks.activate"}}[doc.Operation]
+	want := map[string][]string{"colony create": {"colony.create"}, "workspace register": {"workspace.register"}, "workspace inputs": {"workspace.inputs"}, "agent create": {"agent.register", "context.set"}, "context create": {"context.create", "context.set"}, "context configure": {"context.set"}, "task create": {"task.create"}, "task start": {"task.start"}, "grant issue": {"grant.issue"}, "capacity configure": {"capacity.configure"}, "route set": {"route.set"}, "credential bind": {"credential.bind"}, "credential revoke": {"credential.revoke"}, "spend set": {"spend.set"}, "startup set": {"startup.set"}, "checks set": {"checks.publish", "checks.activate"}}[doc.Operation]
 	if len(want) != len(doc.Steps) {
 		return fail("review_invalid", doc.Operation, Target{}, nil)
 	}
@@ -575,6 +611,8 @@ func validateDocument(doc ReviewDocument) error {
 			valid = step.Origin == nil && e == nil
 		case *ledger.TaskCreateArguments:
 			valid = valid && step.Origin != nil && step.Target.Kind == "task" && step.Target.ID == args.TaskID && step.ExpectedRevision == 0
+		case *ledger.TaskBinding:
+			valid = valid && step.Origin != nil && step.Target.Kind == "task" && step.Target.ID == args.TaskID && args.TaskID != (uuid.UUID{}) && args.AssignmentID != (uuid.UUID{}) && step.ExpectedRevision >= 1 && args.Generation >= 1
 		case *ledger.GrantIssueArguments:
 			valid = valid && step.Origin != nil && step.Target.Kind == "grant" && step.Target.ID == args.GrantID
 		case *ledger.CapacityArguments:
