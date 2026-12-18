@@ -133,6 +133,8 @@ func InspectRetained(root string, rootID, runID uuid.UUID) (Retained, error) {
 
 // ReadInspectionDirectory returns at most limit names and closes the fully
 // shared directory handle before the caller can descend into any child.
+// It signals a complete listing with io.EOF. An exact-limit result remains
+// incomplete because the directory may contain more entries.
 func ReadInspectionDirectory(path string, limit int) ([]os.DirEntry, error) {
 	if limit <= 0 {
 		return nil, ErrInvalid
@@ -142,6 +144,9 @@ func ReadInspectionDirectory(path string, limit int) ([]os.DirEntry, error) {
 		return nil, err
 	}
 	entries, err := f.ReadDir(limit)
+	if err == nil && len(entries) < limit {
+		err = io.EOF
+	}
 	if closeErr := f.Close(); closeErr != nil {
 		return nil, closeErr
 	}

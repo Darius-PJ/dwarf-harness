@@ -94,9 +94,14 @@ func TestStorageInventoryAndPrivacy(t *testing.T) {
 	if found[filepath.Join(root, seed)].LogicalBytes != "5" || found[filepath.Join(root, seed)].Match != "current" || found[filepath.Join(root, converter)].LogicalBytes != "7" || found[filepath.Join(root, converter)].Match != "not_current" || found[live].State != "live" || found[live].LogicalBytes != "0" {
 		t.Fatalf("incorrect passive inventory: %+v", found)
 	}
+	for _, path := range []string{filepath.Join(root, seed), filepath.Join(root, converter)} {
+		if row := found[path]; row.State != "available" || !row.Complete {
+			t.Fatalf("small directory reported incomplete: %+v", row)
+		}
+	}
 	if runtime.GOOS == "windows" {
 		row := found[retained]
-		if row.LogicalBytes != strconv.Itoa(len(marker)+len(fence)) || row.NativeState != "unconfirmed" || row.ProfileState != "not_created" {
+		if row.LogicalBytes != strconv.Itoa(len(marker)+len(fence)) || row.NativeState != "unconfirmed" || row.ProfileState != "not_created" || row.State != "available" || !row.Complete {
 			t.Fatalf("retained identities: %+v", row)
 		}
 	}
