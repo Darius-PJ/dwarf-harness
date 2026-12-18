@@ -101,7 +101,7 @@ func runView(inv invocation, stdin *os.File, output io.Writer, interrupts <-chan
 	}
 	info, statErr := stdin.Stat()
 	interactive := statErr == nil && info.Mode()&os.ModeCharDevice != 0
-	err = terminal.Run(ctx, terminal.Config{Connection: connection, Input: stdin, Output: output, Interactive: interactive, Interrupts: interrupts, Describe: describe, Reconnect: func(ctx context.Context) (terminal.Connection, error) {
+	err = terminal.Run(ctx, terminal.Config{Connection: connection, ColonyRoot: inv.colony, Input: stdin, Output: output, Interactive: interactive, Interrupts: interrupts, Describe: describe, Reconnect: func(ctx context.Context) (terminal.Connection, error) {
 		client, err := connectView(inv.colony)
 		if err != nil {
 			return terminal.Connection{}, err

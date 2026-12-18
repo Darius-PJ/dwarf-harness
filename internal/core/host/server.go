@@ -359,6 +359,7 @@ var operations = map[string]operationHandler{
 	"inspect.spend":      (*connection).dispatchInspection,
 	"inspect.tasks":      (*connection).dispatchInspection,
 	"inspect.storage":    (*connection).dispatchInspection,
+	"inspect.export":     (*connection).dispatchInspection,
 	"inspect.next":       (*connection).dispatchInspection,
 	"inspect.close":      (*connection).dispatchInspection,
 	"inspect.diagnostic": (*connection).dispatchInspection,

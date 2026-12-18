@@ -26,6 +26,29 @@ type InspectTasks struct {
 }
 type InspectStorage struct{}
 
+// InspectExport carries no destination: the authenticated view owns the file.
+type InspectExport struct {
+	Selector   ExportSelector       `json:"selector"`
+	Bodies     []ExportBodySelector `json:"bodies,omitempty"`
+	Diagnostic bool                 `json:"diagnostic"`
+}
+type ExportSelector struct {
+	Kind    string    `json:"kind"`
+	AgentID uuid.UUID `json:"agent_id,omitzero"`
+	From    *int64    `json:"from,omitempty"`
+	Until   *int64    `json:"until,omitempty"`
+	ID      uuid.UUID `json:"id,omitzero"`
+}
+type ExportBodySelector struct {
+	SourceSequence int64  `json:"source_sequence"`
+	Artifact       string `json:"artifact"`
+}
+type InspectionExport struct {
+	Ordinal int64  `json:"ordinal"`
+	Data    []byte `json:"data"`
+	Last    bool   `json:"last"`
+}
+
 type InspectionStorage struct {
 	Item          int64  `json:"item"`
 	Category      string `json:"category"`
@@ -110,6 +133,7 @@ type InspectionPage struct {
 	Kind            string                `json:"kind,omitempty"`
 	TaskCounts      *InspectionTaskCounts `json:"task_counts,omitempty"`
 	ObservedUTCNS   int64                 `json:"observed_utc_ns,omitempty"`
+	Export          *InspectionExport     `json:"export,omitempty"`
 }
 
 // TimelineRow is an allow-listed projection, never a ledger payload. Detail
@@ -172,6 +196,31 @@ type InspectionOutput struct {
 
 func validateInspection(value any) error {
 	switch p := value.(type) {
+	case InspectExport:
+		seen := make(map[ExportBodySelector]bool)
+		for _, body := range p.Bodies {
+			if body.SourceSequence < 1 || !slices.Contains([]string{"events", "stderr", "stdout"}, body.Artifact) || seen[body] {
+				return ErrProtocol
+			}
+			seen[body] = true
+		}
+	case ExportSelector:
+		switch p.Kind {
+		case "agent":
+			if p.AgentID == (uuid.UUID{}) || p.ID != (uuid.UUID{}) || p.From != nil && p.Until != nil && *p.From >= *p.Until {
+				return ErrProtocol
+			}
+		case "turn", "task", "landing":
+			if p.ID == (uuid.UUID{}) || p.AgentID != (uuid.UUID{}) || p.From != nil || p.Until != nil {
+				return ErrProtocol
+			}
+		default:
+			return ErrProtocol
+		}
+	case InspectionExport:
+		if p.Ordinal < 0 || len(p.Data) == 0 || len(p.Data) > 32<<10 {
+			return ErrProtocol
+		}
 	case InspectSpend:
 		if p.From != nil && p.Until != nil && *p.From >= *p.Until {
 			return ErrProtocol
@@ -230,10 +279,13 @@ func validateInspection(value any) error {
 			return ErrProtocol
 		}
 	case InspectionPage:
-		if p.ObservedUTCNS < 0 || !slices.Contains([]string{"", "timeline", "output", "cause", "spend", "tasks", "storage"}, p.Kind) {
+		if p.ObservedUTCNS < 0 || !slices.Contains([]string{"", "timeline", "output", "cause", "spend", "tasks", "storage", "export"}, p.Kind) {
 			return ErrProtocol
 		}
 		if p.QueryID == (uuid.UUID{}) || p.ThroughSequence < 0 || !slices.Contains([]string{"ordinary", "diagnostic"}, p.Mode) || p.Rows == nil || len(p.Rows) > MaxInspectionRows || p.ScanPending && (!p.Next || len(p.Rows) != 0) {
+			return ErrProtocol
+		}
+		if p.Export != nil && (p.Kind != "export" || len(p.Rows) != 0 || p.ScanPending || p.Export.Last == p.Next) || p.Kind == "export" && !p.ScanPending && p.Export == nil {
 			return ErrProtocol
 		}
 		for _, row := range p.Rows {

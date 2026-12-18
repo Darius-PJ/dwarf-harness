@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -149,6 +150,16 @@ func checkShape(n *node, typ reflect.Type) error {
 	}
 	if typ.Kind() == reflect.Pointer {
 		return checkShape(n, typ.Elem())
+	}
+	if typ == reflect.TypeFor[[]byte]() {
+		if n.kind != 's' {
+			return ErrProtocol
+		}
+		raw, err := base64.StdEncoding.Strict().DecodeString(n.text)
+		if err != nil || base64.StdEncoding.EncodeToString(raw) != n.text {
+			return ErrProtocol
+		}
+		return nil
 	}
 	if typ == rawType {
 		if n.kind != 'o' {

@@ -58,6 +58,7 @@ var operations = map[string]operation{
 	"inspect.spend":        operationOf[InspectSpend, InspectionPage](ColonyOwnerScope, NoIdempotency),
 	"inspect.tasks":        operationOf[InspectTasks, InspectionPage](ColonyOwnerScope, NoIdempotency),
 	"inspect.storage":      operationOf[InspectStorage, InspectionPage](ColonyOwnerScope, NoIdempotency),
+	"inspect.export":       operationOf[InspectExport, InspectionPage](ColonyOwnerScope, NoIdempotency),
 	"inspect.next":         operationOf[InspectQuery, InspectionPage](ColonyOwnerScope, NoIdempotency),
 	"inspect.close":        operationOf[InspectQuery, EmptyResult](ColonyOwnerScope, NoIdempotency),
 	"inspect.diagnostic":   operationOf[InspectDiagnostic, DiagnosticStatus](ColonyOwnerScope, NoIdempotency),

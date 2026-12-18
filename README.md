@@ -33,6 +33,7 @@ After attaching to a ready host, use `/help inspect` for the owner-only controls
 /spend {"agent_id":"all","from":"2026-01-01","until":"2026-02-01"}
 /tasks
 /storage
+/export {"selector":{"kind":"agent","agent_id":"UUID","from":"2026-01-01","until":"2026-02-01"},"out":"new-evidence.jsonl"}
 /diagnostic on
 /diagnostic off
 /diagnostic status
@@ -115,6 +116,42 @@ is always safe**, whether current or not: the next check rebuilds it if needed.
 Stop the host before removing converters. Retained run resources still require
 their documented cleanup. The owner performs any removal; inspection never
 deletes anything.
+
+`/export` writes a versioned [Draft evidence file](contract/ledgerexport/doc.go),
+not a backup or replay input. Choose an agent/time interval as above, or a single
+`{"kind":"turn","id":"UUID"}`, `task` or `landing` selector. Optional
+`"bodies":[{"source_sequence":N,"artifact":"events"}]` chooses recorded `events`,
+`stdout` or `stderr` using timeline's selectors. It does not export a derived
+`diagnostic` stream or private argument/result/final objects. Unknown records
+retain envelope metadata and an explicit unsupported-payload marker.
+
+The export preserves source sequence/hash/commit provenance, labels direct
+support records and includes whole commit companions. Missing witnesses and
+unavailable, corrupt, unselected or withheld bodies remain explicit; they are
+never reconstructed from current settings. The support set is capped at 65,536;
+narrow the selection if it fills. Agent attribution also uses the bounded context
+map: if that fills, try one turn/task/landing ID, not a shorter time range.
+Open-join bounds still apply. No live spend/task/storage rows or startup summaries
+are exported, and no financial totals are recomputed.
+
+**Ordinary export stays ordinary with diagnostic mode on:** no local paths,
+values, credential locators or body text. Diagnostic export requires both
+`"diagnostic":true` in the command and `/diagnostic on` on this connection.
+The resident-credential veto still applies, including JSON escapes and output
+reassembled across events. Revoked/released and never-held secrets are beyond
+that veto; review diagnostic evidence before sharing it.
+
+The view alone opens `out`, exclusively, outside colony storage; the path never
+goes to the host. The parent directory must already exist. Export never overwrites,
+renames or deletes a file. Choose a private directory: mode 0600 is requested,
+but Windows privacy depends on inherited directory ACLs. Chunks are pulled
+incrementally and independently checked before disclosure to the file.
+A required footer contains counts and the exact preceding-byte SHA-256.
+**No footer means incomplete**, including a disconnected or interrupted export.
+A failed write leaves the file for the owner to retain or remove; use a new
+destination to retry. Success is printed only after prefix sync, footer validation,
+final sync and close. If final sync/close fails, a structural footer is not a
+durability acknowledgement.
 
 ## Colony setup
 

@@ -82,6 +82,9 @@ func (c *Client) Tasks(ctx context.Context, selection launcher.InspectTasks, pro
 func (c *Client) Storage(ctx context.Context, progress func()) (launcher.InspectionPage, error) {
 	return c.inspectionPage(ctx, "inspect.storage", launcher.InspectStorage{}, progress, 256)
 }
+func (c *Client) Export(ctx context.Context, selection launcher.InspectExport, progress func()) (launcher.InspectionPage, error) {
+	return c.inspectionPage(ctx, "inspect.export", selection, progress, 256)
+}
 func (c *Client) InspectionNext(ctx context.Context, id uuid.UUID, progress func()) (launcher.InspectionPage, error) {
 	return c.inspectionPage(ctx, "inspect.next", launcher.InspectQuery{QueryID: id}, progress, 256)
 }

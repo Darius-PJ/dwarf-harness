@@ -3,11 +3,13 @@ package host
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/inspection"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/setup"
 )
 
 type inspectionQuery interface {
@@ -47,6 +49,15 @@ func (c *connection) inspectionError(r launcher.Request, err error) {
 	var failure *inspection.Failure
 	if errors.As(err, &failure) {
 		code = failure.Code
+	}
+	var selected interface {
+		ExportBodySelector() launcher.ExportBodySelector
+	}
+	if errors.As(err, &selected) {
+		body := selected.ExportBodySelector()
+		detail := &launcher.RefusalDetail{Class: "inspection", Reason: code, Name: fmt.Sprintf("source_sequence=%d artifact=%s", body.SourceSequence, body.Artifact)}
+		c.enqueue(outbound{operation: r.Operation, response: &launcher.Response{RPCID: r.RPCID, Code: launcher.Unavailable, Last: true, Refusal: detail}})
+		return
 	}
 	c.inspectionRefused(r, code)
 }
@@ -131,6 +142,19 @@ func (c *connection) inspect(r launcher.Request, store inspection.Store) (any, e
 			return nil, &inspection.Failure{Code: "inspection_read_failed"}
 		}
 		q, err := inspection.NewOutput(bodies, args, s.diagnostic, s.veto)
+		if err != nil {
+			return nil, err
+		}
+		s.query = q
+	case launcher.InspectExport:
+		if err := closeQuery(); err != nil {
+			return nil, err
+		}
+		bodies, ok := store.(inspection.BodyStore)
+		if !ok {
+			return nil, &inspection.Failure{Code: "inspection_read_failed"}
+		}
+		q, err := inspection.NewExport(bodies, args, s.diagnostic, s.veto, setup.ProjectInspectionRecord)
 		if err != nil {
 			return nil, err
 		}

@@ -20,17 +20,20 @@ type Inspector interface {
 	Spend(context.Context, launcher.InspectSpend, func()) (launcher.InspectionPage, error)
 	Tasks(context.Context, launcher.InspectTasks, func()) (launcher.InspectionPage, error)
 	Storage(context.Context, func()) (launcher.InspectionPage, error)
+	Export(context.Context, launcher.InspectExport, func()) (launcher.InspectionPage, error)
 	InspectionNext(context.Context, uuid.UUID, func()) (launcher.InspectionPage, error)
 	InspectionClose(context.Context, uuid.UUID) error
 	Diagnostic(context.Context, *bool) (launcher.DiagnosticStatus, error)
 }
 
 type inspectionCommand struct {
-	kind      string
-	selection launcher.InspectTimeline
-	output    launcher.InspectOutput
-	cause     launcher.InspectCause
-	enabled   *bool
+	kind        string
+	selection   launcher.InspectTimeline
+	output      launcher.InspectOutput
+	cause       launcher.InspectCause
+	enabled     *bool
+	export      launcher.InspectExport
+	destination string
 }
 type inspectionFailure string
 
@@ -181,6 +184,13 @@ func (r *runner) inspectionLine(name, rest string) {
 	}
 	command := &inspectionCommand{kind: name}
 	switch name {
+	case "/export":
+		selection, destination, err := parseExport(rest)
+		if err != nil {
+			r.cause(lineIDs{}, "inspection_invalid_selection", "")
+			return
+		}
+		command.export, command.destination = selection, destination
 	case "/timeline":
 		selection, err := parseTimeline(rest, r.selected.agent)
 		if err != nil {
@@ -275,6 +285,9 @@ func (r *runner) inspect(j *job) (any, error) {
 	var page launcher.InspectionPage
 	var err error
 	switch j.inspection.kind {
+	case "/export":
+		r.inspectionQuery = uuid.UUID{}
+		return r.exportFile(ctx, inspector, j.inspection, progress)
 	case "/timeline":
 		r.inspectionQuery = uuid.UUID{}
 		page, err = inspector.Timeline(ctx, j.inspection.selection, progress)
@@ -328,9 +341,25 @@ func (r *runner) inspectionResult(data any, err error) {
 			code = cause.InspectionCause()
 		}
 		r.cause(lineIDs{}, code, "")
+		if code == "export_body_selector_ambiguous" {
+			var refused interface {
+				OwnerRefusal() (launcher.Code, launcher.RefusalDetail, string)
+			}
+			if errors.As(err, &refused) {
+				_, detail, _ := refused.OwnerRefusal()
+				var sequence int64
+				var artifact string
+				n, scanErr := fmt.Sscanf(detail.Name, "source_sequence=%d artifact=%s", &sequence, &artifact)
+				if scanErr == nil && n == 2 && sequence > 0 && (artifact == "events" || artifact == "stdout" || artifact == "stderr") && detail.Name == fmt.Sprintf("source_sequence=%d artifact=%s", sequence, artifact) {
+					r.say(lineIDs{}, "export selector", detail.Name)
+				}
+			}
+		}
 		return
 	}
 	switch p := data.(type) {
+	case exportResult:
+		r.say(lineIDs{}, "export", "complete; footer verified; file synced and closed")
 	case launcher.DiagnosticStatus:
 		mode := "off"
 		if p.Enabled {
@@ -496,6 +525,10 @@ func (r *runner) inspectHelp() {
 	r.say(lineIDs{}, "inspection", "pages are fixed-height, at most 32 rows and 128 KiB; scans continue automatically up to 256 times, then /more continues; reads change no colony state")
 	r.say(lineIDs{}, "inspection", "ordinary pages withhold local paths and all output text; /diagnostic on is connection-local and resets on reconnect; a mode change discards the query")
 	r.say(lineIDs{}, "inspection", `/output uses the latest selector this view printed; /output {"sequence":N,"artifact":"diagnostic|events|stderr|stdout","offset":N}; /more reads the next 16 KiB page`)
+	r.say(lineIDs{}, "inspection", `/export {"selector":{"kind":"agent","agent_id":"UUID","from":"TIME","until":"TIME"},"out":"NEW_FILE"}; or selector {"kind":"turn|task|landing","id":"UUID"}; optional bodies [{"source_sequence":N,"artifact":"events|stdout|stderr"}]`)
+	r.say(lineIDs{}, "inspection", "export is ordinary regardless of view mode; diagnostic export needs diagnostic:true and /diagnostic on; private context objects are metadata only; direct supports and complete commit companions retain provenance")
+	r.say(lineIDs{}, "inspection", "export pulls bounded chunks to a new file outside colony storage; never overwrite, rename or delete; footer required; disconnect or failure leaves an incomplete file; success requires prefix Sync, footer validation, final Sync and Close")
+	r.say(lineIDs{}, "inspection", "choose a private output directory; Windows privacy depends on its inherited ACLs; resident-credential veto cannot recognize revoked/released or never-held secrets")
 	r.say(lineIDs{}, "inspection", `/cause repeats the last refusal this view printed; /cause {"turn|tool|paid|landing|command":"UUID"} reads a cause with recorded, live or not_recorded evidence`)
 	r.say(lineIDs{}, "inspection", `/spend [{"agent_id":"UUID|all","from":"TIME","until":"TIME"}] defaults to every agent and the whole history; USD microdollars group by origin agent, sealed provider and UTC admission day; later results through the fixed height update that admission bucket; holds are listed apart`)
 	r.say(lineIDs{}, "inspection", "spend follows Core exactly: unresolved held attempts keep their full maximum; an unsupported correction preserves established cost and the existing hold state; unknown attempts are shown even without a hold; at most 8192 selected attempts, otherwise shorten the range; totals appear only after the scan finishes")
@@ -507,6 +540,18 @@ func (r *runner) inspectHelp() {
 }
 
 var inspectionCauses = map[string]HostCause{
+	"diagnostic_required":                      {"this export has no diagnostic authority", "turn /diagnostic on in this view and explicitly request diagnostic export"},
+	"export_selection_too_large":               {"the export's direct support set is full", "narrow the export selection"},
+	"export_agent_origins_too_large":           {"the agent export's context-origin/join table is full", "select by one turn, task or landing ID instead; a shorter time range cannot shrink the context table"},
+	"export_join_limit":                        {"the source history exceeds the concurrent-join bound", "preserve the source and report this bounded-history refusal; a shorter time range does not remove earlier open joins"},
+	"export_record_too_large":                  {"a projected record exceeds the export line bound", "preserve the source and choose a smaller supported record"},
+	"export_body_selector_unavailable":         {"a chosen source/artifact is not in this selection", "choose an events, stdout or stderr selector printed by /timeline"},
+	"export_body_selector_ambiguous":           {"a source/artifact selector names more than one reference", "choose another unambiguous recorded artifact"},
+	"export_destination_unavailable":           {"the view cannot establish the colony storage boundary", "reattach using the terminal executable and retry with an external destination"},
+	"export_inside_colony":                     {"the destination is inside managed colony storage", "choose an existing private directory outside the colony"},
+	"export_exists":                            {"the destination already exists and was not changed", "choose a new destination; export never overwrites"},
+	"export_incomplete":                        {"the export stopped without a verified complete file", "preserve the partial file or remove it yourself, then retry to a new destination"},
+	"export_io_failed":                         {"writing, syncing or closing the export failed", "check the destination's access and space, then retry to a new file; any existing footer is not a durability acknowledgement"},
 	"spend_range_too_large":                    {"the selected admissions exceed the bounded spend table", "shorten the /spend admission range"},
 	"task_facts_stale":                         {"the task head changed during enumeration", "run /tasks again"},
 	"inspection_output_no_default":             {"this view has not printed an output selector", "run /timeline and choose an offered output selector"},

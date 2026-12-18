@@ -52,6 +52,9 @@ type Connection struct {
 // Config wires Run to its owning host.
 type Config struct {
 	Connection Connection
+	// ColonyRoot is view-local and is used only to exclude export destinations.
+	// An absent root disables file exports, never the other owner reads.
+	ColonyRoot string
 	Reconnect  func(context.Context) (Connection, error)
 	Input      io.Reader
 	Output     io.Writer
@@ -224,7 +227,7 @@ func Run(ctx context.Context, cfg Config) error {
 		first := cfg.Connection.Agents[0]
 		r.selected = lineIDs{agent: first.AgentID, context: first.Contexts[0].ContextID}
 	}
-	r.say(lineIDs{}, "ready", "selected "+r.selected.label()+" "+r.titles[r.selected.context]+"; commands: /context <agent> <context>, /status <turn>, /final <turn>, /cancel <turn>, /send <command JSON>, /timeline, /output, /cause, /spend, /tasks, /storage, /more, /diagnostic, /help inspect, /reconnect, /shutdown, /quit")
+	r.say(lineIDs{}, "ready", "selected "+r.selected.label()+" "+r.titles[r.selected.context]+"; commands: /context <agent> <context>, /status <turn>, /final <turn>, /cancel <turn>, /send <command JSON>, /timeline, /output, /cause, /spend, /tasks, /storage, /export, /more, /diagnostic, /help inspect, /reconnect, /shutdown, /quit")
 	// Finish already-read commands and final answers unless another interrupt
 	// forces detachment. Connection loss retires their epoch without waiting.
 	for !r.exit || !r.forced && (r.finals > 0 || r.inflight > 0 || len(r.pending) > 0) {
@@ -703,7 +706,7 @@ func (r *runner) line(line string) {
 	}
 	fields := strings.Fields(rest)
 	switch name {
-	case "/timeline", "/output", "/cause", "/spend", "/tasks", "/storage", "/more", "/diagnostic":
+	case "/timeline", "/output", "/cause", "/spend", "/tasks", "/storage", "/export", "/more", "/diagnostic":
 		r.inspectionLine(name, rest)
 	case "/help":
 		if strings.TrimSpace(rest) == "inspect" || strings.TrimSpace(rest) == "" {
@@ -795,7 +798,7 @@ func (r *runner) line(line string) {
 		}
 		r.queue(ids, command)
 	default:
-		r.say(lineIDs{}, "refused:", "unknown command; use /context, /status, /final, /cancel, /service, /outages, /send, /timeline, /output, /cause, /spend, /tasks, /storage, /more, /diagnostic, /help inspect, /reconnect, /shutdown or /quit")
+		r.say(lineIDs{}, "refused:", "unknown command; use /context, /status, /final, /cancel, /service, /outages, /send, /timeline, /output, /cause, /spend, /tasks, /storage, /export, /more, /diagnostic, /help inspect, /reconnect, /shutdown or /quit")
 	}
 }
 
