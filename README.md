@@ -85,6 +85,7 @@ changing configuration. A held colony refuses `colony_in_use`; setup never takes
 over its owner.
 
 Workspace registration requires an existing Git repository with `main` not checked out anywhere: switch to a working branch or detach the checkout; Core alone advances `main` (D16, D48).
+A repository already registered with another colony refuses `workspace_other_colony`: register it with that colony or use another repository.
 
 Every mutation has two separate invocations (`doctor` and `checks manifest` do not):
 

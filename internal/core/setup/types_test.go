@@ -18,6 +18,7 @@ func TestWorkspaceInspectionRefusals(t *testing.T) {
 		{workspace.ErrCanonicalCheckedOut, "workspace_main_checked_out", "working branch"},
 		{workspace.ErrNotGitRepository, "workspace_not_git_repository", "Git repository"},
 		{workspace.ErrNoCanonical, "workspace_main_missing", "main"},
+		{workspace.ErrOtherColony, "workspace_other_colony", "another colony"},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			t.Parallel()

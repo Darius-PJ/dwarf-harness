@@ -118,6 +118,8 @@ func fail(code, operation string, target Target, cause error) error {
 		fix = "select an existing Git repository, then run workspace register"
 	case "workspace_main_missing":
 		fix = "create main at the intended canonical commit, then run workspace register"
+	case "workspace_other_colony":
+		fix = "this repository is registered with another colony; register it with that colony or use another repository"
 	}
 	if fix == "" {
 		fix = "--input --review-out"
@@ -201,6 +203,8 @@ func classify(err error, operation string, target Target) error {
 		code = "workspace_not_git_repository"
 	case errors.Is(err, workspace.ErrNoCanonical):
 		code = "workspace_main_missing"
+	case errors.Is(err, workspace.ErrOtherColony):
+		code = "workspace_other_colony"
 	case errors.Is(err, ledgerstore.ErrExists):
 		code = "colony_exists"
 	case errors.Is(err, providers.ErrExpired):
