@@ -70,13 +70,18 @@ is `/output {"sequence":N,"artifact":"diagnostic"}` (optional decoded-byte
 are at most 16 KiB. The derived `diagnostic` view preserves the reducer's order:
 failed-test/package output, stderr, then other events. Ordinary reads never reveal
 body text; explicit diagnostic auditing does not release an export seal. Missing,
-corrupt, deliberately collected and withheld bodies have distinct states.
+corrupt, deliberately collected and withheld bodies have distinct states. If any
+body the derived `diagnostic` view needs is withheld, collected, missing or
+corrupt, it shows none of them and names that body; `events` and `stderr` still
+show the other.
 Private `argument`, `result` and `final` objects are not browsable through output.
 
 `/cause` repeats the last refusal this view printed. To read a recorded or live
 condition, use `/cause {"turn":"UUID"}` (or `tool`, `paid`, `landing`, `command`).
 Evidence is labelled `recorded`, `live` or `not_recorded`; current grants or
-ceilings never establish a historical cause. A standalone setup refusal remains
+ceilings never establish a historical cause. In ordinary mode, `/cause` on a
+landing shows whether its sealed validation ended `finished`, but no verdict,
+reason, check name or output. A standalone setup refusal remains
 on that process's original output, not in a later view's memory. Inspection does not append records,
 start a check or call a provider, and is independent of the live event pump.
 It is not a boundary against another process running as the same OS account.
@@ -137,10 +142,15 @@ are exported, and no financial totals are recomputed.
 **Ordinary export stays ordinary with diagnostic mode on:** no local paths,
 values, credential locators or body text. Diagnostic export requires both
 `"diagnostic":true` in the command and `/diagnostic on` on this connection.
-An ordinary export gives a sealed or audit-only attempt only its coarse row:
-no artifact descriptors or payload-only support dependencies. A chosen selector
-for that row does not reveal whether the artifact exists. Diagnostic export is
-an explicit owner audit, with rows, descriptors and chosen bodies still vetoed.
+An ordinary export gives every sealed or audit-only record (a landing's validation
+request, its changes, attempts, evidence and ending, and the landing records that
+name unreleased attempts) only its coarse row: no artifact descriptors and no
+payload-only support dependencies, an exception to the explicit withholding above.
+A chosen selector for that row does not reveal whether the artifact exists, and a
+record released later in the ledger stays coarse in the export. Diagnostic export
+is an explicit owner audit. The credential veto covers every exported row and,
+in a diagnostic export, each chosen body; descriptors are metadata, such as
+digests and sizes, and are not vetoed.
 The resident-credential veto still applies, including JSON escapes and output
 reassembled across events. Revoked/released and never-held secrets are beyond
 that veto; review diagnostic evidence before sharing it.
@@ -508,10 +518,10 @@ The workflow [`.github/workflows/check.yml`](.github/workflows/check.yml) runs t
 
 | Path | Contents |
 |---|---|
-| `contract/` | Standard-library-only contract packages: the ledger format and reader, the ledger appender, the law format and the draft launcher wire protocol |
+| `contract/` | Standard-library-only contract packages: the ledger format and reader, the ledger appender, the law format, the draft launcher wire protocol and the draft ledger export format |
 | `cmd/dwarf-harness/` | The terminal program: it starts or attaches to the colony's detached Core host, serves a plain line terminal over local IPC and runs the owner's setup commands |
 | `internal/core/` | Core: agents, workspaces, validation, the ledger store, the detached host and its local IPC, providers and credentials, setup, durability, Git processes, the Windows executor and the graph wiring |
-| `internal/core/inspection/` | Owner-only bounded timeline, retained-output and cause reads; guarded source-bound bodies and objects, no appender |
+| `internal/core/inspection/` | Owner-only bounded timeline, retained-output, cause, spend, task, storage and export reads; guarded source-bound bodies and objects, no appender |
 | `internal/core/session/` | Core's in-process Session seam: typed commands, durable-sequence results, events, live text and the durable final answer |
 | `internal/core/terminal/` | The terminal program's settings, commands and labelled live and final display |
 | `internal/undercurrent/` | Undercurrent's coupling graph service |

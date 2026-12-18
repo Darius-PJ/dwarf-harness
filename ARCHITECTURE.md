@@ -43,6 +43,7 @@ No test-only dependency is recorded yet.
 | `contract/launcher` | The draft, unfrozen wire protocol between the terminal program and a colony's detached host. |
 | `contract/ledger` | The `ledger-format` and `ledger-reader` contract: the on-disk encoding of a colony's history, the rules that verify it, and the read-only Reader through which every consumer replays it. |
 | `contract/ledger/appender` | The `ledger-appender` contract (D50): the restricted way a producer adds records to one colony's ledger. Core's writer is its only implementation. |
+| `contract/ledgerexport` | The draft owner evidence format `dwarf-harness/ledger-export`, version 1: a header, the selected and support records with their source provenance and whole commits, body descriptors and chunks, and a required footer with counts and the SHA-256 of every preceding byte, with a strict decoder that refuses an unknown version, a changed line or a missing footer. Not a ledger, backup or replay input, and not frozen; a change to its emitted schema or disclosure policy needs a new version. |
 | `contract/law` | Loads and identifies the shared field law and the local validation policy (D47), independently of field execution. |
 | `internal/core/agents` | Core's identities, private state, scoped authority, tasks and work projections, and the services built on them: the turn loop, paid calls, service loss and restoration, validation requests, landings and mid-turn checks. The ledger selects state; directory contents and mutable Markdown never select a revision or confer authority. |
 | `internal/core/credentials` | Resolves the owner's configured credential sources once into owned, bounded memory; sources are host configuration, never agent input. |
@@ -50,14 +51,14 @@ No test-only dependency is recorded yet.
 | `internal/core/gitprocess` | Owns the workspace's Git child processes, each in its own Windows Job; not an agent execution capability. |
 | `internal/core/graphfoundation` | The explicit Core-to-graph wiring boundary: its artifact reader reads Git objects through the workspace service, and its appender is the ledger store itself. |
 | `internal/core/host` | Composes and owns one colony's detached Core, holding the ledger writer's claim before it publishes an owner-authenticated endpoint. Owner inspection queries and diagnostic mode belong to each connection, outside the Session command union; quiesce drains their readers before closing the Store. |
-| `internal/core/inspection` | Read-only owner timeline projection through the ledger Reader: one fixed-height forward pass, bounded open joins and pages, recorded provenance, B5 sealing and diagnostic-string vetoes. It has no appender, provider, check launcher or body/object reader. |
+| `internal/core/inspection` | Read-only owner inspection: the timeline, retained-output, cause, spend, task, storage and export queries behind the terminal's owner commands. The ledger queries read at one fixed durable height in bounded forward passes and pages; record rows keep recorded provenance and B5 sealing and pass one allow-listed projection, with Core's credential veto before any local detail or body text. It reads bodies without pinning them, takes private objects, money, task facts and the storage roots only through Core's owner adapter, walks storage read-only through `winexec`'s passive helpers, and has no appender, provider or check launcher. |
 | `internal/core/launcherclient` | A Session and separate typed owner-inspection calls over one authenticated owner-local connection to the host; bounded scan continuations do not depend on the event stream, and closing it detaches only. |
 | `internal/core/ledgerstore` | Core's store for one colony's ledger (D50): the colony directory and its `colony.json`, the writer lock, the sequencer, the writer and recovery behind `appender.Appender`, the body store with its pins and explicit collection, and command identities. |
 | `internal/core/localipc` | The owner-local native endpoints, peer checks, advisory discovery and detached spawning; only the colony claim holder may listen or publish. |
 | `internal/core/providers` | Record-free Anthropic and OpenAI profiles, sealed requests, exact pricing, one-shot HTTPS transport and bounded response interpretation. |
 | `internal/core/session` | Core's in-process Session seam (ticket 15): a closed command union with durable-sequence results, `Since`/`Wake` events carrying recorded identities, bounded live text and `FinalText` for a finished turn's durable answer. Closing a Session detaches its views; it neither cancels turns nor stops Core. |
 | `internal/core/setup` | The owner's reviewed configuration operations and the F3-150 configuration fold; it grants no authority and never calls a provider. |
-| `internal/core/terminal` | The terminal program's strict settings and command parsers and its line terminal over Core's Sessions, with a separate owner Inspector for `/timeline`, `/more`, `/diagnostic on\|off\|status` and `/help inspect`. Turn output uses bound IDs; inspection uses recorded provenance, never a current-turn guess. Provisional live text precedes the durable final answer; exiting detaches the view. It imports only `internal/core/session`, `internal/core/workspace`, `contract/...` and the standard library. |
+| `internal/core/terminal` | The terminal program's strict settings and command parsers and its line terminal over Core's Sessions, with a separate owner Inspector for `/timeline`, `/more`, `/output`, `/cause`, `/spend`, `/tasks`, `/storage`, `/export`, `/diagnostic on\|off\|status` and `/help inspect`. Turn output uses bound IDs; inspection uses recorded provenance, never a current-turn guess. Provisional live text precedes the durable final answer; exiting detaches the view. It imports only `internal/core/session`, `internal/core/workspace`, `contract/...` and the standard library. |
 | `internal/core/validation` | C4's synchronous Windows validation engines: the landing gate's run and the mid-turn backend. It appends no records, grants no authority and cannot promote a workspace. |
 | `internal/core/winexec` | Runs one authorized Windows executable in a fresh AppContainer with zero capabilities and in a non-breakaway Job. A Core-internal OS adapter; on other platforms it refuses without effects. |
 | `internal/core/workspace` | Core's registered Git workspaces, bound private scratches, exact capture, bounded checkpoints and integration generations. It writes the F2-05 to F2-09 records through the colony store and accepts no promotion. |
@@ -77,14 +78,15 @@ Each colony has one durable history: one append-only log, written only through o
 
 ### Record contracts
 
-A contract is a Go package under `contract/` that uses only the standard library, with golden samples for every version of every record or message type it defines, and an entry in the [register](docs/CONTRACTS.md#register). The register has six:
+A contract is a Go package under `contract/` that uses only the standard library, with golden samples for every version of every record or message type it defines, and an entry in the [register](docs/CONTRACTS.md#register). The register has seven:
 
 | Contract | Package |
 |---|---|
 | `ledger-format`, `ledger-reader` | `contract/ledger` |
 | `ledger-appender` | `contract/ledger/appender` |
 | `law-format` | `contract/law` |
-| `launcher-protocol` | `contract/launcher`, not created yet |
+| `launcher-protocol` | `contract/launcher` |
+| `ledger-export` | `contract/ledgerexport` |
 | `context-module` | `contract/module`, not created yet |
 
 For the contract packages, the package documentation is the format; see [`contract/ledger/doc.go`](contract/ledger/doc.go) and [`LEDGER-USER-NEEDS.md`](LEDGER-USER-NEEDS.md). The ledger's record catalogue grows in families: F0 holds the ledger's own records, F2 the workspace and promotion records, F3 the agent runtime's records and F-U3-61 the coupling graph's. Components use a family only after it is frozen, and consumers build only against frozen contracts. A frozen contract changes only by addition: new optional fields, new types, and new type versions with upgraders. A breaking change needs a decision entry that lists every step it affects.
@@ -93,7 +95,7 @@ For the contract packages, the package documentation is the format; see [`contra
 
 The specification's testing decisions shape the tests: they go through each producer's public boundary and assert behaviour, such as permissions, durable effects, state transitions, ordering, boundaries and recovery, not wiring. Where their effects are the subject, tests use real temporary stores, Git repositories and child processes. Time-dependent tests in `ledgerstore` and `workspace` use `testing/synctest`. The check runs every test with caching off (`-count=1`) and a 30-minute limit per package; `internal/core/agents` runs as two halves with that limit each (D198), and on hosted Windows the check runs as two jobs, the agents halves and everything else (D199).
 
-- **Goldens.** `contract/ledger/testdata/` holds golden logs for the F0, F2, F3 and U3 families, and `contract/law/testdata/` holds golden laws and validation policies. A test fails when an encoding differs from its stored golden. The ledger goldens are regenerated with `-update` only for an intended format change.
+- **Goldens.** `contract/ledger/testdata/` holds golden logs for the F0, F2, F3, F4, F7 and U3 families, `contract/law/testdata/` holds golden laws and validation policies, and `contract/ledgerexport/testdata/v1/` holds the draft export format's golden file. A test fails when an encoding differs from its stored golden. The ledger goldens are regenerated with `-update` only for an intended format change.
 - **Fuzz targets.** Plain `go test` runs only their seed corpora; a fuzzing run uses `go test -fuzz`.
 
   | Package | What the fuzz targets cover |
