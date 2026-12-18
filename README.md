@@ -29,6 +29,10 @@ After attaching to a ready host, use `/help inspect` for the owner-only controls
 /timeline {"agent_id":"all"}
 /output
 /cause
+/spend
+/spend {"agent_id":"all","from":"2026-01-01","until":"2026-02-01"}
+/tasks
+/storage
 /diagnostic on
 /diagnostic off
 /diagnostic status
@@ -42,7 +46,7 @@ was recorded. Context-only records inherit their agent from the context's record
 registration, never from the current selection. Records without either link stay
 unattributed and are excluded by an agent selection. Explicit `"agent_id":"all"`
 includes these owner-level records. `/more` continues the same query, including
-inside a multi-record commit; a new timeline, output or cause query, or a mode
+inside a multi-record commit; a new inspection query, or a mode
 change, discards it. Pages hold at most 32 rows and 128 KiB. A bounded
 scan may report progress and leave the rest for `/more`, without reporting a
 false end.
@@ -75,6 +79,42 @@ ceilings never establish a historical cause. A standalone setup refusal remains
 on that process's original output, not in a later view's memory. Inspection does not append records,
 start a check or call a provider, and is independent of the live event pump.
 It is not a boundary against another process running as the same OS account.
+
+`/spend` defaults to all agents and the whole history. Its optional selection has
+the same `agent_id`, `from` and `until` syntax as timeline, but filters **admission
+time**, not settlement time. USD microdollars group by origin agent, sealed
+provider and UTC admission day. Results and corrections through the fixed
+durable height update that original bucket; final totals appear only after the
+scan finishes. The shared Core reducer counts each attempt once, even when
+several scopes charge it. Holds are listed separately at their full maximum.
+Unknown attempts remain visible: an unresolved held attempt keeps its full hold;
+an unsupported correction after settlement preserves established cost without
+inventing a new hold. More than 8,192 selected attempts refuses
+`spend_range_too_large`; shorten the admission range.
+
+`/tasks` uses the selected agent, or an explicit `{"agent_id":"UUID"}`. It reports
+the unchanged owner task evaluator's ready, blocked and active buckets, reasons,
+assignment generations and counts. `/more` stays at that same task head; a
+concurrent commit produces `task_facts_stale` and requires a fresh `/tasks`.
+`/service` and `/outages` retain their existing meanings.
+
+`/storage` is a live read-only inventory of configured seed and run roots,
+converters and retained native resources, not a ledger snapshot or cleanup
+command. It lists at most 4,096 entries to depth 12, follows no symlink or reparse
+point, closes each directory before descending, and never opens a run owned by
+the current host. Incomplete logical byte counts are lower bounds. Missing or
+unverifiable retained identities are `unknown` and are not walked. Native
+identity inspection is unsupported on non-Windows platforms. Local names and
+paths require diagnostic mode and a page-wide credential veto; ordinary rows
+use opaque item numbers. Cold-fallback observations are bounded host-local
+counts, not durable history.
+
+Seed key matches use currently active environment declarations, not historic
+policies; inaccessible declarations report `unknown`. **Deleting a seed folder
+is always safe**, whether current or not: the next check rebuilds it if needed.
+Stop the host before removing converters. Retained run resources still require
+their documented cleanup. The owner performs any removal; inspection never
+deletes anything.
 
 ## Colony setup
 

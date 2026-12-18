@@ -35,6 +35,7 @@ type Query struct {
 	closed     bool
 	output     *outputState
 	causes     *causeState
+	spend      *spendState
 }
 
 func NewTimeline(store Store, selection launcher.InspectTimeline, diagnostic bool, veto Veto) (*Query, error) {
@@ -76,6 +77,10 @@ func (q *Query) close() error {
 	q.pending = nil
 	q.commit = ledger.Commit{}
 	q.state = timelineState{}
+	q.spend = nil
+	if q.reader == nil {
+		return nil
+	}
 	if err := q.reader.Close(); err != nil {
 		return sourceFailure(err)
 	}
@@ -99,6 +104,9 @@ func (q *Query) Next(ctx context.Context) (page launcher.InspectionPage, err err
 		mode = "diagnostic"
 	}
 	page = launcher.InspectionPage{QueryID: q.id, ThroughSequence: int64(q.through), Mode: mode, Rows: []launcher.TimelineRow{}, Next: true}
+	if q.spend != nil {
+		return q.spendPage(ctx, page)
+	}
 	commits, decoded, size := 0, 0, 512 // leave room for the response envelope
 	for {
 		if ctx.Err() != nil {

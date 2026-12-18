@@ -41,6 +41,53 @@ var goSeeds = struct {
 	builds  map[string]int
 }{entries: map[string]*goSeedEntry{}, builds: map[string]int{}}
 
+// This pull-only table cannot affect seed provisioning. It retains at most 32
+// roots, evicting the oldest first, and counts only an actual cold fallback.
+var seedFallbacks = struct {
+	sync.Mutex
+	rows []SeedFallback
+}{}
+
+func recordSeedFallback(root, cause string) {
+	seedFallbacks.Lock()
+	defer seedFallbacks.Unlock()
+	for i := range seedFallbacks.rows {
+		if seedFallbacks.rows[i].Root == root {
+			seedFallbacks.rows[i].Cause = cause
+			if seedFallbacks.rows[i].Count < 1<<63-1 {
+				seedFallbacks.rows[i].Count++
+			}
+			return
+		}
+	}
+	row := SeedFallback{Root: root, Cause: cause, Count: 1}
+	if len(seedFallbacks.rows) == 32 {
+		copy(seedFallbacks.rows, seedFallbacks.rows[1:])
+		seedFallbacks.rows[31] = row
+		return
+	}
+	seedFallbacks.rows = append(seedFallbacks.rows, row)
+}
+
+// SeedFallbacks returns copies; it never probes or provisions a seed.
+func SeedFallbacks() []SeedFallback {
+	seedFallbacks.Lock()
+	defer seedFallbacks.Unlock()
+	return append([]SeedFallback(nil), seedFallbacks.rows...)
+}
+
+// StorageKeys uses exactly the provisioning key, not a read-side approximation.
+func StorageKeys(spec ledger.EnvironmentSpec) (seed, converter string, err error) {
+	if spec.Python != nil {
+		return "", "", nil
+	}
+	key, err := goSeedKey(spec)
+	if err != nil {
+		return "", "", err
+	}
+	return "g" + key.String(), "t" + spec.ToolchainManifestSHA256.String(), nil
+}
+
 func goSeedArguments(wall int64) ([]string, error) {
 	return goArguments(ledger.CheckSpec{
 		Package: ".", WallMS: wall,
@@ -148,6 +195,9 @@ func (r *Runner) seedGoCache(ctx context.Context, runRoot, ownerRoot string, gra
 	if cleanupErr := os.Mkdir(cache, 0700); cleanupErr != nil {
 		return seed, errors.Join(err, cleanupErr)
 	}
+	if ctx.Err() == nil {
+		recordSeedFallback(root, "seed_copy_failed")
+	}
 	return seed, ctx.Err()
 }
 
@@ -170,6 +220,9 @@ func (r *Runner) goSeed(ctx context.Context, root, runRoot, ownerRoot string, gr
 		case <-entry.done:
 		}
 		if entry.files == nil {
+			if ctx.Err() == nil {
+				recordSeedFallback(root, "seed_unavailable")
+			}
 			return nil, seed, ctx.Err()
 		}
 		return entry, seed, nil
@@ -193,8 +246,13 @@ func (r *Runner) goSeed(ctx context.Context, root, runRoot, ownerRoot string, gr
 		return nil, seed, err
 	}
 	if err != nil {
+		cause := "seed_unavailable"
 		if invalidGoSeed(err) {
+			cause = "seed_invalid"
 			removeGoSeed(root, entry)
+		}
+		if ctx.Err() == nil {
+			recordSeedFallback(root, cause)
 		}
 		return nil, seed, ctx.Err()
 	}

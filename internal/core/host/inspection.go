@@ -1,19 +1,27 @@
 package host
 
 import (
+	"context"
 	"errors"
 	"sync"
+	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/inspection"
 )
+
+type inspectionQuery interface {
+	ID() uuid.UUID
+	Next(context.Context) (launcher.InspectionPage, error)
+	Close() error
+}
 
 type inspectionConnection struct {
 	// Private to this connection; never acquire host or output locks under it.
 	// The owner adapter may briefly copy Core state, then borrow Secrets outside
 	// shared locks. Enqueue only after releasing this connection's lock.
 	mu         sync.Mutex
-	query      *inspection.Query
+	query      inspectionQuery
 	diagnostic bool
 	stopped    bool
 	veto       inspection.Veto
@@ -132,6 +140,36 @@ func (c *connection) inspect(r launcher.Request, store inspection.Store) (any, e
 			return nil, err
 		}
 		q, err := inspection.NewCause(store, args, s.diagnostic, s.owner)
+		if err != nil {
+			return nil, err
+		}
+		s.query = q
+	case launcher.InspectSpend:
+		if err := closeQuery(); err != nil {
+			return nil, err
+		}
+		if s.owner == nil {
+			return nil, &inspection.Failure{Code: "inspection_not_ready"}
+		}
+		fold := s.owner.NewInspectionSpend(inspection.SpendSelection{AgentID: args.AgentID, From: args.From, Until: args.Until})
+		q, err := inspection.NewSpend(store, args, s.diagnostic, fold)
+		if err != nil {
+			return nil, err
+		}
+		s.query = q
+	case launcher.InspectTasks:
+		if err := closeQuery(); err != nil {
+			return nil, err
+		}
+		if s.owner == nil {
+			return nil, &inspection.Failure{Code: "inspection_not_ready"}
+		}
+		s.query = &taskInspection{id: uuid.NewV7(), owner: s.owner, agent: args.AgentID, diagnostic: s.diagnostic}
+	case launcher.InspectStorage:
+		if err := closeQuery(); err != nil {
+			return nil, err
+		}
+		q, err := inspection.NewStorage(c.ctx, s.owner, s.diagnostic, s.veto)
 		if err != nil {
 			return nil, err
 		}

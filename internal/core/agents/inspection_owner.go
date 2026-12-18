@@ -3,10 +3,16 @@ package agents
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
+	"math/big"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 	"uuid"
 
@@ -14,6 +20,8 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/internal/core/credentials"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/inspection"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/validation"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/workspace"
 )
 
 // InspectionVeto snapshots all resident versions, not just the selected origin.
@@ -264,4 +272,243 @@ func (s *Service) InspectionRunLive(run uuid.UUID) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.validation != nil && s.validation.pending[run].midturn != nil
+}
+
+// NewInspectionSpend creates operation-local state only. Neither the live book,
+// Service.mu nor the history cache participates in this fixed-height fold.
+func (s *Service) NewInspectionSpend(selection inspection.SpendSelection) inspection.SpendFold {
+	if selection.From != nil {
+		selection.From = new(*selection.From)
+	}
+	if selection.Until != nil {
+		selection.Until = new(*selection.Until)
+	}
+	return &inspectionSpend{selection: selection, attempts: map[uuid.UUID]paidAttempt{}, routes: map[uuid.UUID]ledger.Profile{}}
+}
+
+type inspectionSpend struct {
+	selection inspection.SpendSelection
+	attempts  map[uuid.UUID]paidAttempt
+	routes    map[uuid.UUID]ledger.Profile
+}
+
+func (s *inspectionSpend) Visit(c ledger.Commit, agent uuid.UUID) error {
+	var admitted uuid.UUID
+	err := visitPaidHistory(c, s.attempts, s.routes, func(v ledger.RuntimePaidReserved, origin ledger.Origin) (bool, error) {
+		if agent == (uuid.UUID{}) || origin.AgentID != (uuid.UUID{}) && origin.AgentID != agent {
+			return false, &inspection.Failure{Code: "inspection_inconsistent"}
+		}
+		selected := (s.selection.AgentID == (uuid.UUID{}) || agent == s.selection.AgentID) &&
+			(s.selection.From == nil || v.AdmissionUTCNS >= *s.selection.From) &&
+			(s.selection.Until == nil || v.AdmissionUTCNS < *s.selection.Until)
+		if selected {
+			if len(s.attempts) >= inspection.MaxSpendAttempts {
+				return false, &inspection.Failure{Code: "spend_range_too_large"}
+			}
+			admitted = v.AttemptID
+		}
+		return selected, nil
+	})
+	if err != nil {
+		var failure *inspection.Failure
+		if errors.As(err, &failure) {
+			return err
+		}
+		return &inspection.Failure{Code: "inspection_inconsistent"}
+	}
+	if admitted != (uuid.UUID{}) {
+		a := s.attempts[admitted]
+		a.origin.AgentID = agent
+		s.attempts[admitted] = a
+	}
+	if len(s.routes) > 4096 {
+		return &inspection.Failure{Code: "inspection_range_too_large"}
+	}
+	return nil
+}
+
+func (s *inspectionSpend) Rows() []inspection.SpendRow {
+	type groupKey struct {
+		agent         uuid.UUID
+		provider, day string
+	}
+	type totals struct {
+		settled, held big.Int
+		attempts      int64
+	}
+	groups := map[groupKey]*totals{}
+	var holds []inspection.SpendRow
+	total := totals{}
+	for id, a := range s.attempts {
+		key := groupKey{a.origin.AgentID, a.admission.Request.Provider, time.Unix(0, a.admission.AdmissionUTCNS).UTC().Format("2006-01-02")}
+		g := groups[key]
+		if g == nil {
+			g = &totals{}
+			groups[key] = g
+		}
+		g.attempts++
+		g.settled.Add(&g.settled, big.NewInt(a.cost))
+		total.attempts++
+		total.settled.Add(&total.settled, big.NewInt(a.cost))
+		if a.held || a.state == "unknown" {
+			maximum := new(big.Int)
+			kind := "unresolved"
+			if a.held {
+				maximum.SetInt64(a.admission.Quote.MaximumMicros)
+				kind = "hold"
+			}
+			g.held.Add(&g.held, maximum)
+			total.held.Add(&total.held, maximum)
+			state := a.state
+			if state == "reserved" && a.intent != nil {
+				state = "sent"
+			}
+			holds = append(holds, inspection.SpendRow{Kind: kind, AgentID: key.agent, AttemptID: id, Provider: key.provider, Day: key.day, State: state, AdmissionUTCNS: a.admission.AdmissionUTCNS, SettledMicros: big.NewInt(a.cost).String(), HeldMicros: maximum.String(), Attempts: 1})
+		}
+	}
+	keys := make([]groupKey, 0, len(groups))
+	for key := range groups {
+		keys = append(keys, key)
+	}
+	slices.SortFunc(keys, func(a, b groupKey) int {
+		if n := bytes.Compare(a.agent[:], b.agent[:]); n != 0 {
+			return n
+		}
+		if n := strings.Compare(a.provider, b.provider); n != 0 {
+			return n
+		}
+		return strings.Compare(a.day, b.day)
+	})
+	rows := make([]inspection.SpendRow, 0, len(keys)+len(holds)+1)
+	for _, key := range keys {
+		g := groups[key]
+		rows = append(rows, inspection.SpendRow{Kind: "group", AgentID: key.agent, Provider: key.provider, Day: key.day, SettledMicros: g.settled.String(), HeldMicros: g.held.String(), Attempts: g.attempts})
+	}
+	slices.SortFunc(holds, func(a, b inspection.SpendRow) int { return bytes.Compare(a.AttemptID[:], b.AttemptID[:]) })
+	rows = append(rows, holds...)
+	return append(rows, inspection.SpendRow{Kind: "total", SettledMicros: total.settled.String(), HeldMicros: total.held.String(), Attempts: total.attempts})
+}
+
+// InspectionTasks adapts the owner evaluator without a second readiness fold.
+func (s *Service) InspectionTasks(ctx context.Context, agent uuid.UUID, cursor *inspection.TaskCursor) (inspection.TaskPage, error) {
+	query := TaskFactsQuery{AgentID: agent, Limit: min(32, s.limits.MaxLiveTasks)}
+	if cursor != nil {
+		query.Cursor = &TaskFactsCursor{ColonyID: s.store.Colony(), Actor: "owner", AgentID: agent, ThroughSequence: cursor.Through, AfterTaskID: cursor.After}
+	}
+	facts, err := s.ListTaskFacts(ctx, query)
+	if err != nil {
+		code := "inspection_read_failed"
+		if errors.Is(err, ErrTaskFactsStale) {
+			code = "task_facts_stale"
+		}
+		return inspection.TaskPage{}, &inspection.Failure{Code: code}
+	}
+	page := inspection.TaskPage{Through: facts.ThroughSequence, WaitingReady: facts.Counts.WaitingReady, WaitingBlocked: facts.Counts.WaitingBlocked, Active: facts.Counts.Active, Rows: []inspection.TaskRow{}}
+	for _, bucket := range [][]TaskFact{facts.WaitingReady, facts.WaitingBlocked, facts.Active} {
+		for _, f := range bucket {
+			page.Rows = append(page.Rows, inspection.TaskRow{TaskID: f.TaskID, Version: f.Version, AssignmentID: f.Assignment.AssignmentID, Generation: f.Assignment.Generation, AgentID: f.Assignment.Assignee.AgentID, ContextID: f.Assignment.Assignee.ContextID, Sequence: f.Sequence, State: f.State, Readiness: f.Readiness, Reason: f.Reason})
+		}
+	}
+	if facts.Next != nil {
+		page.Next = &inspection.TaskCursor{Through: facts.Next.ThroughSequence, After: facts.Next.AfterTaskID}
+	}
+	return page, nil
+}
+
+// InspectionStorage copies ownership under Service.mu. No directory or policy
+// body is opened until that lock has been released.
+func (s *Service) InspectionStorage(ctx context.Context) (inspection.StorageSnapshot, error) {
+	done, err := s.scopedQuery(ctx, &historyReadSet{}, nil)
+	if err != nil {
+		return inspection.StorageSnapshot{}, err
+	}
+	snapshot := inspection.StorageSnapshot{Through: s.p.through, RunsRoot: filepath.Join(s.colony, "validation", "runs"), CurrentKeys: map[string]bool{}, KeysKnown: true}
+	snapshot.SeedsRoot = snapshot.RunsRoot
+	runtime := s.validation
+	if runtime == nil {
+		done()
+		return snapshot, nil
+	}
+	if runtime.engine != nil {
+		snapshot.RunsRoot, snapshot.SeedsRoot = runtime.engine.StorageRoots()
+	}
+	// Pending plans are also excluded: they can become live after this copy,
+	// before their first started record is durable.
+	owned := map[uuid.UUID]bool{}
+	for id := range runtime.live {
+		owned[id] = true
+	}
+	for id := range runtime.pending {
+		owned[id] = true
+	}
+	for id, request := range s.p.validation.requests {
+		for _, attempt := range request.attempts {
+			if owned[id] || attempt.started != nil && !attempt.closed {
+				snapshot.Runs = append(snapshot.Runs, inspection.StorageRun{Path: validationRunRoot(runtime, attempt), RunID: attempt.queued.RunID, State: request.state, Live: owned[id]})
+			}
+		}
+	}
+	for id, run := range s.p.midturn {
+		if !owned[id] && (run.ending == nil || run.ending.ResourceState != "quarantined" && run.ending.ResourceState != "cleanup_pending") {
+			continue
+		}
+		state := "running"
+		if run.ending != nil {
+			state = run.ending.ResourceState
+		}
+		row := inspection.StorageRun{Path: midTurnRoot(runtime, id), RunID: id, State: state, Live: owned[id]}
+		for _, attempt := range run.attempts {
+			if attempt.start == nil || attempt.start.NativeRootID == (uuid.UUID{}) {
+				continue
+			}
+			native := inspection.StorageNative{Path: validation.MidTurnLayout(row.Path, attempt.start.ExecutionID).Native, RootID: attempt.start.NativeRootID}
+			if attempt.finish != nil {
+				native.RunID = attempt.finish.NativeRunID
+			}
+			row.Native = append(row.Native, native)
+		}
+		snapshot.Runs = append(snapshot.Runs, row)
+	}
+	ws := runtime.workspace
+	done()
+	if ws == nil {
+		return snapshot, nil
+	}
+	active, err := ws.ActivePolicy(ctx, ledger.ActorOwner)
+	if err != nil {
+		var unavailable *workspace.UnavailableError
+		if !errors.As(err, &unavailable) || unavailable.Reason != "no_active_policy" {
+			snapshot.KeysKnown = false
+		}
+		return snapshot, nil
+	}
+	for _, workspacePolicy := range active.Target.WorkspacePolicies {
+		raw, err := s.store.ReadBody(ctx, workspacePolicy.EnvironmentPolicyHash)
+		if err != nil || ledger.Digest(sha256.Sum256(raw)) != workspacePolicy.EnvironmentPolicyHash {
+			snapshot.KeysKnown = false
+			continue
+		}
+		policy, _, err := ledger.LoadEnvironmentPolicy(raw)
+		if err != nil || policy.WorkspaceID != workspacePolicy.WorkspaceID {
+			snapshot.KeysKnown = false
+			continue
+		}
+		for _, environment := range policy.Environments {
+			seed, converter, err := validation.StorageKeys(environment)
+			if err != nil {
+				snapshot.KeysKnown = false
+				continue
+			}
+			if seed != "" {
+				snapshot.CurrentKeys[seed] = true
+			}
+			if converter != "" {
+				snapshot.CurrentKeys[converter] = true
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return inspection.StorageSnapshot{}, err
+	}
+	return snapshot, nil
 }

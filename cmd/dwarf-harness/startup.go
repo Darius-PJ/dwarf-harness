@@ -173,10 +173,7 @@ func describe(err error) string {
 		if code == "unauthorized" {
 			code = "request_unauthorized"
 		}
-		if remote.Reason != "" {
-			code = remote.Reason
-		}
-		cause := terminal.HostCauseFor(code)
+		cause := terminal.RefusalCauseFor(code, remote.Reason)
 		detail := string(remote.Code)
 		if remote.Class != "" {
 			detail += " " + remote.Class

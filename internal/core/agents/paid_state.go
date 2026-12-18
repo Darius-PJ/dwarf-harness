@@ -266,6 +266,45 @@ func (s *Service) loadPaid(ctx context.Context, reads *historyReadSet, id uuid.U
 	return a, a.version != 0, err
 }
 
+// visitPaidHistory is the single historical money reducer. The caller selects
+// admissions only; later results always apply to those original attempts.
+func visitPaidHistory(c ledger.Commit, attempts map[uuid.UUID]paidAttempt, routes map[uuid.UUID]ledger.Profile, selectAdmission func(ledger.RuntimePaidReserved, ledger.Origin) (bool, error)) error {
+	_, _, _, g, _, _, _, _, err := decodeFamily(draftsOf(c), c.First)
+	if err != nil || g == nil {
+		return err
+	}
+	if g.route != nil {
+		routes[g.route.RouteID] = g.route.Profile
+	}
+	if v := g.reserved; v != nil {
+		selected, err := selectAdmission(*v, originOf(g.ids))
+		if err != nil {
+			return err
+		}
+		if selected {
+			attempts[v.AttemptID] = paidAttempt{admission: *v, profile: routes[v.RouteID], origin: originOf(g.ids), version: 1, held: true, state: "reserved"}
+		}
+	}
+	a, found := attempts[g.receipt.AttemptID]
+	if !found {
+		return nil
+	}
+	if g.intent != nil {
+		a.intent, a.version = g.intent, g.intent.Version
+	}
+	if g.result != nil {
+		a, err = paidResultState(a, *g.result, c.First+1, g.receipt.Outcome)
+		if err != nil {
+			return err
+		}
+	}
+	if g.acknowledgement != nil {
+		a.version, a.fenced, a.acknowledged = g.acknowledgement.Version, false, true
+	}
+	attempts[g.receipt.AttemptID] = a
+	return nil
+}
+
 // Historical period queries and first enrollment rebuild one selected scope in
 // one cold pass. This operation-local map is never installed as a history index.
 func (s *Service) paidHistoryTotal(ctx context.Context, reads *historyReadSet, scope ledger.PaidScope, period string, origin *ledger.Origin, through uint64) (*big.Int, *big.Int, bool, error) {
@@ -282,34 +321,9 @@ func (s *Service) paidHistoryTotal(ctx context.Context, reads *historyReadSet, s
 		attempts := map[uuid.UUID]paidAttempt{}
 		routes := map[uuid.UUID]ledger.Profile{}
 		err := s.scan(ctx, 0, through, func(c ledger.Commit) error {
-			_, _, _, g, _, _, _, _, err := decodeFamily(draftsOf(c), c.First)
-			if err != nil || g == nil {
-				return err
-			}
-			if g.route != nil {
-				routes[g.route.RouteID] = g.route.Profile
-			}
-			if v := g.reserved; v != nil && slices.Contains(v.Scopes, scope) && (!selection.Filtered || selection.Origin == originOf(g.ids)) {
-				attempts[v.AttemptID] = paidAttempt{admission: *v, profile: routes[v.RouteID], version: 1, held: true, state: "reserved"}
-			}
-			a, found := attempts[g.receipt.AttemptID]
-			if !found {
-				return nil
-			}
-			if g.intent != nil {
-				a.intent, a.version = g.intent, g.intent.Version
-			}
-			if g.result != nil {
-				a, err = paidResultState(a, *g.result, c.First+1, g.receipt.Outcome)
-				if err != nil {
-					return err
-				}
-			}
-			if g.acknowledgement != nil {
-				a.version, a.fenced, a.acknowledged = g.acknowledgement.Version, false, true
-			}
-			attempts[g.receipt.AttemptID] = a
-			return nil
+			return visitPaidHistory(c, attempts, routes, func(v ledger.RuntimePaidReserved, origin ledger.Origin) (bool, error) {
+				return slices.Contains(v.Scopes, scope) && (!selection.Filtered || selection.Origin == origin), nil
+			})
 		})
 		settled, held := new(big.Int), new(big.Int)
 		for _, a := range attempts {

@@ -79,6 +79,9 @@ type Owner interface {
 	ReadInspectionObject(context.Context, ledger.Record, string) ([]byte, error)
 	InspectionCauses(uuid.UUID) []Cause
 	InspectionRunLive(uuid.UUID) bool
+	NewInspectionSpend(SpendSelection) SpendFold
+	InspectionTasks(context.Context, uuid.UUID, *TaskCursor) (TaskPage, error)
+	InspectionStorage(context.Context) (StorageSnapshot, error)
 }
 
 // Cause is a closed, content-free owner condition. It is neither an error nor
@@ -88,6 +91,25 @@ type Cause struct {
 	ScopeID, RouteID, CredentialScopeID uuid.UUID
 	AgentID, ContextID, TurnID, RunID   uuid.UUID
 	LiveInHost                          bool
+}
+
+// TaskCursor keeps only the evaluator's owner-page coordinate. The adapter
+// reconstructs the owner/colony binding; callers cannot supply an agent grant.
+type TaskCursor struct {
+	Through uint64
+	After   uuid.UUID
+}
+type TaskRow struct {
+	TaskID, AssignmentID, AgentID, ContextID uuid.UUID
+	Version, Generation                      int64
+	Sequence                                 uint64
+	State, Readiness, Reason                 string
+}
+type TaskPage struct {
+	Through                              uint64
+	WaitingReady, WaitingBlocked, Active int
+	Rows                                 []TaskRow
+	Next                                 *TaskCursor
 }
 
 type Failure struct{ Code string }

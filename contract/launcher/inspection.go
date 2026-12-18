@@ -18,6 +18,53 @@ type InspectTimeline struct {
 	From    *int64    `json:"from,omitempty"`
 	Until   *int64    `json:"until,omitempty"`
 }
+
+// InspectSpend filters admissions, not the times of their later settlements.
+type InspectSpend InspectTimeline
+type InspectTasks struct {
+	AgentID uuid.UUID `json:"agent_id"`
+}
+type InspectStorage struct{}
+
+type InspectionStorage struct {
+	Item          int64  `json:"item"`
+	Category      string `json:"category"`
+	State         string `json:"state"`
+	LogicalBytes  string `json:"logical_bytes"`
+	Complete      bool   `json:"complete"`
+	Match         string `json:"match"`
+	Path          string `json:"path,omitempty"`
+	Advice        string `json:"advice,omitempty"`
+	NativeState   string `json:"native_state"`
+	ProfileState  string `json:"profile_state"`
+	RecordedState string `json:"recorded_state,omitempty"`
+	FallbackCause string `json:"fallback_cause,omitempty"`
+	FallbackCount int64  `json:"fallback_count,omitempty"`
+}
+
+type InspectionTask struct {
+	TaskID       uuid.UUID `json:"task_id"`
+	Version      int64     `json:"version"`
+	AssignmentID uuid.UUID `json:"assignment_id"`
+	Generation   int64     `json:"generation"`
+	Readiness    string    `json:"readiness"`
+}
+type InspectionTaskCounts struct {
+	WaitingReady   int `json:"waiting_ready"`
+	WaitingBlocked int `json:"waiting_blocked"`
+	Active         int `json:"active"`
+}
+
+type InspectionSpend struct {
+	Kind           string `json:"kind"`
+	Provider       string `json:"provider,omitempty"`
+	Day            string `json:"day,omitempty"`
+	AdmissionUTCNS int64  `json:"admission_utc_ns,omitempty"`
+	SettledMicros  string `json:"settled_micros"`
+	HeldMicros     string `json:"held_micros"`
+	Attempts       int64  `json:"attempts"`
+}
+
 type InspectOutput struct {
 	Sequence int64  `json:"sequence"`
 	Artifact string `json:"artifact"`
@@ -54,57 +101,63 @@ type DiagnosticStatus struct {
 }
 
 type InspectionPage struct {
-	QueryID         uuid.UUID     `json:"query_id"`
-	ThroughSequence int64         `json:"through_sequence"`
-	Mode            string        `json:"mode"`
-	Rows            []TimelineRow `json:"rows"`
-	Next            bool          `json:"next"`
-	ScanPending     bool          `json:"scan_pending"`
+	QueryID         uuid.UUID             `json:"query_id"`
+	ThroughSequence int64                 `json:"through_sequence"`
+	Mode            string                `json:"mode"`
+	Rows            []TimelineRow         `json:"rows"`
+	Next            bool                  `json:"next"`
+	ScanPending     bool                  `json:"scan_pending"`
+	Kind            string                `json:"kind,omitempty"`
+	TaskCounts      *InspectionTaskCounts `json:"task_counts,omitempty"`
+	ObservedUTCNS   int64                 `json:"observed_utc_ns,omitempty"`
 }
 
 // TimelineRow is an allow-listed projection, never a ledger payload. Detail
 // subrows retain Sequence and advance Subrow; no list grows with the history.
 type TimelineRow struct {
-	Sequence        int64             `json:"sequence"`
-	Subrow          int64             `json:"subrow"`
-	EventTimeNS     int64             `json:"event_time_ns"`
-	Kind            string            `json:"kind"`
-	AgentID         uuid.UUID         `json:"agent_id,omitzero"`
-	SessionID       uuid.UUID         `json:"session_id,omitzero"`
-	ContextID       uuid.UUID         `json:"context_id,omitzero"`
-	TurnID          uuid.UUID         `json:"turn_id,omitzero"`
-	OperationID     uuid.UUID         `json:"operation_id,omitzero"`
-	Operation       string            `json:"operation,omitempty"`
-	WorkID          uuid.UUID         `json:"work_id,omitzero"`
-	ScratchID       uuid.UUID         `json:"scratch_id,omitzero"`
-	ObservationID   uuid.UUID         `json:"observation_id,omitzero"`
-	MergeBackID     uuid.UUID         `json:"merge_back_id,omitzero"`
-	AuthorContextID uuid.UUID         `json:"author_context_id,omitzero"`
-	Slot            string            `json:"slot,omitempty"`
-	Revision        int64             `json:"revision,omitempty"`
-	SHA256          Digest            `json:"sha256,omitempty"`
-	WorkspaceID     uuid.UUID         `json:"workspace_id,omitzero"`
-	RequestID       uuid.UUID         `json:"request_id,omitzero"`
-	ValidationID    uuid.UUID         `json:"validation_id,omitzero"`
-	GenerationID    uuid.UUID         `json:"generation_id,omitzero"`
-	AttemptID       uuid.UUID         `json:"attempt_id,omitzero"`
-	SourceSequence  int64             `json:"source_sequence,omitempty"`
-	ToolID          uuid.UUID         `json:"tool_id,omitzero"`
-	Status          string            `json:"status,omitempty"`
-	Reason          string            `json:"reason,omitempty"`
-	Purpose         string            `json:"purpose,omitempty"`
-	Visibility      string            `json:"visibility,omitempty"`
-	Join            string            `json:"join,omitempty"`
-	CheckName       string            `json:"check_name,omitempty"`
-	TestName        string            `json:"test_name,omitempty"`
-	ChangedCount    int64             `json:"changed_count,omitempty"`
-	ChangedPath     string            `json:"changed_path,omitempty"`
-	WorkspacePath   string            `json:"workspace_path,omitempty"`
-	Withheld        string            `json:"withheld,omitempty"`
-	Output          *InspectionOutput `json:"output,omitempty"`
-	Text            string            `json:"text,omitempty"`
-	TailBytes       int64             `json:"tail_bytes,omitempty"`
-	Cause           *InspectionCause  `json:"cause,omitempty"`
+	Sequence        int64              `json:"sequence"`
+	Subrow          int64              `json:"subrow"`
+	EventTimeNS     int64              `json:"event_time_ns"`
+	Kind            string             `json:"kind"`
+	AgentID         uuid.UUID          `json:"agent_id,omitzero"`
+	SessionID       uuid.UUID          `json:"session_id,omitzero"`
+	ContextID       uuid.UUID          `json:"context_id,omitzero"`
+	TurnID          uuid.UUID          `json:"turn_id,omitzero"`
+	OperationID     uuid.UUID          `json:"operation_id,omitzero"`
+	Operation       string             `json:"operation,omitempty"`
+	WorkID          uuid.UUID          `json:"work_id,omitzero"`
+	ScratchID       uuid.UUID          `json:"scratch_id,omitzero"`
+	ObservationID   uuid.UUID          `json:"observation_id,omitzero"`
+	MergeBackID     uuid.UUID          `json:"merge_back_id,omitzero"`
+	AuthorContextID uuid.UUID          `json:"author_context_id,omitzero"`
+	Slot            string             `json:"slot,omitempty"`
+	Revision        int64              `json:"revision,omitempty"`
+	SHA256          Digest             `json:"sha256,omitempty"`
+	WorkspaceID     uuid.UUID          `json:"workspace_id,omitzero"`
+	RequestID       uuid.UUID          `json:"request_id,omitzero"`
+	ValidationID    uuid.UUID          `json:"validation_id,omitzero"`
+	GenerationID    uuid.UUID          `json:"generation_id,omitzero"`
+	AttemptID       uuid.UUID          `json:"attempt_id,omitzero"`
+	SourceSequence  int64              `json:"source_sequence,omitempty"`
+	ToolID          uuid.UUID          `json:"tool_id,omitzero"`
+	Status          string             `json:"status,omitempty"`
+	Reason          string             `json:"reason,omitempty"`
+	Purpose         string             `json:"purpose,omitempty"`
+	Visibility      string             `json:"visibility,omitempty"`
+	Join            string             `json:"join,omitempty"`
+	CheckName       string             `json:"check_name,omitempty"`
+	TestName        string             `json:"test_name,omitempty"`
+	ChangedCount    int64              `json:"changed_count,omitempty"`
+	ChangedPath     string             `json:"changed_path,omitempty"`
+	WorkspacePath   string             `json:"workspace_path,omitempty"`
+	Withheld        string             `json:"withheld,omitempty"`
+	Output          *InspectionOutput  `json:"output,omitempty"`
+	Text            string             `json:"text,omitempty"`
+	TailBytes       int64              `json:"tail_bytes,omitempty"`
+	Cause           *InspectionCause   `json:"cause,omitempty"`
+	Spend           *InspectionSpend   `json:"spend,omitempty"`
+	Task            *InspectionTask    `json:"task,omitempty"`
+	Storage         *InspectionStorage `json:"storage,omitempty"`
 }
 
 // Timeline availability describes a recorded reference, not an unverified
@@ -119,6 +172,51 @@ type InspectionOutput struct {
 
 func validateInspection(value any) error {
 	switch p := value.(type) {
+	case InspectSpend:
+		if p.From != nil && p.Until != nil && *p.From >= *p.Until {
+			return ErrProtocol
+		}
+	case InspectTasks:
+		if p.AgentID == (uuid.UUID{}) {
+			return ErrProtocol
+		}
+	case InspectionTask:
+		if p.TaskID == (uuid.UUID{}) || p.AssignmentID == (uuid.UUID{}) || p.Version < 1 || p.Generation < 1 || !slices.Contains([]string{"ready", "ready_queued", "waiting_blocked", "active"}, p.Readiness) {
+			return ErrProtocol
+		}
+	case InspectionTaskCounts:
+		if p.WaitingReady < 0 || p.WaitingBlocked < 0 || p.Active < 0 {
+			return ErrProtocol
+		}
+	case InspectionSpend:
+		if !slices.Contains([]string{"group", "hold", "unresolved", "total"}, p.Kind) || p.Attempts < 0 || p.AdmissionUTCNS < 0 {
+			return ErrProtocol
+		}
+		for _, amount := range []string{p.SettledMicros, p.HeldMicros} {
+			if amount == "" || len(amount) > 32 {
+				return ErrProtocol
+			}
+			for _, c := range amount {
+				if c < '0' || c > '9' {
+					return ErrProtocol
+				}
+			}
+		}
+	case InspectionStorage:
+		if p.Item < 1 || !slices.Contains([]string{"seed_root", "runs_root", "seed", "converter", "run", "profile"}, p.Category) || !slices.Contains([]string{"available", "missing", "unknown", "live", "truncated"}, p.State) || !slices.Contains([]string{"current", "not_current", "unknown", "not_applicable"}, p.Match) || !slices.Contains([]string{"closed", "unconfirmed", "unknown", "not_applicable"}, p.NativeState) || !slices.Contains([]string{"present", "not_created", "unknown", "not_applicable"}, p.ProfileState) || !slices.Contains([]string{"", "seed_delete_safe", "converter_stop_host", "retain_run"}, p.Advice) || !slices.Contains([]string{"", "seed_copy_failed", "seed_invalid", "seed_unavailable"}, p.FallbackCause) || p.FallbackCount < 0 || len(p.Path) > 32768 {
+			return ErrProtocol
+		}
+		if p.RecordedState != "" && !refusalToken(p.RecordedState) {
+			return ErrProtocol
+		}
+		if p.LogicalBytes == "" || len(p.LogicalBytes) > 32 {
+			return ErrProtocol
+		}
+		for _, c := range p.LogicalBytes {
+			if c < '0' || c > '9' {
+				return ErrProtocol
+			}
+		}
 	case InspectOutput:
 		if p.Sequence <= 0 || p.Offset < 0 || !slices.Contains([]string{"diagnostic", "events", "stderr", "stdout", "argument", "result", "final"}, p.Artifact) {
 			return ErrProtocol
@@ -132,11 +230,14 @@ func validateInspection(value any) error {
 			return ErrProtocol
 		}
 	case InspectionPage:
+		if p.ObservedUTCNS < 0 || !slices.Contains([]string{"", "timeline", "output", "cause", "spend", "tasks", "storage"}, p.Kind) {
+			return ErrProtocol
+		}
 		if p.QueryID == (uuid.UUID{}) || p.ThroughSequence < 0 || !slices.Contains([]string{"ordinary", "diagnostic"}, p.Mode) || p.Rows == nil || len(p.Rows) > MaxInspectionRows || p.ScanPending && (!p.Next || len(p.Rows) != 0) {
 			return ErrProtocol
 		}
 		for _, row := range p.Rows {
-			if row.Sequence > p.ThroughSequence || p.Mode == "ordinary" && (row.ChangedPath != "" || row.WorkspacePath != "" || row.Text != "") {
+			if row.Sequence > p.ThroughSequence || p.Mode == "ordinary" && (row.ChangedPath != "" || row.WorkspacePath != "" || row.Text != "" || row.Storage != nil && row.Storage.Path != "") {
 				return ErrProtocol
 			}
 		}
@@ -145,10 +246,16 @@ func validateInspection(value any) error {
 			return ErrTooLarge
 		}
 	case TimelineRow:
-		if p.Sequence < 0 || p.Sequence == 0 && p.Kind != "cause" || p.Subrow < 0 || p.ChangedCount < 0 || p.SourceSequence < 0 || p.Revision < 0 || p.Kind == "" || len(p.Text) > 16<<10 || p.TailBytes < 0 {
+		if (p.Kind == "spend") != (p.Spend != nil) || (p.Kind == "task") != (p.Task != nil) || (p.Kind == "storage") != (p.Storage != nil) {
 			return ErrProtocol
 		}
-		for _, token := range []string{p.Status, p.Reason, p.Purpose, p.Visibility, p.Join, p.Withheld} {
+		if p.Sequence < 0 || p.Sequence == 0 && p.Kind != "cause" && p.Kind != "spend" && p.Kind != "storage" || p.Subrow < 0 || p.ChangedCount < 0 || p.SourceSequence < 0 || p.Revision < 0 || p.Kind == "" || len(p.Text) > 16<<10 || p.TailBytes < 0 {
+			return ErrProtocol
+		}
+		if p.Reason != "" && !refusalToken(p.Reason) && !(p.Task != nil && slices.Contains([]string{"task.start_denied", "turn.start_denied"}, p.Reason)) {
+			return ErrProtocol
+		}
+		for _, token := range []string{p.Status, p.Purpose, p.Visibility, p.Join, p.Withheld} {
 			if token != "" && !refusalToken(token) {
 				return ErrProtocol
 			}

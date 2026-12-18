@@ -26,8 +26,8 @@ func (e *Refusal) InspectionCause() string {
 }
 
 // OwnerRefusal carries only the typed refusal actually printed by this view.
-func (e *Refusal) OwnerRefusal() (launcher.Code, launcher.RefusalDetail) {
-	return e.Code, launcher.RefusalDetail{Class: e.Class, Reason: e.Reason, Name: e.Name, ScopeKind: e.ScopeKind, ScopeID: e.ScopeID, RouteID: e.RouteID, CredentialScopeID: e.CredentialScopeID, Operation: e.Operation}
+func (e *Refusal) OwnerRefusal() (launcher.Code, launcher.RefusalDetail, string) {
+	return e.Code, launcher.RefusalDetail{Class: e.Class, Reason: e.Reason, Name: e.Name, ScopeKind: e.ScopeKind, ScopeID: e.ScopeID, RouteID: e.RouteID, CredentialScopeID: e.CredentialScopeID, Operation: e.Operation}, e.State
 }
 
 func (c *Client) inspect(ctx context.Context, operation string, args any) (any, error) {
@@ -72,6 +72,15 @@ func (c *Client) Output(ctx context.Context, selection launcher.InspectOutput, p
 }
 func (c *Client) Cause(ctx context.Context, selection launcher.InspectCause, progress func()) (launcher.InspectionPage, error) {
 	return c.inspectionPage(ctx, "inspect.cause", selection, progress, 256)
+}
+func (c *Client) Spend(ctx context.Context, selection launcher.InspectSpend, progress func()) (launcher.InspectionPage, error) {
+	return c.inspectionPage(ctx, "inspect.spend", selection, progress, 256)
+}
+func (c *Client) Tasks(ctx context.Context, selection launcher.InspectTasks, progress func()) (launcher.InspectionPage, error) {
+	return c.inspectionPage(ctx, "inspect.tasks", selection, progress, 256)
+}
+func (c *Client) Storage(ctx context.Context, progress func()) (launcher.InspectionPage, error) {
+	return c.inspectionPage(ctx, "inspect.storage", launcher.InspectStorage{}, progress, 256)
 }
 func (c *Client) InspectionNext(ctx context.Context, id uuid.UUID, progress func()) (launcher.InspectionPage, error) {
 	return c.inspectionPage(ctx, "inspect.next", launcher.InspectQuery{QueryID: id}, progress, 256)

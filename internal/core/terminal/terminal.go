@@ -224,7 +224,7 @@ func Run(ctx context.Context, cfg Config) error {
 		first := cfg.Connection.Agents[0]
 		r.selected = lineIDs{agent: first.AgentID, context: first.Contexts[0].ContextID}
 	}
-	r.say(lineIDs{}, "ready", "selected "+r.selected.label()+" "+r.titles[r.selected.context]+"; commands: /context <agent> <context>, /status <turn>, /final <turn>, /cancel <turn>, /send <command JSON>, /timeline, /output, /cause, /more, /diagnostic, /help inspect, /reconnect, /shutdown, /quit")
+	r.say(lineIDs{}, "ready", "selected "+r.selected.label()+" "+r.titles[r.selected.context]+"; commands: /context <agent> <context>, /status <turn>, /final <turn>, /cancel <turn>, /send <command JSON>, /timeline, /output, /cause, /spend, /tasks, /storage, /more, /diagnostic, /help inspect, /reconnect, /shutdown, /quit")
 	// Finish already-read commands and final answers unless another interrupt
 	// forces detachment. Connection loss retires their epoch without waiting.
 	for !r.exit || !r.forced && (r.finals > 0 || r.inflight > 0 || len(r.pending) > 0) {
@@ -556,14 +556,21 @@ func (r *runner) writeService(text string) {
 
 func (r *runner) describe(err error) string {
 	var typed interface {
-		OwnerRefusal() (launcher.Code, launcher.RefusalDetail)
+		OwnerRefusal() (launcher.Code, launcher.RefusalDetail, string)
 	}
 	if errors.As(err, &typed) {
-		code, detail := typed.OwnerRefusal()
+		code, detail, state := typed.OwnerRefusal()
 		if detail.Reason != "" {
 			row := launcher.TimelineRow{Kind: "cause", Cause: &launcher.InspectionCause{Class: detail.Class, Code: detail.Reason, Evidence: "live", ScopeKind: detail.ScopeKind, ScopeID: detail.ScopeID, RouteID: detail.RouteID, CredentialScopeID: detail.CredentialScopeID, Operation: detail.Operation}}
 			r.lastRefusal = &row
-			return string(code) + "; " + strings.TrimSpace(renderInspectionCause(row))
+			text := string(code) + "; " + strings.TrimSpace(renderInspectionCause(row, string(code)))
+			if detail.Name != "" {
+				text += " name=" + detail.Name
+			}
+			if state != "" {
+				text += " state=" + state
+			}
+			return text
 		}
 	}
 	switch code := r.code(err); code {
@@ -696,7 +703,7 @@ func (r *runner) line(line string) {
 	}
 	fields := strings.Fields(rest)
 	switch name {
-	case "/timeline", "/output", "/cause", "/more", "/diagnostic":
+	case "/timeline", "/output", "/cause", "/spend", "/tasks", "/storage", "/more", "/diagnostic":
 		r.inspectionLine(name, rest)
 	case "/help":
 		if strings.TrimSpace(rest) == "inspect" || strings.TrimSpace(rest) == "" {
@@ -788,7 +795,7 @@ func (r *runner) line(line string) {
 		}
 		r.queue(ids, command)
 	default:
-		r.say(lineIDs{}, "refused:", "unknown command; use /context, /status, /final, /cancel, /service, /outages, /send, /timeline, /output, /cause, /more, /diagnostic, /help inspect, /reconnect, /shutdown or /quit")
+		r.say(lineIDs{}, "refused:", "unknown command; use /context, /status, /final, /cancel, /service, /outages, /send, /timeline, /output, /cause, /spend, /tasks, /storage, /more, /diagnostic, /help inspect, /reconnect, /shutdown or /quit")
 	}
 }
 

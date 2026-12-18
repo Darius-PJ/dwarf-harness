@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"uuid"
@@ -16,6 +17,9 @@ type Inspector interface {
 	Timeline(context.Context, launcher.InspectTimeline, func()) (launcher.InspectionPage, error)
 	Output(context.Context, launcher.InspectOutput, func()) (launcher.InspectionPage, error)
 	Cause(context.Context, launcher.InspectCause, func()) (launcher.InspectionPage, error)
+	Spend(context.Context, launcher.InspectSpend, func()) (launcher.InspectionPage, error)
+	Tasks(context.Context, launcher.InspectTasks, func()) (launcher.InspectionPage, error)
+	Storage(context.Context, func()) (launcher.InspectionPage, error)
 	InspectionNext(context.Context, uuid.UUID, func()) (launcher.InspectionPage, error)
 	InspectionClose(context.Context, uuid.UUID) error
 	Diagnostic(context.Context, *bool) (launcher.DiagnosticStatus, error)
@@ -118,16 +122,31 @@ func parseCause(raw string) (launcher.InspectCause, error) {
 	return selection, nil
 }
 
-func renderInspectionCause(row launcher.TimelineRow) string {
+// RefusalCauseFor keeps a reason-specific action where one exists, otherwise
+// retaining the launcher's code-level advice rather than generic unavailable.
+func RefusalCauseFor(code, reason string) HostCause {
+	if cause, ok := PromotionCauseFor(reason); ok {
+		return cause
+	}
+	if cause, ok := inspectionCauses[reason]; ok {
+		return cause
+	}
+	if cause, ok := hostCauses[reason]; ok {
+		return cause
+	}
+	if code == "unauthorized" {
+		code = "request_unauthorized"
+	}
+	return HostCauseFor(code)
+}
+
+func renderInspectionCause(row launcher.TimelineRow, fallback string) string {
 	c := row.Cause
 	code := c.Code
 	if code == "checks_native_quarantined" && c.LiveInHost {
 		code = "checks_native_quarantined_live"
 	}
-	fixed := HostCauseFor(code)
-	if promotion, ok := PromotionCauseFor(code); ok {
-		fixed = promotion
-	}
+	fixed := RefusalCauseFor(fallback, code)
 	text := fmt.Sprintf("class=%s code=%s evidence=%s", c.Class, c.Code, c.Evidence)
 	if row.Sequence > 0 {
 		text += fmt.Sprintf(" sequence=%d", row.Sequence)
@@ -169,6 +188,25 @@ func (r *runner) inspectionLine(name, rest string) {
 			return
 		}
 		command.selection = selection
+	case "/spend":
+		selection, err := parseTimeline(rest, uuid.UUID{})
+		if err != nil {
+			r.cause(lineIDs{}, "inspection_invalid_selection", "")
+			return
+		}
+		command.selection = selection
+	case "/tasks":
+		selection, err := parseTimeline(rest, r.selected.agent)
+		if err != nil || selection.AgentID == (uuid.UUID{}) || selection.From != nil || selection.Until != nil {
+			r.cause(lineIDs{}, "inspection_invalid_selection", "")
+			return
+		}
+		command.selection = selection
+	case "/storage":
+		if strings.TrimSpace(rest) != "" {
+			r.cause(lineIDs{}, "inspection_invalid_selection", "")
+			return
+		}
 	case "/output":
 		if strings.TrimSpace(rest) == "" {
 			if r.lastOutput == nil {
@@ -246,6 +284,15 @@ func (r *runner) inspect(j *job) (any, error) {
 	case "/cause":
 		r.inspectionQuery = uuid.UUID{}
 		page, err = inspector.Cause(ctx, j.inspection.cause, progress)
+	case "/spend":
+		r.inspectionQuery = uuid.UUID{}
+		page, err = inspector.Spend(ctx, launcher.InspectSpend(j.inspection.selection), progress)
+	case "/tasks":
+		r.inspectionQuery = uuid.UUID{}
+		page, err = inspector.Tasks(ctx, launcher.InspectTasks{AgentID: j.inspection.selection.AgentID}, progress)
+	case "/storage":
+		r.inspectionQuery = uuid.UUID{}
+		page, err = inspector.Storage(ctx, progress)
 	case "/more":
 		if r.inspectionQuery == (uuid.UUID{}) {
 			return nil, inspectionFailure("inspection_no_query")
@@ -312,13 +359,70 @@ func (r *runner) inspectionResult(data any, err error) {
 		} else if p.Next {
 			state = "more_rows; next: /more"
 		}
-		r.say(lineIDs{}, "timeline", fmt.Sprintf("as_of=%d mode=%s %s", p.ThroughSequence, p.Mode, state))
+		kind := p.Kind
+		if kind == "" {
+			kind = "timeline"
+		}
+		if counts := p.TaskCounts; counts != nil {
+			r.say(lineIDs{}, "tasks", fmt.Sprintf("waiting_ready=%d waiting_blocked=%d active=%d", counts.WaitingReady, counts.WaitingBlocked, counts.Active))
+		}
+		coordinate := fmt.Sprintf("as_of=%d", p.ThroughSequence)
+		if p.ObservedUTCNS > 0 {
+			coordinate += fmt.Sprintf(" live_observed_utc_ns=%d", p.ObservedUTCNS)
+		}
+		r.say(lineIDs{}, kind, fmt.Sprintf("%s mode=%s %s", coordinate, p.Mode, state))
 	}
 }
 
 func renderTimelineRow(row launcher.TimelineRow) string {
+	if p := row.Storage; p != nil {
+		text := fmt.Sprintf("item=%d category=%s state=%s logical_bytes=%s complete=%t match=%s native_state=%s profile_state=%s", p.Item, p.Category, p.State, p.LogicalBytes, p.Complete, p.Match, p.NativeState, p.ProfileState)
+		if !p.Complete {
+			text += " bytes_are_lower_bound"
+		}
+		if row.ValidationID != (uuid.UUID{}) {
+			text += " run=" + row.ValidationID.String()
+		}
+		if p.RecordedState != "" {
+			text += " recorded_state=" + p.RecordedState
+		}
+		if p.Path != "" {
+			text += " path=" + strconv.Quote(p.Path)
+		}
+		if p.FallbackCause != "" {
+			text += fmt.Sprintf(" cold_fallback=%s host_local_count=%d", p.FallbackCause, p.FallbackCount)
+		}
+		if row.Withheld != "" {
+			text += " " + row.Withheld
+		}
+		switch p.Advice {
+		case "seed_delete_safe":
+			text += "; deleting a seed folder is always safe; next check rebuilds it if needed; owner deletes, inspection never does"
+		case "converter_stop_host":
+			text += "; stop the host before owner removal; inspection never deletes"
+		case "retain_run":
+			text += "; retained resources: do not delete while the host owns them; use documented cleanup"
+		}
+		return render("", "storage", text)
+	}
+	if p := row.Spend; p != nil {
+		text := fmt.Sprintf("kind=%s currency=USD settled_micros=%s held_micros=%s attempts=%d", p.Kind, p.SettledMicros, p.HeldMicros, p.Attempts)
+		if p.Kind != "total" {
+			text += fmt.Sprintf(" agent=%s provider=%s admission_day=%s", row.AgentID, p.Provider, p.Day)
+		}
+		if p.Kind == "hold" || p.Kind == "unresolved" {
+			text += fmt.Sprintf(" attempt=%s state=%s admission_utc_ns=%d", row.AttemptID, row.Status, p.AdmissionUTCNS)
+		}
+		if p.Kind == "total" && p.Attempts == 0 {
+			text += " empty"
+		}
+		return render("", "spend", text)
+	}
+	if p := row.Task; p != nil {
+		return render("", "tasks", fmt.Sprintf("task=%s version=%d state=%s readiness=%s reason=%s assignment=%s generation=%d agent=%s context=%s sequence=%d", p.TaskID, p.Version, row.Status, p.Readiness, row.Reason, p.AssignmentID, p.Generation, row.AgentID, row.ContextID, row.Sequence))
+	}
 	if row.Cause != nil {
-		return renderInspectionCause(row)
+		return renderInspectionCause(row, "unavailable")
 	}
 	id := func(value uuid.UUID) string {
 		if value == (uuid.UUID{}) {
@@ -393,11 +497,18 @@ func (r *runner) inspectHelp() {
 	r.say(lineIDs{}, "inspection", "ordinary pages withhold local paths and all output text; /diagnostic on is connection-local and resets on reconnect; a mode change discards the query")
 	r.say(lineIDs{}, "inspection", `/output uses the latest selector this view printed; /output {"sequence":N,"artifact":"diagnostic|events|stderr|stdout","offset":N}; /more reads the next 16 KiB page`)
 	r.say(lineIDs{}, "inspection", `/cause repeats the last refusal this view printed; /cause {"turn|tool|paid|landing|command":"UUID"} reads a cause with recorded, live or not_recorded evidence`)
-	r.say(lineIDs{}, "inspection", "new timeline, output and cause queries replace the previous query; diagnostic output scans the whole source against all resident credentials, including decoded JSON keys and values; this is a veto, not a general scrubber; restored hosts need credential re-binding; binary or undecodable bodies are withheld")
+	r.say(lineIDs{}, "inspection", `/spend [{"agent_id":"UUID|all","from":"TIME","until":"TIME"}] defaults to every agent and the whole history; USD microdollars group by origin agent, sealed provider and UTC admission day; later results through the fixed height update that admission bucket; holds are listed apart`)
+	r.say(lineIDs{}, "inspection", "spend follows Core exactly: unresolved held attempts keep their full maximum; an unsupported correction preserves established cost and the existing hold state; unknown attempts are shown even without a hold; at most 8192 selected attempts, otherwise shorten the range; totals appear only after the scan finishes")
+	r.say(lineIDs{}, "inspection", `/tasks [{"agent_id":"UUID"}] uses the selected agent and the unchanged owner evaluator; /more stays at the same head; task_facts_stale means run /tasks again; /service and /outages keep their meanings`)
+	r.say(lineIDs{}, "inspection", "/storage is a live read-only inventory: depth 12, 4096 entries, no links followed, no live run opened; incomplete bytes are a lower bound; paths require diagnostic mode; fallback counts are host-local, not durable")
+	r.say(lineIDs{}, "inspection", "deleting a seed folder is always safe, including current seeds; the next check rebuilds it if needed; stop the host before removing converters; the owner deletes, inspection never does; unknown retained identities are not walked")
+	r.say(lineIDs{}, "inspection", "new inspection queries replace the previous query; diagnostic detail is guarded once per source/page against resident credentials, including decoded JSON keys and values; this is a veto, not a general scrubber; restored hosts need credential re-binding; binary or undecodable bodies are withheld")
 	r.say(lineIDs{}, "inspection", "the credential guard can check only secrets resident in the host, not revoked/released versions or secrets it never held; unrestricted same-user code can attach as owner")
 }
 
 var inspectionCauses = map[string]HostCause{
+	"spend_range_too_large":                    {"the selected admissions exceed the bounded spend table", "shorten the /spend admission range"},
+	"task_facts_stale":                         {"the task head changed during enumeration", "run /tasks again"},
 	"inspection_output_no_default":             {"this view has not printed an output selector", "run /timeline and choose an offered output selector"},
 	"inspection_cause_no_default":              {"this view has not printed a refusal", "supply a turn, tool, paid, landing or command ID"},
 	"inspection_output_unsupported":            {"that source or artifact is not supported output", "select an offered diagnostic, events, stdout or stderr artifact"},
