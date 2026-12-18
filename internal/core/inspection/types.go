@@ -3,6 +3,7 @@
 package inspection
 
 import (
+	"context"
 	"errors"
 	"uuid"
 
@@ -52,9 +53,10 @@ func (o contextOrigins) attribute(row *launcher.TimelineRow) error {
 type ContentClass string
 
 const (
-	Text      ContentClass = "text"
-	JSON      ContentClass = "json"
-	JSONLines ContentClass = "json_lines"
+	Text         ContentClass = "text"
+	JSON         ContentClass = "json"
+	JSONLines    ContentClass = "json_lines"
+	CutJSONLines ContentClass = "cut_json_lines"
 )
 
 type VetoResult uint8
@@ -69,6 +71,24 @@ const (
 // Veto checks the complete source representation before any fragment escapes.
 // Its Core adapter owns the resident Secret set; inspection owns no credential.
 type Veto func(ContentClass, []byte) VetoResult
+
+// Owner exposes only passive, source-bound owner reads. No Session or write
+// entrance is available to an inspection query.
+type Owner interface {
+	InspectionVeto(ContentClass, []byte) VetoResult
+	ReadInspectionObject(context.Context, ledger.Record, string) ([]byte, error)
+	InspectionCauses(uuid.UUID) []Cause
+	InspectionRunLive(uuid.UUID) bool
+}
+
+// Cause is a closed, content-free owner condition. It is neither an error nor
+// permission to infer historical state from the host's current configuration.
+type Cause struct {
+	Class, Code, Operation, ScopeKind   string
+	ScopeID, RouteID, CredentialScopeID uuid.UUID
+	AgentID, ContextID, TurnID, RunID   uuid.UUID
+	LiveInHost                          bool
+}
 
 type Failure struct{ Code string }
 

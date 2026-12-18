@@ -112,6 +112,12 @@ func fail(code, operation string, target Target, cause error) error {
 		fix = "spend set --input --review-out"
 	case "private_integrity", "storage_unavailable":
 		fix = "--colony-dir"
+	case "workspace_main_checked_out":
+		fix = "switch that checkout to a working branch or detach it; Core alone advances main"
+	case "workspace_not_git_repository":
+		fix = "select an existing Git repository, then run workspace register"
+	case "workspace_main_missing":
+		fix = "create main at the intended canonical commit, then run workspace register"
 	}
 	if fix == "" {
 		fix = "--input --review-out"
@@ -189,6 +195,12 @@ func classify(err error, operation string, target Target) error {
 		code = "stale_proposal"
 	case errors.Is(err, workspace.ErrExists):
 		code = "workspace_exists"
+	case errors.Is(err, workspace.ErrCanonicalCheckedOut):
+		code = "workspace_main_checked_out"
+	case errors.Is(err, workspace.ErrNotGitRepository):
+		code = "workspace_not_git_repository"
+	case errors.Is(err, workspace.ErrNoCanonical):
+		code = "workspace_main_missing"
 	case errors.Is(err, ledgerstore.ErrExists):
 		code = "colony_exists"
 	case errors.Is(err, providers.ErrExpired):

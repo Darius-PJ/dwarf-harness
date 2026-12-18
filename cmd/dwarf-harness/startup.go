@@ -155,6 +155,14 @@ func describeSetupFailure(f *setup.Failure) string {
 	if f.Code == "check_adapter_unsupported" {
 		line += fmt.Sprintf(" cause=%q", "this build runs go-test-json and python-unittest checks only")
 	}
+	switch f.Code {
+	case "workspace_main_checked_out":
+		line += ` cause="main is checked out in the repository or one of its worktrees"`
+	case "workspace_not_git_repository":
+		line += ` cause="the selected workspace is not an existing Git repository"`
+	case "workspace_main_missing":
+		line += ` cause="the selected repository has no main branch"`
+	}
 	return line
 }
 
@@ -164,6 +172,9 @@ func describe(err error) string {
 		code := string(remote.Code)
 		if code == "unauthorized" {
 			code = "request_unauthorized"
+		}
+		if remote.Reason != "" {
+			code = remote.Reason
 		}
 		cause := terminal.HostCauseFor(code)
 		detail := string(remote.Code)
@@ -178,6 +189,20 @@ func describe(err error) string {
 		}
 		if remote.State != "" {
 			detail += " state=" + remote.State
+		}
+		if remote.ScopeKind != "" {
+			detail += " scope_kind=" + remote.ScopeKind
+		}
+		for _, item := range []struct {
+			key string
+			id  uuid.UUID
+		}{{"scope_id", remote.ScopeID}, {"route", remote.RouteID}, {"credential_scope", remote.CredentialScopeID}} {
+			if item.id != (uuid.UUID{}) {
+				detail += " " + item.key + "=" + item.id.String()
+			}
+		}
+		if remote.Operation != "" {
+			detail += " operation=" + remote.Operation
 		}
 		if promotion, ok := terminal.PromotionCauseFor(remote.Reason); ok {
 			cause = promotion

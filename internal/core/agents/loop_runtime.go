@@ -19,25 +19,26 @@ import (
 )
 
 type loopRuntime struct {
-	service    *Service
-	workspace  *workspace.Service
-	options    LoopOptions
-	settings   map[Binding]LoopContextSettings
-	mu         sync.Mutex
-	turns      map[uuid.UUID]*loopTurn
-	agents     []uuid.UUID
-	contexts   map[uuid.UUID][]uuid.UUID
-	queued     map[uuid.UUID]bool
-	wake       chan struct{}
-	changed    chan struct{}
-	generation atomic.Uint64
-	releases   atomic.Uint64 // workspace releases; see released.
-	completed  chan loopCompletion
-	done       chan struct{}
-	stopping   bool
-	paidTokens map[uuid.UUID]struct{} // Service.mu; shared with ordinary paid dispatch.
-	starting   int
-	failure    error
+	service     *Service
+	workspace   *workspace.Service
+	options     LoopOptions
+	settings    map[Binding]LoopContextSettings
+	mu          sync.Mutex
+	turns       map[uuid.UUID]*loopTurn
+	agents      []uuid.UUID
+	contexts    map[uuid.UUID][]uuid.UUID
+	queued      map[uuid.UUID]bool
+	wake        chan struct{}
+	changed     chan struct{}
+	generation  atomic.Uint64
+	releases    atomic.Uint64 // workspace releases; see released.
+	completed   chan loopCompletion
+	done        chan struct{}
+	stopping    bool
+	paidTokens  map[uuid.UUID]struct{} // Service.mu; shared with ordinary paid dispatch.
+	starting    int
+	failure     error
+	ownerCauses inspectionCauseRing
 }
 
 type loopTurn struct {
@@ -544,6 +545,7 @@ func (r *loopRuntime) quantum(t *loopTurn, model bool) {
 			waitReason = "workspace_capture"
 		}
 	}
+	r.ownerCauses.capture(inspectionCause(t.origin, t.id, err, waitReason))
 	if busy {
 		s.mu.Lock()
 		// The generation is read before the release count: a release the

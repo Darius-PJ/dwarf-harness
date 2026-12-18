@@ -33,9 +33,15 @@ type Query struct {
 	limits     scanLimits
 	state      timelineState
 	closed     bool
+	output     *outputState
+	causes     *causeState
 }
 
 func NewTimeline(store Store, selection launcher.InspectTimeline, diagnostic bool, veto Veto) (*Query, error) {
+	return newQuery(store, selection, diagnostic, veto, timelineConsumption())
+}
+
+func newQuery(store Store, selection launcher.InspectTimeline, diagnostic bool, veto Veto, consume ledger.Consumption) (*Query, error) {
 	if selection.From != nil && selection.Until != nil && *selection.From >= *selection.Until {
 		return nil, fail("inspection_invalid_selection")
 	}
@@ -51,7 +57,7 @@ func NewTimeline(store Store, selection launcher.InspectTimeline, diagnostic boo
 		value := *selection.Until
 		q.selection.Until = &value
 	}
-	reader, err := ledger.OpenReaderWithCheckpoint(store.LogDir(), ledger.ReadOptions{Colony: store.Colony(), Through: q.through, Consume: timelineConsumption(), AllTypes: true}, nil)
+	reader, err := ledger.OpenReaderWithCheckpoint(store.LogDir(), ledger.ReadOptions{Colony: store.Colony(), Through: q.through, Consume: consume, AllTypes: true}, nil)
 	if err != nil {
 		return nil, sourceFailure(err)
 	}
@@ -104,7 +110,7 @@ func (q *Query) Next(ctx context.Context) (page launcher.InspectionPage, err err
 			if marshalErr != nil {
 				return page, fail("inspection_inconsistent")
 			}
-			if len(raw)+512 > launcher.MaxInspectionBytes {
+			if len(raw)+513 > launcher.MaxInspectionBytes {
 				return page, fail("inspection_row_too_large")
 			}
 			if len(page.Rows) == q.limits.rows || size+len(raw)+1 > launcher.MaxInspectionBytes {
@@ -117,6 +123,13 @@ func (q *Query) Next(ctx context.Context) (page launcher.InspectionPage, err err
 		}
 		if q.index == len(q.commit.Records) {
 			if q.reader.Cursor() == q.through {
+				if q.output != nil {
+					return q.outputPage(ctx, page)
+				}
+				if q.causes != nil && !q.causes.ended {
+					q.pending = q.endCauses()
+					continue
+				}
 				if err := q.close(); err != nil {
 					return page, err
 				}
@@ -151,6 +164,17 @@ func (q *Query) Next(ctx context.Context) (page launcher.InspectionPage, err err
 			return page, projectErr
 		}
 		q.index++
+		if q.output != nil {
+			if err := q.observeOutput(record, rows); err != nil {
+				return page, err
+			}
+			rows = nil
+		} else if q.causes != nil {
+			rows, projectErr = q.projectCauses(ctx, record, rows)
+			if projectErr != nil {
+				return page, projectErr
+			}
+		}
 		if q.state.size() > q.limits.joins {
 			return page, fail("inspection_range_too_large")
 		}

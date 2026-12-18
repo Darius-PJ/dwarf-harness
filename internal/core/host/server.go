@@ -354,6 +354,8 @@ type operationHandler func(*connection, launcher.Request)
 // Dispatch remains keyed by operation, not a global mutation/binding switch.
 var operations = map[string]operationHandler{
 	"inspect.timeline":   (*connection).dispatchInspection,
+	"inspect.output":     (*connection).dispatchInspection,
+	"inspect.cause":      (*connection).dispatchInspection,
 	"inspect.next":       (*connection).dispatchInspection,
 	"inspect.close":      (*connection).dispatchInspection,
 	"inspect.diagnostic": (*connection).dispatchInspection,

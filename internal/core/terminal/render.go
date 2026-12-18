@@ -112,11 +112,27 @@ func WriteValidationStatus(output io.Writer, view session.ValidationView) error 
 	return err
 }
 
-func renderChecksCause(ids lineIDs, cause session.ChecksCause, outcome, resources string) string {
-	fixed := HostCauseFor(cause.Code)
-	if cause.Code == "checks_native_quarantined" {
-		fixed = HostCauseFor("checks_native_quarantined_live")
+func checksCauseCode(cause session.ChecksCause) string {
+	if cause.Reason == "interrupted" {
+		return "checks_interrupted"
 	}
+	if cause.Code == "checks_failed" && cause.RunID == (uuid.UUID{}) {
+		return "checks_refused_before_admission"
+	}
+	if cause.Code == "checks_native_quarantined" {
+		if cause.LiveInHost == nil {
+			return "checks_native_quarantined_unknown"
+		}
+		if *cause.LiveInHost {
+			return "checks_native_quarantined_live"
+		}
+	}
+	return cause.Code
+}
+
+func renderChecksCause(ids lineIDs, cause session.ChecksCause, outcome, resources string) string {
+	code := checksCauseCode(cause)
+	fixed := HostCauseFor(code)
 	text := fmt.Sprintf("%s reason=%s", cause.Code, cause.Reason)
 	if cause.Name != "" {
 		text += " name=" + cause.Name

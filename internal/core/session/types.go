@@ -20,11 +20,12 @@ var (
 // ChecksCause contains only Core-selected tokens and validated identities;
 // diagnostic output and native errors never enter the owner notice channel.
 type ChecksCause struct {
-	Code      string    `json:"code"`
-	Reason    string    `json:"reason"`
-	Name      string    `json:"name,omitempty"`
-	RunID     uuid.UUID `json:"run_id,omitzero"`
-	CheckName string    `json:"check_name,omitempty"`
+	Code       string    `json:"code"`
+	Reason     string    `json:"reason"`
+	Name       string    `json:"name,omitempty"`
+	RunID      uuid.UUID `json:"run_id,omitzero"`
+	CheckName  string    `json:"check_name,omitempty"`
+	LiveInHost *bool     `json:"live_in_host,omitempty"`
 }
 
 type ChecksNotice struct {

@@ -191,6 +191,7 @@ func (e *RevisionError) Unwrap() error { return ErrRevision }
 
 type BusyError struct {
 	Reason   string
+	Scope    ledger.PaidScope // optional presentation detail; never used for admission
 	waitKind string
 }
 

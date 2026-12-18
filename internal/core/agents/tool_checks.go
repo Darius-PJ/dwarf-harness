@@ -278,6 +278,10 @@ func (s *Service) midTurnSessionEvent(ctx context.Context, record ledger.Record)
 	default:
 		return nil, nil
 	}
+	if notice.Cause.RunID != (uuid.UUID{}) {
+		live := s.InspectionRunLive(notice.Cause.RunID)
+		notice.Cause.LiveInHost = &live
+	}
 	event.Data = notice
 	return &event, nil
 }

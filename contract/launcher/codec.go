@@ -53,6 +53,8 @@ func operationOf[A, R any](scope Scope, idempotency Idempotency, expected ...str
 
 var operations = map[string]operation{
 	"inspect.timeline":     operationOf[InspectTimeline, InspectionPage](ColonyOwnerScope, NoIdempotency),
+	"inspect.output":       operationOf[InspectOutput, InspectionPage](ColonyOwnerScope, NoIdempotency),
+	"inspect.cause":        operationOf[InspectCause, InspectionPage](ColonyOwnerScope, NoIdempotency),
 	"inspect.next":         operationOf[InspectQuery, InspectionPage](ColonyOwnerScope, NoIdempotency),
 	"inspect.close":        operationOf[InspectQuery, EmptyResult](ColonyOwnerScope, NoIdempotency),
 	"inspect.diagnostic":   operationOf[InspectDiagnostic, DiagnosticStatus](ColonyOwnerScope, NoIdempotency),
@@ -351,7 +353,7 @@ func validateValue(value any) error {
 			return ErrProtocol
 		}
 	case RefusalDetail:
-		if !refusalToken(p.Class) || !refusalToken(p.Reason) || len(p.Name) > 256 {
+		if !refusalToken(p.Class) || !refusalToken(p.Reason) || len(p.Name) > 256 || p.ScopeKind != "" && !refusalToken(p.ScopeKind) || len(p.Operation) > 128 {
 			return ErrProtocol
 		}
 	case Response:

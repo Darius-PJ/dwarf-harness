@@ -9,13 +9,15 @@ import (
 )
 
 type inspectionConnection struct {
-	// Leaf lock, private to this connection. Never acquire host, output or
-	// Core locks while held; enqueue the completed result after unlocking.
+	// Private to this connection; never acquire host or output locks under it.
+	// The owner adapter may briefly copy Core state, then borrow Secrets outside
+	// shared locks. Enqueue only after releasing this connection's lock.
 	mu         sync.Mutex
 	query      *inspection.Query
 	diagnostic bool
 	stopped    bool
-	veto       inspection.Veto // nil until Core can establish the resident credential set
+	veto       inspection.Veto
+	owner      inspection.Owner
 }
 
 func (c *connection) stopInspection() {
@@ -61,8 +63,15 @@ func (c *connection) dispatchInspection(r launcher.Request) {
 		// closing Store. Nothing is submitted to the ledger.
 		h.submissions.Add(1)
 		store := h.composition.Store
+		owner := h.composition.Service
 		h.mu.Unlock()
 		defer h.submissions.Done()
+		c.inspection.mu.Lock()
+		c.inspection.owner = owner
+		if owner != nil {
+			c.inspection.veto = owner.InspectionVeto
+		}
+		c.inspection.mu.Unlock()
 		result, err := c.inspect(r, store)
 		if err != nil {
 			c.inspectionError(r, err)
@@ -90,10 +99,10 @@ func (c *connection) inspect(r launcher.Request, store inspection.Store) (any, e
 	switch args := r.Arguments.(type) {
 	case launcher.InspectDiagnostic:
 		if args.Enabled != nil && *args.Enabled != s.diagnostic {
-			s.diagnostic = *args.Enabled
 			if err := closeQuery(); err != nil {
 				return nil, err
 			}
+			s.diagnostic = *args.Enabled
 		}
 		return launcher.DiagnosticStatus{Enabled: s.diagnostic}, nil
 	case launcher.InspectTimeline:
@@ -101,6 +110,28 @@ func (c *connection) inspect(r launcher.Request, store inspection.Store) (any, e
 			return nil, err
 		}
 		q, err := inspection.NewTimeline(store, args, s.diagnostic, s.veto)
+		if err != nil {
+			return nil, err
+		}
+		s.query = q
+	case launcher.InspectOutput:
+		if err := closeQuery(); err != nil {
+			return nil, err
+		}
+		bodies, ok := store.(inspection.BodyStore)
+		if !ok {
+			return nil, &inspection.Failure{Code: "inspection_read_failed"}
+		}
+		q, err := inspection.NewOutput(bodies, args, s.diagnostic, s.veto)
+		if err != nil {
+			return nil, err
+		}
+		s.query = q
+	case launcher.InspectCause:
+		if err := closeQuery(); err != nil {
+			return nil, err
+		}
+		q, err := inspection.NewCause(store, args, s.diagnostic, s.owner)
 		if err != nil {
 			return nil, err
 		}

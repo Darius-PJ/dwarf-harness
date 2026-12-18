@@ -106,9 +106,14 @@ type Response struct {
 	Refusal *RefusalDetail `json:"refusal,omitempty"`
 }
 type RefusalDetail struct {
-	Class  string `json:"class"`
-	Reason string `json:"reason"`
-	Name   string `json:"name,omitempty"`
+	Class             string    `json:"class"`
+	Reason            string    `json:"reason"`
+	Name              string    `json:"name,omitempty"`
+	ScopeKind         string    `json:"scope_kind,omitempty"`
+	ScopeID           uuid.UUID `json:"scope_id,omitzero"`
+	RouteID           uuid.UUID `json:"route_id,omitzero"`
+	CredentialScopeID uuid.UUID `json:"credential_scope_id,omitzero"`
+	Operation         string    `json:"operation,omitempty"`
 }
 type HostState struct {
 	Envelope
@@ -133,11 +138,12 @@ type TextEnd struct {
 
 // ChecksCause is safe metadata, not check output or host error text.
 type ChecksCause struct {
-	Code      string    `json:"code"`
-	Reason    string    `json:"reason"`
-	Name      string    `json:"name,omitempty"`
-	RunID     uuid.UUID `json:"run_id,omitzero"`
-	CheckName string    `json:"check_name,omitempty"`
+	Code       string    `json:"code"`
+	Reason     string    `json:"reason"`
+	Name       string    `json:"name,omitempty"`
+	RunID      uuid.UUID `json:"run_id,omitzero"`
+	CheckName  string    `json:"check_name,omitempty"`
+	LiveInHost *bool     `json:"live_in_host,omitempty"`
 }
 
 type ChecksNotice struct {

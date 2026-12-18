@@ -76,6 +76,13 @@ func (q *Query) finishRows(base launcher.TimelineRow, finish ledger.ValidationAt
 		rows = append(rows, row)
 	}
 	for _, artifact := range finish.Artifacts {
+		if artifact.Kind == "events" {
+			row := base
+			row.Output = output(uint64(base.Sequence), "diagnostic", artifact.Bytes, ledger.Digest{})
+			row.Output.Availability = "recorded"
+			row.Withheld = "withheld_local_content"
+			rows = append(rows, row)
+		}
 		switch artifact.Kind {
 		case "events", "stderr", "stdout":
 			row := base

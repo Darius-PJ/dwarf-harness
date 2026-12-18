@@ -99,10 +99,19 @@ func (c *connection) respondError(r launcher.Request, code launcher.Code, data a
 	var detail *launcher.RefusalDetail
 	var validation *agents.ValidationRefusal
 	var busy *agents.BusyError
+	var paid *agents.RefusalCause
 	if errors.As(err, &validation) {
 		detail = &launcher.RefusalDetail{Class: validation.Class, Reason: validation.Reason, Name: validation.Name}
 	} else if errors.As(err, &busy) {
-		detail = &launcher.RefusalDetail{Class: "busy", Reason: busy.Reason}
+		reason := busy.Reason
+		if reason == "" {
+			reason = "private_capacity"
+		}
+		detail = &launcher.RefusalDetail{Class: "busy", Reason: reason, ScopeKind: busy.Scope.Kind, ScopeID: busy.Scope.ID, Operation: r.Operation}
+	} else if errors.As(err, &paid) {
+		detail = &launcher.RefusalDetail{Class: string(code), Reason: paid.Code, ScopeKind: paid.Scope.Kind, ScopeID: paid.Scope.ID, RouteID: paid.RouteID, CredentialScopeID: paid.CredentialScopeID, Operation: r.Operation}
+	} else if errors.Is(err, agents.ErrDenied) {
+		detail = &launcher.RefusalDetail{Class: "denied", Reason: "required_authority_missing", Operation: r.Operation}
 	} else {
 		detail, _ = workspaceRefusal(err)
 	}

@@ -154,7 +154,7 @@ func TestTimelineCheckMetadataAndVisibility(t *testing.T) {
 			artifacts = append(artifacts, fmt.Sprintf("%s:%d:%s", row.Output.Artifact, row.Output.Bytes, row.Output.Availability))
 		}
 	}
-	if !reflect.DeepEqual(tests, []string{"TestUnit"}) || !reflect.DeepEqual(artifacts, []string{"events:44:recorded", "stderr:44:recorded", "stdout:44:recorded"}) {
+	if !reflect.DeepEqual(tests, []string{"TestUnit"}) || !reflect.DeepEqual(artifacts, []string{"diagnostic:44:recorded", "events:44:recorded", "stderr:44:recorded", "stdout:44:recorded"}) {
 		t.Fatalf("failed check metadata: tests=%v artifacts=%v", tests, artifacts)
 	}
 	landing := timeline(t, savedChapter(t, "f2/20", 106), launcher.InspectTimeline{}, true, cleanVeto, 32)
@@ -388,7 +388,7 @@ func TestTimelineFixedHeightAndSourceFailures(t *testing.T) {
 	}
 	appendCommit(opaque)
 	page, err = query.Next(context.Background())
-	if err != nil || page.Next || page.ThroughSequence != 2 || len(page.Rows) != 1 || page.Rows[0].Sequence != 2 || page.Rows[0].Kind != "envelope" {
+	if err != nil || page.Next || page.ThroughSequence != 2 || len(page.Rows) != 1 || page.Rows[0].Sequence != 2 || page.Rows[0].Kind != opaque.Type {
 		t.Fatalf("fixed height/mid-commit resume: %+v %v", page, err)
 	}
 	store.through = 3

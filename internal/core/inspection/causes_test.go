@@ -1,0 +1,116 @@
+package inspection
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"uuid"
+
+	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
+	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
+)
+
+func causeRows(t *testing.T, store Store, selection launcher.InspectCause, owner Owner) []launcher.TimelineRow {
+	t.Helper()
+	q, err := NewCause(store, selection, false, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	var rows []launcher.TimelineRow
+	for {
+		p, err := q.Next(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, p.Rows...)
+		if !p.Next {
+			return rows
+		}
+	}
+}
+func TestCauseHistoricalEvidence(t *testing.T) {
+	t.Parallel()
+	records := chapterRecords(t, savedChapter(t, "f4/152", 378))
+	turn := uuid.MustParse("019a1300-0000-7000-8000-000000000421")
+	changed := false
+	for i := range records {
+		if records[i].TurnID != turn {
+			continue
+		}
+		switch records[i].Type {
+		case ledger.TypeRuntimeContinuationChanged:
+			p, err := ledger.DecodeRuntimeContinuationChanged(records[i].Payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if changed || p.Version < 2 || p.State == "terminal" {
+				continue
+			}
+			p.State, p.ResumeState, p.WaitReason = "waiting_resource", "model_pending", "budget_exposure"
+			records[i].Payload, err = p.Encode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			changed = true
+		case ledger.TypeRuntimeTurnResult:
+			p, err := ledger.DecodeRuntimeTurnResult(records[i].Payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.Reason = "checks_recording_failed"
+			records[i].Payload, err = p.Encode()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if !changed {
+		t.Fatal("fixture has no continuation boundary")
+	}
+	drafts := make([]ledger.Draft, len(records))
+	for i, r := range records {
+		drafts[i] = r.Draft
+	}
+	colony, dir := uuid.NewV7(), t.TempDir()
+	raw, chain, err := ledger.EncodeCommit(ledger.Genesis(), ledger.CommitHeader{ColonyID: colony, CommitID: uuid.NewV7(), EventTimeNS: 1}, drafts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, ledger.SegmentName(1)), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	rows := causeRows(t, savedStore{colony, dir, chain.Seq}, launcher.InspectCause{Kind: "turn", ID: turn}, nil)
+	budget, recorded := false, false
+	for _, row := range rows {
+		if row.AgentID != testID("0000000000a1") || row.ContextID != testID("0000000000d2") {
+			t.Fatalf("cause lost canonical context link: %+v", row)
+		}
+		if row.Cause.Code == "budget_exposure" {
+			budget = true
+			if row.Cause.Evidence != "not_recorded" || row.Cause.ScopeKind != "" || row.Cause.ScopeID != (uuid.UUID{}) {
+				t.Fatalf("invented historical scope: %+v", row)
+			}
+		}
+		if row.Cause.Code == "checks_recording_failed" {
+			if row.Cause.Evidence != "recorded" {
+				t.Fatalf("live duplicate overrode record: %+v", row)
+			}
+			recorded = true
+		}
+		if row.Cause.Code == "spend_disabled" {
+			t.Fatal("unrelated live turn blamed")
+		}
+	}
+	if !budget || !recorded {
+		t.Fatalf("missing required evidence rows: %+v", rows)
+	}
+}
+func TestCauseMissingHistoricalDetails(t *testing.T) {
+	t.Parallel()
+	rows := causeRows(t, savedChapter(t, "f4/152", 378), launcher.InspectCause{Kind: "command", ID: uuid.NewV7()}, nil)
+	if len(rows) != 1 || rows[0].Cause.Evidence != "not_recorded" || rows[0].Cause.Code != "cause_not_recorded" {
+		t.Fatalf("absence fabricated a cause: %+v", rows)
+	}
+}

@@ -9,13 +9,35 @@ import (
 )
 
 // InspectionCause exposes only the host's typed reason, never error text.
-func (e *Refusal) InspectionCause() string { return e.Reason }
+func (e *Refusal) InspectionCause() string {
+	if e.Class == "inspection" {
+		return e.Reason
+	}
+	if e.Code == launcher.Busy {
+		return "inspection_busy"
+	}
+	if e.Code == launcher.TooLarge {
+		return "inspection_row_too_large"
+	}
+	if e.Code == launcher.Closed {
+		return "inspection_connection_lost"
+	}
+	return ""
+}
+
+// OwnerRefusal carries only the typed refusal actually printed by this view.
+func (e *Refusal) OwnerRefusal() (launcher.Code, launcher.RefusalDetail) {
+	return e.Code, launcher.RefusalDetail{Class: e.Class, Reason: e.Reason, Name: e.Name, ScopeKind: e.ScopeKind, ScopeID: e.ScopeID, RouteID: e.RouteID, CredentialScopeID: e.CredentialScopeID, Operation: e.Operation}
+}
 
 func (c *Client) inspect(ctx context.Context, operation string, args any) (any, error) {
 	call, err := c.call(ctx, launcher.Request{Operation: operation, Arguments: args}, nil)
 	var refused *Refusal
 	if errors.As(err, &refused) && refused.Code == launcher.InvalidCommand {
-		return nil, &Refusal{Code: launcher.Unavailable, Reason: "inspection_unsupported_host"}
+		return nil, &Refusal{Code: launcher.Unavailable, Class: "inspection", Reason: "inspection_unsupported_host"}
+	}
+	if errors.Is(err, ErrConnectionLost) {
+		return nil, &Refusal{Code: launcher.Unavailable, Class: "inspection", Reason: "inspection_connection_lost"}
 	}
 	if err != nil {
 		return nil, err
@@ -44,6 +66,12 @@ func (c *Client) inspectionPage(ctx context.Context, operation string, args any,
 
 func (c *Client) Timeline(ctx context.Context, selection launcher.InspectTimeline, progress func()) (launcher.InspectionPage, error) {
 	return c.inspectionPage(ctx, "inspect.timeline", selection, progress, 256)
+}
+func (c *Client) Output(ctx context.Context, selection launcher.InspectOutput, progress func()) (launcher.InspectionPage, error) {
+	return c.inspectionPage(ctx, "inspect.output", selection, progress, 256)
+}
+func (c *Client) Cause(ctx context.Context, selection launcher.InspectCause, progress func()) (launcher.InspectionPage, error) {
+	return c.inspectionPage(ctx, "inspect.cause", selection, progress, 256)
 }
 func (c *Client) InspectionNext(ctx context.Context, id uuid.UUID, progress func()) (launcher.InspectionPage, error) {
 	return c.inspectionPage(ctx, "inspect.next", launcher.InspectQuery{QueryID: id}, progress, 256)

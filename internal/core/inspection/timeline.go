@@ -711,7 +711,7 @@ func (q *Query) project(record ledger.Record) ([]launcher.TimelineRow, error) {
 	default:
 		// Includes F3-150: only setup owns those decoders. No unknown payload,
 		// member name, or body reference is interpreted here.
-		row.Kind = "envelope"
+		row.Kind = record.Type
 	}
 	if err != nil {
 		return nil, err

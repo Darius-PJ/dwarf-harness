@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 	"uuid"
 
+	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
 )
@@ -102,6 +103,9 @@ type runner struct {
 	running              *job
 	inspectionQuery      uuid.UUID // owned by the serial command worker
 	inspectionConnection *connectionState
+	inspectionDiagnostic bool
+	lastOutput           *launcher.InspectOutput
+	lastRefusal          *launcher.TimelineRow
 }
 
 type connectionState struct {
@@ -220,7 +224,7 @@ func Run(ctx context.Context, cfg Config) error {
 		first := cfg.Connection.Agents[0]
 		r.selected = lineIDs{agent: first.AgentID, context: first.Contexts[0].ContextID}
 	}
-	r.say(lineIDs{}, "ready", "selected "+r.selected.label()+" "+r.titles[r.selected.context]+"; commands: /context <agent> <context>, /status <turn>, /final <turn>, /cancel <turn>, /send <command JSON>, /reconnect, /shutdown, /quit")
+	r.say(lineIDs{}, "ready", "selected "+r.selected.label()+" "+r.titles[r.selected.context]+"; commands: /context <agent> <context>, /status <turn>, /final <turn>, /cancel <turn>, /send <command JSON>, /timeline, /output, /cause, /more, /diagnostic, /help inspect, /reconnect, /shutdown, /quit")
 	// Finish already-read commands and final answers unless another interrupt
 	// forces detachment. Connection loss retires their epoch without waiting.
 	for !r.exit || !r.forced && (r.finals > 0 || r.inflight > 0 || len(r.pending) > 0) {
@@ -353,6 +357,7 @@ func (r *runner) leave() {
 
 func (r *runner) cause(ids lineIDs, code, prefix string) {
 	cause := HostCauseFor(code)
+	r.lastRefusal = &launcher.TimelineRow{Kind: "cause", AgentID: ids.agent, ContextID: ids.context, TurnID: ids.turn, Cause: &launcher.InspectionCause{Class: "refused", Code: code, Evidence: "live"}}
 	r.say(ids, code+":", prefix+cause.Cause+"; next: "+cause.Next)
 }
 
@@ -550,6 +555,17 @@ func (r *runner) writeService(text string) {
 }
 
 func (r *runner) describe(err error) string {
+	var typed interface {
+		OwnerRefusal() (launcher.Code, launcher.RefusalDetail)
+	}
+	if errors.As(err, &typed) {
+		code, detail := typed.OwnerRefusal()
+		if detail.Reason != "" {
+			row := launcher.TimelineRow{Kind: "cause", Cause: &launcher.InspectionCause{Class: detail.Class, Code: detail.Reason, Evidence: "live", ScopeKind: detail.ScopeKind, ScopeID: detail.ScopeID, RouteID: detail.RouteID, CredentialScopeID: detail.CredentialScopeID, Operation: detail.Operation}}
+			r.lastRefusal = &row
+			return string(code) + "; " + strings.TrimSpace(renderInspectionCause(row))
+		}
+	}
 	switch code := r.code(err); code {
 	case "host_connection_lost", "protocol_error", "incompatible":
 		cause := HostCauseFor(code)
@@ -680,7 +696,7 @@ func (r *runner) line(line string) {
 	}
 	fields := strings.Fields(rest)
 	switch name {
-	case "/timeline", "/more", "/diagnostic":
+	case "/timeline", "/output", "/cause", "/more", "/diagnostic":
 		r.inspectionLine(name, rest)
 	case "/help":
 		if strings.TrimSpace(rest) == "inspect" || strings.TrimSpace(rest) == "" {
@@ -772,7 +788,7 @@ func (r *runner) line(line string) {
 		}
 		r.queue(ids, command)
 	default:
-		r.say(lineIDs{}, "refused:", "unknown command; use /context, /status, /final, /cancel, /service, /outages, /send, /reconnect, /shutdown or /quit")
+		r.say(lineIDs{}, "refused:", "unknown command; use /context, /status, /final, /cancel, /service, /outages, /send, /timeline, /output, /cause, /more, /diagnostic, /help inspect, /reconnect, /shutdown or /quit")
 	}
 }
 
@@ -1394,6 +1410,11 @@ func (r *runner) event(e session.Event) {
 	switch v := e.Data.(type) {
 	case session.ChecksNotice:
 		r.writeService(renderChecksCause(ids, v.Cause, v.Outcome, v.ResourceState))
+		if v.Cause.Code != "" && v.Cause.Code != "checks_finished" {
+			code := checksCauseCode(v.Cause)
+			live := v.Cause.LiveInHost != nil && *v.Cause.LiveInHost
+			r.lastRefusal = &launcher.TimelineRow{Kind: "cause", AgentID: ids.agent, ContextID: ids.context, TurnID: ids.turn, ValidationID: v.Cause.RunID, Cause: &launcher.InspectionCause{Class: "refused", Code: code, Evidence: "recorded", LiveInHost: live}}
+		}
 	case session.ValidationView:
 		r.writeService(renderValidationView(ids, v))
 	case session.ValidationHookRefusal:

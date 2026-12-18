@@ -110,12 +110,12 @@ func (b *budgetBook) checkPaid(scopes []ledger.PaidScope, period string, extra i
 			continue
 		}
 		if a.fences != 0 {
-			return &BusyError{Reason: "paid_violation"}
+			return &BusyError{Reason: "paid_violation", Scope: scope}
 		}
 		occupied := paidOccupied(a, period)
 		occupied.Add(occupied, big.NewInt(extra))
 		if a.terms.Mode == "finite" && occupied.Cmp(big.NewInt(*a.terms.CeilingMicros)) > 0 {
-			return &BusyError{Reason: "budget_exposure"}
+			return &BusyError{Reason: "budget_exposure", Scope: scope}
 		}
 	}
 	return nil

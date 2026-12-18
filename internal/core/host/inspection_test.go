@@ -16,7 +16,6 @@ import (
 
 	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
-	"github.com/Darius-PJ/dwarf-harness/internal/core/inspection"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/launcherclient"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/ledgerstore"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/localipc"
@@ -133,9 +132,24 @@ func TestInspectionConnectionIsolationAndTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	registration := ledger.WorkspaceRegistered{WorkspaceID: p.WorkspaceID, CommonDir: filepath.ToSlash(filepath.Join(root, "owner-level-sentinel", ".git")), ObjectFormat: "sha1"}
+	registered, err := registration.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.composition.Store.Append(ctx, []ledger.Draft{{Type: ledger.TypeWorkspaceRegistered, TypeVersion: 1, Actor: ledger.ActorOwner, Payload: registered}}); err != nil {
+		t.Fatal(err)
+	}
 	drafts := make([]ledger.Draft, 40)
 	for i := range drafts {
 		drafts[i] = ledger.Draft{Type: ledger.TypeScratchChanged, TypeVersion: 1, Actor: ledger.ActorCore, ContextID: binding.ContextID, Payload: payload}
+	}
+	secretObservation := p
+	secretObservation.WrittenPaths = []string{sentinel, "synthetic-host-test-only"}
+	secretObservation.ChangedPaths = append([]string(nil), secretObservation.WrittenPaths...)
+	drafts[0].Payload, err = secretObservation.Encode()
+	if err != nil {
+		t.Fatal(err)
 	}
 	if _, err = h.composition.Store.Append(ctx, drafts); err != nil {
 		t.Fatal(err)
@@ -162,34 +176,19 @@ func TestInspectionConnectionIsolationAndTerminal(t *testing.T) {
 	if _, err = a.Diagnostic(ctx, &on); err != nil {
 		t.Fatal(err)
 	}
-	unavailable, err := a.Timeline(ctx, launcher.InspectTimeline{}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, row := range unavailable.Rows {
-		if row.Withheld == "credential_guard_unavailable" {
-			found = true
-		}
-	}
-	if !found || contains(unavailable) {
-		t.Fatal("production diagnostic did not fail closed", unavailable)
-	}
-	unchanged()
-	// S1's production host has no veto. Only this authenticated connection
-	// receives a clean test veto, exercising the actual private projection.
-	h.mu.Lock()
-	for connection := range h.connections {
-		if connection.id == a.Welcome.ConnectionID {
-			connection.inspection.mu.Lock()
-			connection.inspection.veto = func(inspection.ContentClass, []byte) inspection.VetoResult { return inspection.Clean }
-			connection.inspection.mu.Unlock()
-		}
-	}
-	h.mu.Unlock()
+	// The production adapter releases clean local detail and vetoes the
+	// composition fixture's real resident Secret on the same connection.
 	pageA, err := a.Timeline(ctx, launcher.InspectTimeline{}, nil)
 	if err != nil || !contains(pageA) || !pageA.Next {
 		t.Fatalf("A private page: %+v %v", pageA, err)
+	}
+	withheld := false
+	for _, row := range pageA.Rows {
+		withheld = withheld || row.Withheld == "content_withheld"
+	}
+	encoded, _ := json.Marshal(pageA)
+	if !withheld || bytes.Contains(encoded, []byte("synthetic-host-test-only")) {
+		t.Fatal("real resident credential leaked or was not vetoed")
 	}
 	unchanged()
 	pageB, err := b.Timeline(ctx, launcher.InspectTimeline{}, nil)
@@ -251,7 +250,7 @@ func TestInspectionConnectionIsolationAndTerminal(t *testing.T) {
 	}
 	// A permanently stopped event pump must not block explicit owner reads.
 	var output bytes.Buffer
-	input := strings.NewReader("/timeline\n/more\n/more\n/diagnostic on\n/timeline\n/diagnostic off\n/diagnostic status\n/timeline {\"from\":\"private-input-sentinel\"}\n/diagnostic status\n/send {\"operation\":\"inspect.diagnostic\",\"arguments\":{\"enabled\":true}}\n")
+	input := strings.NewReader("/timeline\n/more\n/more\n/diagnostic on\n/timeline\n/diagnostic off\n/diagnostic status\n/timeline {\"from\":\"private-input-sentinel\"}\n/diagnostic status\n/send {\"operation\":\"inspect.diagnostic\",\"arguments\":{\"enabled\":true}}\n/timeline {\"agent_id\":\"all\"}\n")
 	sessionRows, err := reconnected.Sessions(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -262,13 +261,16 @@ func TestInspectionConnectionIsolationAndTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	printed := output.String()
-	for _, want := range []string{"[timeline]", "more_rows", "credential_guard_unavailable", "inspection_invalid_selection", "/help inspect"} {
+	for _, want := range []string{"[timeline]", "more_rows", "content_withheld", "inspection_invalid_selection", "/help inspect"} {
 		if !strings.Contains(printed, want) {
 			t.Fatalf("terminal lacks %q: %s", want, printed)
 		}
 	}
 	var observed []int64
 	ordinaryOutput := strings.SplitN(printed, "[terminal] diagnostic on", 2)[0]
+	if strings.Contains(ordinaryOutput, "kind=workspace.registered") || !strings.Contains(printed, "kind=workspace.registered") {
+		t.Fatalf("explicit all did not distinguish the owner-level record from selected-agent history: %s", printed)
+	}
 	for _, line := range strings.Split(ordinaryOutput, "\n") {
 		var sequence, subrow int64
 		if n, _ := fmt.Sscanf(line, "[timeline] sequence=%d subrow=%d", &sequence, &subrow); n == 2 && subrow == 0 && strings.Contains(line, "kind="+ledger.TypeScratchChanged) {
@@ -282,7 +284,7 @@ func TestInspectionConnectionIsolationAndTerminal(t *testing.T) {
 	if !reflect.DeepEqual(observed, wantSequences) || strings.Contains(ordinaryOutput, "inspection_no_query") {
 		t.Fatalf("selected-agent pages lost context-linked scratch changes: %v", observed)
 	}
-	if strings.Contains(printed, sentinel) || strings.Contains(printed, "private-input-sentinel") {
+	if strings.Contains(ordinaryOutput, sentinel) || strings.Contains(printed, "private-input-sentinel") || strings.Contains(printed, "synthetic-host-test-only") {
 		t.Fatal("ordinary/invalid terminal line disclosed input", printed)
 	}
 	unchanged()

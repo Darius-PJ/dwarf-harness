@@ -26,20 +26,24 @@ After attaching to a ready host, use `/help inspect` for the owner-only controls
 /timeline
 /more
 /timeline {"from":"2026-01-01","until":"2026-02-01"}
+/timeline {"agent_id":"all"}
+/output
+/cause
 /diagnostic on
 /diagnostic off
 /diagnostic status
 ```
 
 `/timeline` uses the selected agent and a fixed durable ledger height. Its optional
-JSON accepts `agent_id`, `from` and `until`; dates mean UTC midnight, timestamps
+JSON accepts `agent_id` (a UUID or `"all"`), `from` and `until`; dates mean UTC midnight, timestamps
 require an RFC3339 offset, and the interval is `[from, until)`. Rows stay in ledger
 order, retain recorded context and turn links, and say `turn=none` where no turn
 was recorded. Context-only records inherit their agent from the context's recorded
 registration, never from the current selection. Records without either link stay
-unattributed and are excluded by an agent selection. `/more` continues the same
-query, including inside a multi-record commit; a new timeline
-or a mode change discards it. Pages hold at most 32 rows and 128 KiB. A bounded
+unattributed and are excluded by an agent selection. Explicit `"agent_id":"all"`
+includes these owner-level records. `/more` continues the same query, including
+inside a multi-record commit; a new timeline, output or cause query, or a mode
+change, discards it. Pages hold at most 32 rows and 128 KiB. A bounded
 scan may report progress and leave the rest for `/more`, without reporting a
 false end.
 
@@ -47,10 +51,28 @@ Ordinary rows omit local paths, free text and body contents, and preserve sealed
 validation evidence. Check rows distinguish mid-turn runs from landing gates and
 show recorded output selectors, sizes and availability, not output text.
 Diagnostic mode is private to this connection and resets on reconnect; it is not
-a Session command and cannot be sent with `/send`. Diagnostic string fields
-currently fail closed as `credential_guard_unavailable`: the host does not yet
-supply a resident-credential veto. Earlier sealed rows are not retroactively
-rewritten when a later release is recorded. Inspection does not append records,
+a Session command and cannot be sent with `/send`. Before showing local detail,
+the host checks the whole source against every resident credential, including
+decoded JSON strings and keys. An unrevoked credential absent after restart
+withholds detail as `credential_guard_unavailable` until re-bound. Revoked,
+released and never-held secrets cannot be recognized; this is a veto, not a
+general secret scrubber. Earlier sealed rows are not retroactively rewritten
+when a later release is recorded.
+
+`/output` uses the latest output selector this view printed. An explicit selection
+is `/output {"sequence":N,"artifact":"diagnostic"}` (optional decoded-byte
+`offset`); `events`, `stderr` and `stdout` select individual artifacts. Text pages
+are at most 16 KiB. The derived `diagnostic` view preserves the reducer's order:
+failed-test/package output, stderr, then other events. Ordinary reads never reveal
+body text; explicit diagnostic auditing does not release an export seal. Missing,
+corrupt, deliberately collected and withheld bodies have distinct states.
+Private `argument`, `result` and `final` objects are not browsable through output.
+
+`/cause` repeats the last refusal this view printed. To read a recorded or live
+condition, use `/cause {"turn":"UUID"}` (or `tool`, `paid`, `landing`, `command`).
+Evidence is labelled `recorded`, `live` or `not_recorded`; current grants or
+ceilings never establish a historical cause. A standalone setup refusal remains
+on that process's original output, not in a later view's memory. Inspection does not append records,
 start a check or call a provider, and is independent of the live event pump.
 It is not a boundary against another process running as the same OS account.
 
@@ -61,6 +83,8 @@ Always supply `--colony-dir` before the command. Setup is offline owner administ
 finish the current terminal with `/quit` or stop its host with `--shutdown` before
 changing configuration. A held colony refuses `colony_in_use`; setup never takes
 over its owner.
+
+Workspace registration requires an existing Git repository with `main` not checked out anywhere: switch to a working branch or detach the checkout; Core alone advances `main` (D16, D48).
 
 Every mutation has two separate invocations (`doctor` and `checks manifest` do not):
 
@@ -405,7 +429,7 @@ The workflow [`.github/workflows/check.yml`](.github/workflows/check.yml) runs t
 | `contract/` | Standard-library-only contract packages: the ledger format and reader, the ledger appender, the law format and the draft launcher wire protocol |
 | `cmd/dwarf-harness/` | The terminal program: it starts or attaches to the colony's detached Core host, serves a plain line terminal over local IPC and runs the owner's setup commands |
 | `internal/core/` | Core: agents, workspaces, validation, the ledger store, the detached host and its local IPC, providers and credentials, setup, durability, Git processes, the Windows executor and the graph wiring |
-| `internal/core/inspection/` | Owner-only, bounded ledger timeline projection; no appender or body/object reader |
+| `internal/core/inspection/` | Owner-only bounded timeline, retained-output and cause reads; guarded source-bound bodies and objects, no appender |
 | `internal/core/session/` | Core's in-process Session seam: typed commands, durable-sequence results, events, live text and the durable final answer |
 | `internal/core/terminal/` | The terminal program's settings, commands and labelled live and final display |
 | `internal/undercurrent/` | Undercurrent's coupling graph service |

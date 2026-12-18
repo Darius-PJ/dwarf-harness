@@ -22,9 +22,12 @@ var ErrConnectionLost = errors.New("host connection lost")
 
 // Refusal retains only the code and bounded typed detail supplied by the host.
 type Refusal struct {
-	Code                launcher.Code
-	Class, Reason, Name string
-	State               string
+	Code                                launcher.Code
+	Class, Reason, Name                 string
+	State                               string
+	ScopeKind                           string
+	ScopeID, RouteID, CredentialScopeID uuid.UUID
+	Operation                           string
 }
 
 func (e *Refusal) Error() string { return "launcher: " + string(e.Code) }
@@ -42,6 +45,7 @@ func refusal(response launcher.Response) error {
 	e := &Refusal{Code: response.Code}
 	if d := response.Refusal; d != nil {
 		e.Class, e.Reason, e.Name = d.Class, d.Reason, d.Name
+		e.ScopeKind, e.ScopeID, e.RouteID, e.CredentialScopeID, e.Operation = d.ScopeKind, d.ScopeID, d.RouteID, d.CredentialScopeID, d.Operation
 	}
 	return e
 }
