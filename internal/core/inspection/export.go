@@ -48,6 +48,7 @@ type exportRecord struct {
 	defines, needs []exportIdentity
 	bodies         []exportBody
 	supported      bool
+	coarse         bool
 }
 type exportBody struct {
 	descriptor ledgerexport.Body
@@ -441,6 +442,17 @@ func (q *ExportQuery) veto(class ContentClass, body []byte) string {
 	}
 }
 func (q *ExportQuery) nextBody(ctx context.Context) error {
+	if q.current.coarse {
+		// A chosen sealed source is found without revealing whether its
+		// payload has that artifact, or how many references it carries.
+		for selector := range q.chosen {
+			if uint64(selector.SourceSequence) == q.current.source.Seq {
+				q.chosen[selector] = true
+			}
+		}
+		q.current = nil
+		return nil
+	}
 	if q.bodyData != nil {
 		if q.bodyOffset < len(q.bodyData) {
 			end := min(q.bodyOffset+ledgerexport.MaxBodyChunk, len(q.bodyData))
@@ -570,6 +582,7 @@ func (q *ExportQuery) project(source ledger.Record) (exportRecord, error) {
 		}
 	}
 	r.rows = rows
+	r.coarse = !q.selection.Diagnostic && len(rows) == 1 && rows[0].Visibility == "sealed" && rows[0].Withheld == "withheld_local_content"
 	for _, row := range rows {
 		r.facts = append(r.facts, exportFact(row))
 	}
@@ -608,6 +621,9 @@ func (q *ExportQuery) project(source ledger.Record) (exportRecord, error) {
 		r.bodies = append(r.bodies, exportBody{descriptor: ledgerexport.Body{Kind: "body", SourceSequence: source.Seq, ReferenceIndex: uint64(len(source.BodyRefs) + len(r.bodies)), Storage: "context_object", SourceSHA256: ref.SHA256.String(), SourceBytes: uint64(ref.Bytes), Status: "not_selected"}, artifact: kind})
 	}
 	artifacts := func(finish *ledger.ValidationAttemptFinished, list []ledger.ValidationArtifact) error {
+		if r.coarse {
+			return nil
+		}
 		for _, a := range list {
 			index := slices.Index(source.BodyRefs, a.SHA256)
 			if index < 0 {
@@ -954,6 +970,12 @@ func (q *ExportQuery) project(source ledger.Record) (exportRecord, error) {
 				r.bodies = append(r.bodies, exportBody{descriptor: body})
 			}
 		}
+	}
+	if r.coarse {
+		// Keep the source's defining identities, but never let payload-only
+		// dependencies or descriptors widen the single projection's coarse row.
+		r.needs = nil
+		r.bodies = nil
 	}
 	for _, f := range r.facts {
 		need("context", f.ContextID)

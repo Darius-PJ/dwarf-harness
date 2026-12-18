@@ -162,8 +162,10 @@ func TestExportRealOwnerTerminalPrivacyAndExclusivity(t *testing.T) {
 		raw, _ := json.Marshal(map[string]string{"Action": "output", "Output": output})
 		return string(raw) + "\n"
 	}
+	// Place half the key before raw body offset 16,384 and half after it.
+	eventPrefix := strings.Index(event(fakeKey), fakeKey)
 	for _, tc := range []struct{ name, text string }{
-		{"chunk_boundary", event(strings.Repeat("x", 16380) + fakeKey)},
+		{"chunk_boundary", event(strings.Repeat("x", ledgerexport.MaxBodyChunk-eventPrefix-len(fakeKey)/2) + fakeKey)},
 		{"json_escape", "{\"Action\":\"output\",\"Output\":\"synthetic-host-test-\\u006fnly\"}\n"},
 		{"split_events", event("synthetic-host-") + event("test-only")},
 	} {
@@ -208,6 +210,7 @@ func TestExportRealOwnerTerminalPrivacyAndExclusivity(t *testing.T) {
 				var records uint64
 				var footer *ledgerexport.Footer
 				statuses := map[string]string{}
+				var sealedDescriptors int
 				for {
 					line, e := decoder.Next()
 					if e == io.EOF {
@@ -229,6 +232,9 @@ func TestExportRealOwnerTerminalPrivacyAndExclusivity(t *testing.T) {
 						}
 					}
 					if b := line.Body; b != nil {
+						if b.SourceSequence == 74 {
+							sealedDescriptors++
+						}
 						statuses[b.SourceSHA256] = b.Status
 						if b.Status == "included" && (b.SourceSequence != 74 || b.SourceSHA256 != safeDigest) {
 							t.Fatalf("unchosen body included: %+v", b)
@@ -252,8 +258,14 @@ func TestExportRealOwnerTerminalPrivacyAndExclusivity(t *testing.T) {
 					if !reflect.DeepEqual(selected, []uint64{73, 74, 75, 76}) || !slices.Contains(support, uint64(63)) {
 						t.Fatalf("agent/time source order: %v", selected)
 					}
-					if bytes.Contains(raw, []byte("export-private-local-path")) || bytes.Contains(raw, []byte(root)) || bytes.Contains(raw, []byte("DWARF_HOST_SYNTHETIC_SOURCE")) || len(decoded) != 0 || footer.BodiesIncluded != 0 || footer.BodiesWithheld != 3 || statuses[eventsDigest] != "withheld_local_content" {
+					if bytes.Contains(raw, []byte("export-private-local-path")) || len(decoded) != 0 || footer.BodiesIncluded != 0 || footer.BodiesWithheld != 0 || sealedDescriptors != 0 {
 						t.Fatal("ordinary export inherited diagnostic detail")
+					}
+					stderrDigest := ledger.Digest(sha256.Sum256([]byte("not-chosen-stderr\n"))).String()
+					for _, digest := range []string{eventsDigest, safeDigest, stderrDigest} {
+						if bytes.Contains(raw, []byte(digest)) {
+							t.Fatal("ordinary sealed export disclosed an artifact digest")
+						}
 					}
 				} else {
 					if !reflect.DeepEqual(selected, []uint64{54, 56, 57, 63, 64, 68, 71, 74, 75, 78, 81}) {

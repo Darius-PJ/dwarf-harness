@@ -234,6 +234,98 @@ func TestExportIDSelectorsAndMissingDirectSupport(t *testing.T) {
 	}
 }
 
+func TestExportSealedSupportUsesOnlyCoarseIdentities(t *testing.T) {
+	t.Parallel()
+	store, _ := outputFixture(t, "f2/20", 106, 74, "{\"Action\":\"output\",\"Output\":\"safe\\n\"}\n")
+	source := chapterRecords(t, savedStore{store.Colony(), store.LogDir(), store.Durable()})
+	queued := source[63]
+	attempt, err := ledger.DecodeValidationAttemptQueued(queued.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var definition ledger.Record
+	for _, record := range source {
+		if record.Type == ledger.TypeValidationCheckDefined {
+			p, err := ledger.DecodeValidationCheckDefined(record.Payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.DefinitionID == attempt.DefinitionID {
+				definition = record
+			}
+		}
+	}
+	if definition.Seq == 0 {
+		t.Fatal("saved chapter lacks the check definition")
+	}
+	selectAt := func(record ledger.Record) launcher.InspectExport {
+		from, until := record.EventTimeNS, record.EventTimeNS+1
+		return launcher.InspectExport{Selector: launcher.ExportSelector{Kind: "agent", AgentID: record.AgentID, From: &from, Until: &until}}
+	}
+	selection := selectAt(queued)
+	// Even a kind absent from this coarse source must not become a reference
+	// existence oracle or prevent the file from receiving its footer.
+	selection.Bodies = []launcher.ExportBodySelector{{SourceSequence: int64(queued.Seq), Artifact: "events"}}
+	raw, lines := exported(t, store, selection, true, cleanVeto)
+	var coarse bool
+	for _, line := range lines {
+		if line.Body != nil && line.Body.SourceSequence == queued.Seq {
+			t.Fatal("coarse source disclosed a descriptor")
+		}
+		if record := line.Record; record != nil {
+			if record.Sequence == definition.Seq {
+				t.Fatal("payload-only definition disclosed as support")
+			}
+			if record.Sequence == queued.Seq {
+				coarse = record.Payload != nil && len(record.Payload.Facts) == 1 && record.Payload.Facts[0].Visibility == "sealed" && record.Payload.Facts[0].AttemptID == (uuid.UUID{})
+			}
+		}
+	}
+	if !coarse || bytes.Contains(raw, []byte(attempt.DefinitionID.String())) {
+		t.Fatal("ordinary selection widened or lost its coarse identities")
+	}
+
+	selection.Diagnostic = true
+	selection.Bodies = nil
+	_, lines = exported(t, store, selection, true, cleanVeto)
+	var diagnosticDefinition, diagnosticAttempt bool
+	for _, line := range lines {
+		if record := line.Record; record != nil {
+			diagnosticDefinition = diagnosticDefinition || record.Sequence == definition.Seq
+			if record.Sequence == queued.Seq && record.Payload != nil {
+				diagnosticAttempt = record.Payload.Facts[0].AttemptID == attempt.AttemptID
+			}
+		}
+	}
+	if !diagnosticDefinition || !diagnosticAttempt {
+		t.Fatal("explicit audit lost its payload dependencies or attempt identity")
+	}
+
+	// A later visible row still finds the defining queued record even though
+	// that defining record itself was projected coarsely in ordinary mode.
+	decision := ledger.ValidationVisibilityChanged{ValidationID: attempt.ValidationID, AttemptIDs: []uuid.UUID{attempt.AttemptID}, ExpectedVersion: 1, State: "audit_only_obsolete", AuthorizationSHA256: ledger.Digest(sha256.Sum256([]byte("recorded owner audit")))}
+	payload, err := decision.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := queued.Draft
+	draft.Type, draft.Payload = ledger.TypeValidationVisibilityChanged, payload
+	if _, err = store.Append(context.Background(), []ledger.Draft{draft}); err != nil {
+		t.Fatal(err)
+	}
+	source = chapterRecords(t, savedStore{store.Colony(), store.LogDir(), store.Durable()})
+	_, lines = exported(t, store, selectAt(source[len(source)-1]), false, cleanVeto)
+	var definingSupport bool
+	for _, line := range lines {
+		if record := line.Record; record != nil && record.Sequence == queued.Seq && record.Role == "support" {
+			definingSupport = true
+		}
+	}
+	if !definingSupport {
+		t.Fatal("coarse projection lost its defining identity")
+	}
+}
+
 func TestExportSharedBodyReferenceAndOriginBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

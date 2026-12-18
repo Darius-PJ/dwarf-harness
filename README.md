@@ -137,6 +137,10 @@ are exported, and no financial totals are recomputed.
 **Ordinary export stays ordinary with diagnostic mode on:** no local paths,
 values, credential locators or body text. Diagnostic export requires both
 `"diagnostic":true` in the command and `/diagnostic on` on this connection.
+An ordinary export gives a sealed or audit-only attempt only its coarse row:
+no artifact descriptors or payload-only support dependencies. A chosen selector
+for that row does not reveal whether the artifact exists. Diagnostic export is
+an explicit owner audit, with rows, descriptors and chosen bodies still vetoed.
 The resident-credential veto still applies, including JSON escapes and output
 reassembled across events. Revoked/released and never-held secrets are beyond
 that veto; review diagnostic evidence before sharing it.

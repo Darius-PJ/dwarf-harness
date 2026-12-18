@@ -47,7 +47,13 @@
 // record before H is recorded by the footer's support_unavailable count, never
 // inferred from current configuration. Agent attribution also has the existing
 // bounded context-origin map; ID selections do not build that map. All selectors
-// retain the timeline projector's bounded concurrently-open joins.
+// retain the timeline projector's bounded concurrently-open joins. In ordinary
+// mode a sealed or audit-only attempt exports only its coarse projected row:
+// no body descriptors and no payload-only dependencies. Its own defining
+// identities remain usable as support, and its direct needs come only from the
+// coarse row. A chosen selector naming that row counts as found without
+// disclosing whether the artifact exists. Diagnostic export is an explicit owner
+// audit: rows, descriptors and chosen bodies remain subject to the credential veto.
 //
 // A body's descriptor immediately follows its record, in reference_index order:
 // kind=body, source_sequence, reference_index, storage (body or context_object),
@@ -70,7 +76,10 @@
 // hash/size or chunks: not_selected, artifact_unavailable, artifact_missing,
 // artifact_corrupt, credential_guard_unavailable, unsupported_body,
 // content_withheld, withheld_local_content, sealed. Ordinary exports include no
-// body bytes, even if a descriptor attempts to label them redacted.
+// body bytes, even if a descriptor attempts to label them redacted. The sealed
+// body-status and withheld-reason tokens remain declared as reserved withholding
+// vocabulary for format consumers, rather than emitted representations. This
+// producer emits neither: a coarse sealed record deliberately has no descriptor.
 //
 // The last line is required: kind=footer, records, bodies_included,
 // bodies_withheld, support_unavailable, bytes_before_footer, content_sha256 and
