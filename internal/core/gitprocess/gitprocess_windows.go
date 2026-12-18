@@ -605,7 +605,8 @@ func createSuspended(spec Spec, job windows.Handle, pipes *nativePipes) (windows
 	}
 	startup := windows.StartupInfoEx{}
 	startup.Cb = uint32(unsafe.Sizeof(startup))
-	startup.Flags = windows.STARTF_USESTDHANDLES
+	startup.Flags = windows.STARTF_USESTDHANDLES | windows.STARTF_USESHOWWINDOW
+	startup.ShowWindow = windows.SW_HIDE
 	startup.StdInput, startup.StdOutput, startup.StdErr = handles[0], handles[1], handles[2]
 	startup.ProcThreadAttributeList = attributes.List()
 	err = windows.CreateProcess(app, &command[0], nil, nil, true, windows.CREATE_SUSPENDED|windows.EXTENDED_STARTUPINFO_PRESENT|windows.CREATE_UNICODE_ENVIRONMENT, &env[0], cwd, &startup.StartupInfo, &pi)

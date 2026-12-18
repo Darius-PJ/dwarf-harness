@@ -4,6 +4,9 @@
 // JOB_LIST assigns the suspended root atomically at creation; verified limits,
 // membership and a durable running fence precede resume. Only three standard
 // handles are inherited, never the Job handle.
+// On Windows a child inherits its caller's console; when the caller has none,
+// the child's new console window is created hidden, with no change to processes,
+// handles or Jobs.
 // A completion port is associated while the Job is inactive and drained after
 // closure. ACTIVE_PROCESS_LIMIT produces ErrLimit regardless of root exit code;
 // it is not an expected Git exit. Microsoft does not guarantee that notification's

@@ -320,10 +320,65 @@ func TestGitProcessTree(t *testing.T) {
 	})
 }
 
+func TestGitProcessHiddenConsole(t *testing.T) {
+	t.Parallel()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestGitProcessHelper$")
+	cmd.Env = append(os.Environ(), "DWARF_GITPROCESS_HELPER=console", "DWARF_GITPROCESS_ROOT="+t.TempDir())
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.DETACHED_PROCESS}
+	var output, diagnostic bytes.Buffer
+	cmd.Stdin = strings.NewReader("")
+	cmd.Stdout, cmd.Stderr = &output, &diagnostic
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("detached console owner failed: %v\n%s\n%s", err, output.String(), diagnostic.String())
+	}
+	var window, visible uintptr
+	if _, err := fmt.Fscan(&output, &window, &visible); err != nil {
+		t.Fatalf("console window report: %v; stderr=%s", err, diagnostic.String())
+	}
+	t.Logf("GetConsoleWindow=%#x IsWindowVisible=%d", window, visible)
+	if visible != 0 {
+		t.Fatal("child of a detached owner opened a visible console window")
+	}
+}
+
 // The worker is a real Git alias child. Its System32 cmd descendant waits on
 // an OS signal, not a sleep or a test deadline, independently of Core's pipes.
 func TestGitProcessHelper(t *testing.T) {
 	switch os.Getenv("DWARF_GITPROCESS_HELPER") {
+	case "console":
+		if root := os.Getenv("DWARF_GITPROCESS_ROOT"); root != "" {
+			o, _, err := Open(context.Background(), root, Options{RequireTree: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			exe, err := os.Executable()
+			if err != nil {
+				_ = o.Close()
+				t.Fatal(err)
+			}
+			r, runErr := o.Run(context.Background(), Spec{
+				Program: exe,
+				Args:    []string{"-test.run=^TestGitProcessHelper$"},
+				Env:     append(os.Environ(), "DWARF_GITPROCESS_ROOT="),
+				Stdout:  os.Stdout,
+				Stderr:  os.Stderr,
+			})
+			closeErr := o.Close()
+			if runErr != nil || closeErr != nil || r.ExitCode != 0 || !r.RootExited || !r.TreeClosed || !r.IOJoined {
+				t.Fatalf("console child not closed: %+v run=%v close=%v", r, runErr, closeErr)
+			}
+		} else {
+			window, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetConsoleWindow").Call()
+			visible, _, _ := windows.NewLazySystemDLL("user32.dll").NewProc("IsWindowVisible").Call(window)
+			if _, err := fmt.Fprintf(os.Stdout, "%d %d\n", window, visible); err != nil {
+				t.Fatal(err)
+			}
+		}
+		os.Exit(0)
 	case "slot":
 		slotHelper(t, os.Getenv("DWARF_GITPROCESS_SLOT_MODE"))
 		os.Exit(0)
