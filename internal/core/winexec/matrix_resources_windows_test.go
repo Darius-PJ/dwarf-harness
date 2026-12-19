@@ -259,11 +259,28 @@ func TestDefenderResourceEvidence(t *testing.T) {
 					if ready.Digest != fmt.Sprintf("%x", expected) {
 						return fmt.Errorf("computed input/stdin/private-scratch digest differs: %+v", ready)
 					}
-					pids, err := testWaitLiveJob(r, 2)
+					pids, err := testWaitLiveJob(r, 3)
 					if err != nil {
 						return err
 					}
-					if !((pids[0] == r.pi.ProcessId && pids[1] == ready.PID) || (pids[1] == r.pi.ProcessId && pids[0] == ready.PID)) {
+					processes, err := testJobProcessSnapshot()
+					if err != nil {
+						return err
+					}
+					var rootFound, childFound bool
+					for _, pid := range pids {
+						switch pid {
+						case r.pi.ProcessId:
+							rootFound = true
+						case ready.PID:
+							childFound = true
+						default:
+							if err := testJobConsoleHost(processes, pid, r.pi.ProcessId, ready.PID); err != nil {
+								return err
+							}
+						}
+					}
+					if !rootFound || !childFound || ready.PID == r.pi.ProcessId {
 						return fmt.Errorf("resource PID is not the actual Job descendant: reported=%d native=%v", ready.PID, pids)
 					}
 					child, err := windows.OpenProcess(windows.PROCESS_QUERY_INFORMATION|windows.PROCESS_VM_READ|windows.SYNCHRONIZE, false, ready.PID)
@@ -398,7 +415,7 @@ func TestDefenderResourceEvidence(t *testing.T) {
 		if len(gaps) != 0 {
 			t.Fatalf("resource observer gaps: %v; native result=%+v error=%v", gaps, receipt, runErr)
 		}
-		if logical["work"].OrdinaryFiles != 1 || logical["work"].Bytes != 256 || receipt.Usage.TotalProcesses != 2 {
+		if logical["work"].OrdinaryFiles != 1 || logical["work"].Bytes != 256 || receipt.Usage.TotalProcesses != 3 {
 			t.Fatalf("declared real workload differs from observations: files=%+v native=%+v", logical, receipt.Usage)
 		}
 		if mode == "ordinary" {

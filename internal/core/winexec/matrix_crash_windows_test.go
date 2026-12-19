@@ -138,7 +138,7 @@ func TestSupervisorLossFenceMatrix(t *testing.T) {
 				t.FailNow()
 			}
 			if phase == "run_removed" {
-				if frame.Phase != "running-before-stop" || frame.Active != 3 || len(frame.PIDs) != 3 {
+				if frame.Phase != "running-before-stop" || frame.Active != 4 || len(frame.PIDs) != 4 {
 					t.Fatalf("former payload was not a real held tree: %+v", frame)
 				}
 				// These live observations must not retain natural-exit accounting.
@@ -173,7 +173,7 @@ func TestSupervisorLossFenceMatrix(t *testing.T) {
 					t.Fatalf("atomic suspended creation was not observed: %+v", frame)
 				}
 			case "resumed":
-				if len(frame.PIDs) != 3 || frame.Active != 3 || frame.Receipt.ResumedUTC.IsZero() {
+				if len(frame.PIDs) != 4 || frame.Active != 4 || frame.Receipt.ResumedUTC.IsZero() {
 					t.Fatalf("running root/child/grandchild not observed: %+v", frame)
 				}
 			case "tree_exited", "closed_fence":
@@ -303,7 +303,7 @@ func TestAmbiguousStopAndClosedFenceWriteFailure(t *testing.T) {
 		if !observedAll {
 			t.FailNow()
 		}
-		if frame.Phase != "resumed" || frame.Active != 3 || len(frame.PIDs) != 3 || frame.Job == 0 {
+		if frame.Phase != "resumed" || frame.Active != 4 || len(frame.PIDs) != 4 || frame.Job == 0 {
 			t.Fatalf("actual held tree not ready: %+v", frame)
 		}
 		if err := windows.DuplicateHandle(child.process, windows.Handle(frame.Job), windows.CurrentProcess(), &retained, 0, false, windows.DUPLICATE_SAME_ACCESS); err != nil {
@@ -336,7 +336,7 @@ func TestAmbiguousStopAndClosedFenceWriteFailure(t *testing.T) {
 			t.Logf("retained-Job post-kill: PID=%d parent=%d root=%d wait=%d waitError=%v exit=%#x exitError=%v Job=%+v queryError=%v", frame.PIDs[i], parents[i], frame.RootPID, state, waitErr, code, codeErr, accounting, accountErr)
 			allLive = allLive && waitErr == nil && state == uint32(windows.WAIT_TIMEOUT) && codeErr == nil && code == 259 // STILL_ACTIVE
 		}
-		if !allLive || accountErr != nil || accounting.Active != 3 {
+		if !allLive || accountErr != nil || accounting.Active != 4 {
 			t.Fatalf("retained native Job did not preserve the actual live tree: %+v %v", accounting, accountErr)
 		}
 		testQuarantinedReopen(t, root)

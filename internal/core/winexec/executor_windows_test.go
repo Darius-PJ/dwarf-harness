@@ -74,7 +74,7 @@ func TestPermittedInputAndBoundedOutput(t *testing.T) {
 			t.Fatalf("protected target changed: %q %v", b, err)
 		}
 	}
-	if receipt.Usage.TotalProcesses != 1 || receipt.CreatedUTC.IsZero() || receipt.ResumedUTC.IsZero() || receipt.ClosedUTC.IsZero() {
+	if receipt.Usage.TotalProcesses != 2 || receipt.CreatedUTC.IsZero() || receipt.ResumedUTC.IsZero() || receipt.ClosedUTC.IsZero() {
 		t.Fatalf("native process facts: %+v", receipt)
 	}
 	before := sha256.Sum256(append(append([]byte(nil), receipt.Stdout...), receipt.Stderr...))
@@ -182,18 +182,32 @@ func liveHeldDescendant(r *nativeRun) error {
 	if list.Count > uint32(len(list.IDs)) {
 		return fmt.Errorf("held descendant Job PID list: %+v", list)
 	}
-	var descendant uint32
+	processes, err := testJobProcessSnapshot()
+	if err != nil {
+		return err
+	}
+	descendant, err := descendantPID(r)
+	if err != nil {
+		return err
+	}
+	found := false
 	for _, pid := range list.IDs[:list.Count] {
 		if pid == uintptr(r.pi.ProcessId) {
 			continue
 		}
-		if pid == 0 || uint64(pid) > uint64(^uint32(0)) || descendant != 0 {
+		if pid == 0 || uint64(pid) > uint64(^uint32(0)) {
 			return fmt.Errorf("held descendant Job PID list: %+v", list)
 		}
-		descendant = uint32(pid)
+		if uint32(pid) == descendant {
+			found = true
+			continue
+		}
+		if err := testJobConsoleHost(processes, uint32(pid), r.pi.ProcessId, descendant); err != nil {
+			return err
+		}
 	}
-	if descendant == 0 {
-		return fmt.Errorf("held descendant missing from Job PID list: %+v", list)
+	if !found {
+		return fmt.Errorf("held descendant %d missing from Job PID list: %+v", descendant, list)
 	}
 	a, err := jobAccounting(r.job)
 	if err != nil {
@@ -212,6 +226,35 @@ func liveHeldDescendant(r *nativeRun) error {
 		err = errors.Join(err, fmt.Errorf("held descendant is not live: wait=%d", state))
 	}
 	return err
+}
+
+func testJobProcessSnapshot() (map[uint32]windows.ProcessEntry32, error) {
+	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return nil, err
+	}
+	processes := make(map[uint32]windows.ProcessEntry32)
+	entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
+	for err = windows.Process32First(snapshot, &entry); err == nil; err = windows.Process32Next(snapshot, &entry) {
+		processes[entry.ProcessID] = entry
+	}
+	if errors.Is(err, windows.ERROR_NO_MORE_FILES) {
+		err = nil
+	}
+	return processes, errors.Join(err, windows.CloseHandle(snapshot))
+}
+
+func testJobConsoleHost(processes map[uint32]windows.ProcessEntry32, pid, root, descendant uint32) error {
+	process, present := processes[pid]
+	if !present {
+		fmt.Printf("CONSOLE_HOST_RUNDOWN Job PID=%d absent from process snapshot; root=%d descendant=%d\n", pid, root, descendant)
+		return nil
+	}
+	image := windows.UTF16ToString(process.ExeFile[:])
+	if !strings.EqualFold(image, "conhost.exe") || (process.ParentProcessID != root && process.ParentProcessID != descendant) {
+		return fmt.Errorf("unexpected held Job process %d: image=%s parent=%d root=%d descendant=%d", pid, image, process.ParentProcessID, root, descendant)
+	}
+	return nil
 }
 
 func TestJobZeroWithObserverHandle(t *testing.T) {

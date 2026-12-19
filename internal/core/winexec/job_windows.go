@@ -181,7 +181,7 @@ func createSuspended(input, work string, r Request, sid *windows.SID, job window
 	startup.StdOutput = handles[1]
 	startup.StdErr = handles[2]
 	startup.ProcThreadAttributeList = attributes.List()
-	err = windows.CreateProcess(app, &command[0], nil, nil, true, windows.CREATE_SUSPENDED|windows.EXTENDED_STARTUPINFO_PRESENT|windows.CREATE_UNICODE_ENVIRONMENT|windows.DETACHED_PROCESS, &environment[0], cwd, &startup.StartupInfo, &pi)
+	err = windows.CreateProcess(app, &command[0], nil, nil, true, windows.CREATE_SUSPENDED|windows.EXTENDED_STARTUPINFO_PRESENT|windows.CREATE_UNICODE_ENVIRONMENT|windows.CREATE_NO_WINDOW, &environment[0], cwd, &startup.StartupInfo, &pi)
 	return pi, nativeError("CreateProcess", err)
 }
 

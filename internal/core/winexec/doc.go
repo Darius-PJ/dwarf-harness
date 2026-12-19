@@ -61,8 +61,9 @@
 //
 // Windows may rewrite LocalAppData and TEMP/TMP into the owned profile. The
 // environment otherwise contains native system paths, DWARF_WORK and explicitly
-// declared Variables. No ambient credentials, PATH, home, console or caller-
-// selected handles are inherited.
+// declared Variables. No ambient credentials, PATH, home or caller-selected
+// handles are inherited. The root has its own windowless console, whose host
+// runs inside the Job under the run's AppContainer token.
 // LPAC was rejected on the qualified host because its zero-capability Winsock
 // initialization failed with 10107 and broke the Go payload's ordinary file I/O.
 // There is no runtime LPAC fallback, capability expansion, or network exemption.

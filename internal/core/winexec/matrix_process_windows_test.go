@@ -18,6 +18,48 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func TestOrdinaryConsoleChildWindow(t *testing.T) {
+	t.Parallel()
+	switch os.Args[len(os.Args)-1] {
+	case "--winexec-console-root":
+		child := exec.Command(os.Args[0], "-test.run=^TestOrdinaryConsoleChildWindow$", "--", "--winexec-console-child")
+		child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if err := child.Run(); err != nil {
+			t.Fatal(err)
+		}
+		windows.ExitProcess(0)
+	case "--winexec-console-child":
+		hwnd, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetConsoleWindow").Call()
+		visible, _, _ := windows.NewLazySystemDLL("user32.dll").NewProc("IsWindowVisible").Call(hwnd)
+		if err := json.NewEncoder(os.Stdout).Encode(struct {
+			PID     int
+			Window  uintptr
+			Visible bool
+		}{os.Getpid(), hwnd, visible != 0}); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintln(os.Stderr, "console-child-stderr")
+		windows.ExitProcess(0)
+	}
+	e := testExecutor(t)
+	request := testRequest(t)
+	request.Args = []string{"-test.run=^TestOrdinaryConsoleChildWindow$", "--", "--winexec-console-root"}
+	receipt, err := e.Run(context.Background(), request)
+	assertReusable(t, receipt, err)
+	var report struct {
+		PID     int
+		Window  uintptr
+		Visible bool
+	}
+	if err := json.Unmarshal(receipt.Stdout, &report); err != nil || report.PID == 0 || report.PID == receipt.RootPID || string(receipt.Stderr) != "console-child-stderr\n" {
+		t.Fatalf("ordinary console child report: %+v error=%v stdout=%q stderr=%q", report, err, receipt.Stdout, receipt.Stderr)
+	}
+	if report.Visible {
+		t.Fatalf("ordinary console child opened a visible window: %+v", report)
+	}
+	t.Logf("ordinary console child PID=%d HWND=%d visible=%t; child exit 0 and tree closed", report.PID, report.Window, report.Visible)
+}
+
 type descendantProbe struct {
 	PID                               uint32
 	Protected                         protectedProbe

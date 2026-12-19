@@ -463,8 +463,9 @@
 // and staged files plus directory seeds must fit the profile's file count.
 // ErrNativeCapacity is a refusal before native admission, not a fallback;
 // Python's charge is known before Prepared, while Go's check follows its build.
-// Memory, process and aggregate user-CPU usage
-// at or above their native limit changes a nonpass reason to checks_native_limit.
+// Memory and aggregate user-CPU usage at or above their native limit, or process
+// usage strictly above its limit because the Job also counts the root's console
+// host, changes a nonpass reason to checks_native_limit.
 // These comparisons are best effort: commitment peaks are native counters,
 // TotalProcesses is cumulative rather than a denial count, and Job CPU kill may
 // overshoot. They neither prove a denial nor turn a nonpass into a pass.

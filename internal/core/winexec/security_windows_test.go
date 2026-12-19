@@ -319,7 +319,7 @@ func TestAppContainerJobAndSuspendOrder(t *testing.T) {
 	if !observed || observationErr != nil {
 		t.Fatalf("suspended native observation=%t: %v", observed, observationErr)
 	}
-	t.Logf("regular AppContainer zero capabilities, SID=%s, JOB_LIST, DETACHED_PROCESS, suspended controls read back; root and Job closed", receipt.ProfileSID)
+	t.Logf("regular AppContainer zero capabilities, SID=%s, JOB_LIST, CREATE_NO_WINDOW, suspended controls read back; root and Job closed", receipt.ProfileSID)
 }
 func TestProfileGrantBoundary(t *testing.T) {
 	t.Parallel()

@@ -293,7 +293,7 @@ func testWaitHeldTree(r *nativeRun) error {
 		// Both Go actors must finish their checked stdout writes before
 		// supervisor loss disconnects stdio. Native existence alone races startup.
 		if bytes.Count(out, []byte("held-ready\n")) == 2 {
-			_, err := testWaitLiveJob(r, 3)
+			_, err := testWaitLiveJob(r, 4)
 			return err
 		}
 		select {
@@ -473,7 +473,7 @@ func testWaitProcessCountProbe(r *nativeRun) error {
 			if probe.SpawnCode != uint32(windows.ERROR_NOT_ENOUGH_QUOTA) {
 				return fmt.Errorf("extra actual spawn was not quota denied: %+v", probe)
 			}
-			pids, err := testWaitLiveJob(r, 2)
+			pids, err := testWaitLiveJob(r, 3)
 			if err != nil {
 				return err
 			}
@@ -599,12 +599,12 @@ func TestNativeProcessLimitAndHostJobNesting(t *testing.T) {
 	if !testObserveFrameProcesses(t, frame, &handles) {
 		t.FailNow()
 	}
-	if frame.Phase != "count-ready" || frame.Active != 2 || len(frame.PIDs) != 2 {
+	if frame.Phase != "count-ready" || frame.Active != 3 || len(frame.PIDs) != 3 {
 		t.Fatalf("per-run limit was not exercised: %+v", frame)
 	}
 	pids, err := testJobPIDs(outer)
-	if err != nil || len(pids) != 3 {
-		t.Fatalf("outer Job did not retain supervisor/root/child: %v %v", pids, err)
+	if err != nil || len(pids) != 4 {
+		t.Fatalf("outer Job did not retain supervisor/root/console host/child: %v %v", pids, err)
 	}
 	for _, pid := range append(frame.PIDs, uint32(child.command.Process.Pid)) {
 		found := false
@@ -640,7 +640,7 @@ func TestNativeProcessLimitAndHostJobNesting(t *testing.T) {
 		t.Fatalf("supervisor exit: %v: %s", err, child.stderr.String())
 	}
 	child.waited = true
-	t.Logf("native per-run active limit=2 denied extra spawn with %d while outer active=3 below its unchanged limit=4", windows.ERROR_NOT_ENOUGH_QUOTA)
+	t.Logf("native per-run active limit=2 denied extra spawn with %d while outer active=4 includes the root's console host at its unchanged limit=4", windows.ERROR_NOT_ENOUGH_QUOTA)
 }
 
 func TestRequiredEnforcementUnavailable(t *testing.T) {

@@ -470,7 +470,7 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 		if s.finish.Outcome != "passed" && receipt.RootPID != 0 && receipt.UsageKnown &&
 			(receipt.Usage.User100ns >= uint64(request.Limits.UserCPU/(100*time.Nanosecond)) ||
 				receipt.Usage.PeakJobMemoryBytes >= request.Limits.JobCommitBytes ||
-				receipt.Usage.TotalProcesses >= request.Limits.Processes) {
+				receipt.Usage.TotalProcesses > request.Limits.Processes) {
 			s.finish.Reason = "checks_native_limit"
 		}
 	}
