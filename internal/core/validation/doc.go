@@ -482,6 +482,9 @@
 // DiagnosticText derives ordered Go diagnostics through the existing event
 // decoder and required results, or Python stderr in stream order, from detached
 // bodies without changing runner or gate outcomes.
+// The owner's pager and event check recognize Python finishes by the recorded
+// canary template digest: diagnostic shows stderr in stream order and events
+// shows the driver's records.
 //
 // For Go, successful build JSON is diagnostic stdout, never fed to the test reducer.
 // Failed-build JSON alone supplies that attempt's package start/terminal.

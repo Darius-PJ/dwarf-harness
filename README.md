@@ -67,13 +67,14 @@ when a later release is recorded.
 `/output` uses the latest output selector this view printed. An explicit selection
 is `/output {"sequence":N,"artifact":"diagnostic"}` (optional decoded-byte
 `offset`); `events`, `stderr` and `stdout` select individual artifacts. Text pages
-are at most 16 KiB. The derived `diagnostic` view preserves the reducer's order:
-failed-test/package output, stderr, then other events. Ordinary reads never reveal
-body text; explicit diagnostic auditing does not release an export seal. Missing,
-corrupt, deliberately collected and withheld bodies have distinct states. If any
-body the derived `diagnostic` view needs is withheld, collected, missing or
-corrupt, it shows none of them and names that body; `events` and `stderr` still
-show the other.
+are at most 16 KiB. For a failed Go check, `diagnostic` shows failed-test and
+package output, then `stderr`, then other events. For a Python check, `diagnostic`
+shows `stderr` in stream order, including tracebacks, and `events` shows the test
+driver's records. Ordinary reads never reveal body text; explicit diagnostic
+auditing does not release an export seal. Missing, corrupt, deliberately collected
+and withheld bodies have distinct states. If either body is unavailable,
+`diagnostic` shows neither and names the unavailable body. You can still select
+the other body directly. For example, if Python `events` is refused, select `stderr`.
 Private `argument`, `result` and `final` objects are not browsable through output.
 
 `/cause` repeats the last refusal this view printed. To read a recorded or live

@@ -2,6 +2,7 @@ package validation
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"strings"
 	"unicode/utf8"
 
@@ -24,9 +25,17 @@ type DiagnosticPageResult struct {
 
 type diagnosticPhase struct{ artifact, selection string }
 
+func pythonFinish(finish ledger.ValidationAttemptFinished) bool {
+	template, err := CanaryTemplate("python-unittest", 1)
+	return err == nil && finish.Canary.TemplateSHA256 == sha256.Sum256(template)
+}
+
 func diagnosticPhases(finish ledger.ValidationAttemptFinished, selector string) []diagnosticPhase {
 	if selector != "diagnostic" {
 		return []diagnosticPhase{{selector, "all"}}
+	}
+	if pythonFinish(finish) {
+		return []diagnosticPhase{{"stderr", "all"}}
 	}
 	if finish.Outcome == "passed" {
 		return []diagnosticPhase{{"events", "all"}, {"stderr", "all"}}
@@ -57,9 +66,10 @@ func diagnosticEventSource(body []byte, complete bool) ([]byte, int) {
 	return body, 0
 }
 
-// CheckDiagnosticEvents checks each concatenated events-text sequence in the
-// pager's release order before any fragment is released. The caller separately
-// checks the raw source and the other artifacts. check must not retain text.
+// CheckDiagnosticEvents validates the event stream and checks each sequence
+// of event text in the pager's release order. Python frames must decode even
+// for diagnostic, which releases only stderr. The caller separately checks
+// the raw source and the other artifacts. check must not retain text.
 func CheckDiagnosticEvents(finish ledger.ValidationAttemptFinished, selector string, body []byte, check func([]byte) error) error {
 	if !utf8.Valid(body) {
 		return ledger.ErrInvalid
@@ -69,6 +79,20 @@ func CheckDiagnosticEvents(finish ledger.ValidationAttemptFinished, selector str
 			body, _ = diagnosticEventSource(body, artifact.Complete)
 			break
 		}
+	}
+	if pythonFinish(finish) {
+		for line := range bytes.SplitSeq(body, []byte{'\n'}) {
+			if len(line) == 0 {
+				continue
+			}
+			if _, err := decodeUnittestFrame(line); err != nil {
+				return ledger.ErrInvalid
+			}
+		}
+		if selector == "events" {
+			return check(body)
+		}
+		return nil
 	}
 	failed := diagnosticFailures(finish)
 	// Decoded Output bytes cannot exceed their JSON source; reuse one buffer
@@ -99,7 +123,8 @@ func CheckDiagnosticEvents(finish ledger.ValidationAttemptFinished, selector str
 }
 
 // DiagnosticPage reads at most one verified artifact at a time and retains at
-// most 16 KiB of decoded text. read must verify and veto the whole source before
+// most 16 KiB of text. Python events show the recorded driver frames; Go events
+// show decoded output. read must verify and veto the whole source before
 // returning it. A malformed complete event line rejects the entire fragment.
 func DiagnosticPage(finish ledger.ValidationAttemptFinished, selector string, cursor DiagnosticCursor, read func(string) ([]byte, error)) (DiagnosticPageResult, error) {
 	phases := diagnosticPhases(finish, selector)
@@ -130,20 +155,27 @@ func DiagnosticPage(finish ledger.ValidationAttemptFinished, selector string, cu
 	if !utf8.Valid(body) {
 		return DiagnosticPageResult{}, ledger.ErrInvalid
 	}
+	pythonEvents := p.artifact == "events" && pythonFinish(finish)
 	if p.artifact == "events" {
 		body, result.TailBytes = diagnosticEventSource(body, artifact.Complete)
 		for line := range bytes.SplitSeq(body, []byte{'\n'}) {
-			if len(line) != 0 {
-				if _, err := decodeGoEvent(line); err != nil {
-					return DiagnosticPageResult{}, ledger.ErrInvalid
-				}
+			if len(line) == 0 {
+				continue
+			}
+			if pythonEvents {
+				_, err = decodeUnittestFrame(line)
+			} else {
+				_, err = decodeGoEvent(line)
+			}
+			if err != nil {
+				return DiagnosticPageResult{}, ledger.ErrInvalid
 			}
 		}
 	}
 	if cursor.SourceOffset > len(body) {
 		return DiagnosticPageResult{}, ledger.ErrInvalid
 	}
-	if p.artifact != "events" {
+	if p.artifact != "events" || pythonEvents {
 		start := cursor.SourceOffset + cursor.OutputOffset
 		if start > len(body) || start < len(body) && !utf8.RuneStart(body[start]) {
 			return DiagnosticPageResult{}, ledger.ErrInvalid

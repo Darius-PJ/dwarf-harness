@@ -71,6 +71,31 @@ func exported(t *testing.T, store BodyStore, selection launcher.InspectExport, d
 	return raw.Bytes(), lines
 }
 
+func TestExportPythonEvents(t *testing.T) {
+	t.Parallel()
+	store, events := pythonOutputFixture(t, false)
+	records := chapterRecords(t, savedStore{store.Colony(), store.LogDir(), store.Durable()})
+	selection := launcher.InspectExport{
+		Selector:   launcher.ExportSelector{Kind: "turn", ID: records[142].TurnID},
+		Bodies:     []launcher.ExportBodySelector{{SourceSequence: 143, Artifact: "events"}},
+		Diagnostic: true,
+	}
+	_, lines := exported(t, store, selection, true, cleanVeto)
+	var included *ledgerexport.Body
+	var data []byte
+	for _, line := range lines {
+		if b := line.Body; b != nil && b.SourceSequence == 143 && b.Status == "included" {
+			included = b
+		}
+		if line.Chunk != nil {
+			data = append(data, line.Chunk.Data...)
+		}
+	}
+	if included == nil || included.Encoding != "json" || string(data) != events {
+		t.Fatalf("Python events export: %+v, %d bytes", included, len(data))
+	}
+}
+
 func TestExportChosenBodiesAndDirectSupport(t *testing.T) {
 	t.Parallel()
 	events := "{\"Action\":\"output\",\"Output\":\"" + strings.Repeat("safe-output-", 4000) + "\\n\"}\n"

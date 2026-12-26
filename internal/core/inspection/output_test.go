@@ -13,6 +13,7 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/ledgerstore"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/validation"
 )
 
 type inspectionBodies struct {
@@ -21,6 +22,29 @@ type inspectionBodies struct {
 }
 
 func outputFixture(t *testing.T, chapter string, height, sequence uint64, events string, kinds ...string) (inspectionBodies, ledger.Digest) {
+	t.Helper()
+	return outputFixtureWithTemplate(t, chapter, height, sequence, events, nil, kinds...)
+}
+
+func pythonOutputFixture(t *testing.T, damaged bool) (inspectionBodies, string) {
+	t.Helper()
+	template, err := validation.CanaryTemplate("python-unittest", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := os.ReadFile("../validation/testdata/unittest/pass.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := string(stream)
+	if damaged {
+		events = strings.Replace(events, `"seq":15`, `"seq":"15"`, 1)
+	}
+	store, _ := outputFixtureWithTemplate(t, "f4/152", 378, 143, events, template, "events", "stderr")
+	return store, events
+}
+
+func outputFixtureWithTemplate(t *testing.T, chapter string, height, sequence uint64, events string, template []byte, kinds ...string) (inspectionBodies, ledger.Digest) {
 	t.Helper()
 	records := chapterRecords(t, savedChapter(t, chapter, height))
 	draft := records[sequence-1].Draft
@@ -38,20 +62,26 @@ func outputFixture(t *testing.T, chapter string, height, sequence uint64, events
 		bodies[digest] = []byte(entry.text)
 		artifacts = append(artifacts, ledger.ValidationArtifact{Kind: entry.kind, SHA256: digest, Bytes: int64(len(entry.text)), Complete: true})
 	}
+	setOutput := func(finish *ledger.ValidationAttemptFinished) {
+		finish.Artifacts = artifacts
+		if template != nil {
+			finish.Canary.TemplateSHA256 = sha256.Sum256(template)
+		}
+	}
 	var err error
 	if draft.Type == ledger.TypeValidationAttemptFinished {
 		finish, e := ledger.DecodeValidationAttemptFinished(draft.Payload)
 		if e != nil {
 			t.Fatal(e)
 		}
-		finish.Artifacts = artifacts
+		setOutput(&finish)
 		draft.Payload, err = finish.Encode()
 	} else {
 		finish, e := ledger.DecodeValidationMidTurnCheckFinished(draft.Payload)
 		if e != nil {
 			t.Fatal(e)
 		}
-		finish.Attempt.Artifacts = artifacts
+		setOutput(finish.Attempt)
 		draft.Payload, err = finish.Encode()
 	}
 	if err != nil {
@@ -130,6 +160,42 @@ func outputRows(t *testing.T, store BodyStore, selection launcher.InspectOutput,
 		}
 	}
 }
+
+func TestPythonOutput(t *testing.T) {
+	t.Parallel()
+	store, events := pythonOutputFixture(t, false)
+	selection := launcher.InspectOutput{Sequence: 143, Artifact: "diagnostic"}
+	rows := outputRows(t, store, selection, true, cleanVeto)
+	if len(rows) != 1 || rows[0].Output.Availability != "available" || rows[0].Text != "stderr-last\n" {
+		t.Fatalf("Python diagnostic: %+v", rows)
+	}
+	rows = outputRows(t, store, selection, true, func(_ ContentClass, body []byte) VetoResult {
+		if strings.Contains(string(body), "test_required.py::Case.test_a") {
+			return Match
+		}
+		return Clean
+	})
+	if len(rows) != 1 || rows[0].Output.Availability != "content_withheld" || rows[0].Output.Artifact != "events" || rows[0].Text != "" {
+		t.Fatalf("withheld Python events: %+v", rows)
+	}
+	selection.Artifact = "events"
+	rows = outputRows(t, store, selection, true, cleanVeto)
+	if len(rows) != 1 || rows[0].Output.Availability != "available" || rows[0].Text != events {
+		t.Fatalf("Python events: %+v", rows)
+	}
+
+	t.Run("damaged", func(t *testing.T) {
+		t.Parallel()
+		store, _ := pythonOutputFixture(t, true)
+		for _, kind := range []string{"events", "diagnostic"} {
+			rows := outputRows(t, store, launcher.InspectOutput{Sequence: 143, Artifact: kind}, true, cleanVeto)
+			if len(rows) != 1 || rows[0].Output.Availability != "unsupported_body" || rows[0].Text != "" {
+				t.Fatalf("%s with a damaged frame: %+v", kind, rows)
+			}
+		}
+	})
+}
+
 func TestOutputRetainedPagesAndBodyStates(t *testing.T) {
 	t.Parallel()
 	events := "{\"Action\":\"output\",\"Package\":\"example\",\"Output\":\"package-first\\n\"}\n"
