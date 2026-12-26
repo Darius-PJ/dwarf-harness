@@ -224,7 +224,7 @@ A go on a layer also schedules the On-trigger and Park tickets, and tickets of a
 
 **Intake during Release 1.** A new ticket joins Release 1 only if it blocks the exit test or fixes a money, credential or data-loss defect or a permission or sandbox bypass. Anything else goes On trigger with its symptom (D186).
 
-**Patching what real use shows.** When something misbehaves, export the ledger slice with ticket 151 and keep it in the private records. Open a fix ticket that states the symptom, and fix narrowly. An On-trigger ticket moves up when its symptom appears (D186).
+**Patching what real use shows.** When something misbehaves, export the ledger slice with ticket 151 and keep it in the private records. Open a fix ticket that states the symptom, and fix narrowly. An On-trigger ticket moves up when its symptom appears (D186). Open Release 1 patches: 157.
 
 ## Where the earlier single roadmap's steps went
 
