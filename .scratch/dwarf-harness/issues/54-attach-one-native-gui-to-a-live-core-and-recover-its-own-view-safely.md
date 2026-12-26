@@ -5,7 +5,7 @@ Type: task
 Published: 2026-10-06
 Spec: [DwarfHarness system specification](../spec.md)
 Roadmap capability: GUI-A/GUI-B plus security/accessibility foundations at first surface
-Blocked by: 31
+Blocked by: 31, 158
 
 ## What to build
 
@@ -62,3 +62,5 @@ Canonical sections (resolved through the parent specification’s reading map):
 2026-12-11 — Ticket [31](31-catch-up-two-terminal-views-while-keeping-live-text-ephemeral.md) is resolved. The draft, still `DraftVersion` 1, now also carries the `session.snapshot` operation (whole-row `SnapshotPart` responses at one `through_seq`) and the `cursor_gap` and `reattach_required` codes, the latter now the only text-stream end that asks a view to reattach; the freeze that criterion 7 requests covers them. Ticket 31 added no `session.close`, so a closed view's wait tokens, pending waits and text subscriptions stay until its connection closes; this ticket adds the operation if the app needs it. Two known issues from ticket 31 fall to this ticket's several-view work: a view whose concurrent requests exceed the host's response reserve while its streams are backed up is still disconnected (a terminal recovers with `/reconnect`), and a connection holding 64 or more standing requests, waits and streams gets no stream output at all, without being closed, far beyond D185's declared workload. The criteria and blockers are unchanged.
 
 2026-12-18 — Ticket [151](151-see-and-troubleshoot-from-the-terminal.md) is resolved. The draft, still `DraftVersion` 1, now also carries ten owner inspection operations on the authenticated owner connection, outside the Session command union and bound by no F7-30 record: `inspect.timeline`, `inspect.output`, `inspect.cause`, `inspect.spend`, `inspect.tasks`, `inspect.storage`, `inspect.export`, `inspect.next`, `inspect.close` and `inspect.diagnostic`, with their closed page rows, the export page's chunks and the codec's check that refuses local paths and text in an ordinary page. It also carries optional scope, route, credential-scope and operation members on `Response.refusal` and an optional `live_in_host` member on a checks cause. The freeze that criterion 7 requests covers them with the rest of the draft. The export file's format, `ledger-export`, is a separate Draft in `contract/ledgerexport`. The criteria and blockers are unchanged.
+
+2026-12-26 — By the owner's decision this ticket now also waits for ticket [158](158-show-names-and-plain-messages-in-the-terminal-and-keep-ids-one-command-away.md), which adds the agents' names to the launcher protocol before this ticket requests its freeze. Its blocker was 31; they are now 31 and 158. The freeze that criterion 7 requests covers that addition with the rest of the draft. No criterion changes.

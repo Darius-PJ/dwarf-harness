@@ -349,7 +349,7 @@ C7's staged lifecycle surface must expose the same durable, versioned creation d
 **Output and functionality**
 
 - Scrollback output, no alternate screen, glyph map or full-screen renderer. The Dwarf Fortress-style presentation belongs only to the GUI.
-- Concurrent turn output is appended in arrival order; each displayed line carries its bound agent/context/turn identity (short IDs), and new owner input names or selects a context. Events remain bound to their originating turn regardless of the view's current selection (§4.2).
+- Concurrent turn output is appended in arrival order; each displayed line names its bound agent and context, with the agent, context and turn IDs available on request and a log format that keeps the short-ID lines for scripts (D205; short IDs only, until ticket 158 lands), and new owner input names or selects a context. Events remain bound to their originating turn regardless of the view's current selection (§4.2).
 - Color only for terminal output when `NO_COLOR` is unset ([NO_COLOR](https://no-color.org/)); enable Windows virtual-terminal processing first ([SetConsoleMode](https://learn.microsoft.com/en-us/windows/console/setconsolemode)).
 - Go's Windows console path uses `WriteConsole` with UTF-16 conversion ([source](https://github.com/golang/go/blob/master/src/internal/poll/fd_windows.go)).
 - Approvals accept a short line; router notices offer numbered choices. Workflow editing/execution, agents, cloning, skills and session spawning remain available through textual commands. GUI-only presentation does not mean GUI-only harness features.

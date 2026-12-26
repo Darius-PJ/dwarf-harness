@@ -139,3 +139,5 @@ Canonical sections (resolved through the parent specification’s reading map):
 2026-12-18 — Consolidation cross-link: Ticket [155](155-give-a-tasks-context-the-scratch-its-agents-file-tools-need.md) gives a task's context the scratch its agent's file tools need, and joined Release 1 after this ticket closed (D200). No production path created such a scratch, so the owner's exit test waits for that ticket. Ticket 155 adds no blocker or criterion to this ticket.
 
 2026-12-26 — Consolidation cross-link: ticket [157](157-show-a-python-checks-output-through-the-owners-output-view.md) fixes how the owner's output view reads a Python check's output. It adds no blocker or criterion to this ticket.
+
+2026-12-26 — Consolidation cross-link: tickets [158](158-show-names-and-plain-messages-in-the-terminal-and-keep-ids-one-command-away.md) (names and plain messages) and [159](159-land-a-contexts-change-from-the-terminal-with-one-command.md) (`/land`) build on this ticket. They add no blocker or criterion to it.
