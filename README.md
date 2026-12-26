@@ -12,7 +12,7 @@ The aim is a colony that can deliver real work without giving up private context
 
 DwarfHarness is pre-release. Nothing has been released. The `dwarf-harness` host and terminal program can create and configure a colony through explicit owner review and approval; the native GUI does not exist. This repository holds the contract packages, part of Core and of Undercurrent, the terminal program, a Go dependency resolver and the development tools, each tested on its own.
 
-Release 1's exit test passed on Windows, and the owner recorded the pass on 2026-12-26, so real work on his repositories may begin (see the [release tiers](docs/ROADMAPS.md#release-tiers)). Later containment and layer-release gates still apply. Each step's status is on the [status board](docs/ROADMAPS.md#status-board).
+Release 1's exit test passed on Windows, and the owner recorded the pass on 2026-12-26, so real work on his repositories may begin (see the [release tiers](docs/ROADMAPS.md#release-tiers)). The test ran on a copy of one of them, with a small standard-library unittest check added; pytest suites are not supported yet. Later containment and layer-release gates still apply. Each step's status is on the [status board](docs/ROADMAPS.md#status-board).
 
 Setup and terminal turns are separate operations. Setup never starts a turn or sends a model request. The owner's Release 1 exit test ran turns on OpenAI through this program (17 model calls). An earlier owner-authorized live drill ran one tool turn through Core's Session in a test driver (`gpt-6-luna`; two calls; one tool). Anthropic has run only against loopback. The program proves neither step C3's exit nor any capacity, latency or isolation figure.
 
