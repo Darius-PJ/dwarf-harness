@@ -159,7 +159,7 @@ func TestPlainFailedLandingOutput(t *testing.T) {
 	builder.turn = uuid.UUID{}
 	r.promotionStatus(job{ids: builder, command: session.Command{Arguments: session.PromotionStatus{}}}, []session.PromotionView{view})
 	outputID := uuid.NewV7()
-	row := launcher.TimelineRow{Kind: "cause", Sequence: 74, AgentID: builder.agent, ContextID: builder.context, RequestID: request, ValidationID: validation, AttemptID: attempt, CheckName: "unit", Status: "failed", Cause: &launcher.InspectionCause{Class: "refused", Code: "required_check_failed", Evidence: "recorded"}}
+	row := launcher.TimelineRow{Kind: "cause", Purpose: "validation", Sequence: 74, AgentID: builder.agent, ContextID: builder.context, RequestID: request, ValidationID: validation, AttemptID: attempt, CheckName: "unit", Status: "failed", Cause: &launcher.InspectionCause{Class: "refused", Code: "required_failed", Evidence: "recorded"}}
 	diagnostic := false
 	r.connection.Inspector = inspectionPeer(t, func(req launcher.Request) any {
 		page := launcher.InspectionPage{QueryID: outputID, Mode: "diagnostic", ThroughSequence: 81}
@@ -172,7 +172,10 @@ func TestPlainFailedLandingOutput(t *testing.T) {
 				t.Errorf("wrong history: %+v", q)
 			}
 			page.QueryID = uuid.NewV7()
-			page.Rows = []launcher.TimelineRow{row, {Kind: "cause", Sequence: 81, RequestID: request, ValidationID: validation, Cause: row.Cause}}
+			page.Rows = []launcher.TimelineRow{row, {
+				Kind: "cause", Purpose: "landing", Sequence: 81, RequestID: request, ValidationID: validation,
+				Cause: &launcher.InspectionCause{Class: "refused", Code: "required_check_failed", Evidence: "recorded"},
+			}}
 			return page
 		case launcher.InspectOutput:
 			if q.Sequence != 74 || q.Artifact != "diagnostic" {
@@ -200,6 +203,10 @@ func TestPlainFailedLandingOutput(t *testing.T) {
 	r.liveText(scout, "another agent\n")
 	out.Reset()
 	inspectLine(t, r, "/diagnostic on")
+	inspectLine(t, r, "/cause @1")
+	if got := out.String(); !strings.Contains(got, "required test") || strings.Count(got, "/output @") != 2 || strings.Contains(got, "/reconnect") {
+		t.Fatalf("check and landing should both point to output: %s", got)
+	}
 	inspectLine(t, r, "/output @1")
 	inspectLine(t, r, "/more")
 	got := out.String()

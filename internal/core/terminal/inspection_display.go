@@ -175,6 +175,21 @@ func rowMessage(row launcher.TimelineRow, origin message) message {
 	return m
 }
 
+func (r *runner) checkCauseAdvice(code string, n uint64, m message) string {
+	output := m.canReadOutput()
+	if advice := r.checkAdvice(code, n, output); advice != "" {
+		return advice
+	}
+	text := "The check didn't pass."
+	if code == "required_failed" {
+		text = "A required test failed."
+	}
+	if output {
+		return text + " For output: " + r.outputCommand(n) + "."
+	}
+	return text + fmt.Sprintf(" See /timeline @%d.", n)
+}
+
 func (r *runner) inspectionRow(row launcher.TimelineRow, page launcher.InspectionPage, origin message) {
 	m := rowMessage(row, origin)
 	m.id("query_id", page.QueryID)
@@ -202,10 +217,14 @@ func (r *runner) inspectionRow(row launcher.TimelineRow, page launcher.Inspectio
 			code = "checks_native_quarantined_live"
 		}
 		text = "cause " + escape(causeFields(row)) + "; "
+		// Landing and mid-turn endings can carry the same validation ID.
+		check := row.ValidationID != (uuid.UUID{}) && c.Evidence != "live" && (row.Purpose == "validation" || row.Purpose == "")
 		if row.Withheld != "" {
 			text += r.inspectionAdvice(row.Withheld, n, m)
 		} else if _, known := inspectionCauses[code]; known {
 			text += r.inspectionAdvice(code, n, m)
+		} else if check {
+			text += r.checkCauseAdvice(code, n, m)
 		} else if _, known := PromotionCauseFor(code); known {
 			text += r.landingAdvice(code, n, m)
 		} else {
