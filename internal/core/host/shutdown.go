@@ -104,7 +104,11 @@ func Shutdown(dir string, output io.Writer, format terminal.Format) int {
 		if errors.As(err, &failure) {
 			code = failure.Code
 		}
-		_ = terminal.WriteConnectionFailure(output, format, code)
+		if format == terminal.Plain && code == "no_host" {
+			_, _ = io.WriteString(output, "DwarfHarness: No host is running, so there's nothing to stop.\n")
+		} else {
+			_ = terminal.WriteConnectionFailure(output, format, code)
+		}
 		return 1
 	}
 	control, err := Connect(dir)

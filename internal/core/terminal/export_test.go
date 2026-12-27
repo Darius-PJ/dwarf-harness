@@ -104,16 +104,16 @@ func inspectionPeer(t *testing.T, respond func(launcher.Request) any) *launcherc
 			request := message.(launcher.Request)
 			var result any
 			switch request.Operation {
-			case "session.events":
-				// Opening-only transcript: keep the event read in flight
-				// until the view detaches. Other requests can still finish.
-				continue
 			case "host.status":
 				result = launcher.HostStatusResult{HostID: welcome.HostID, ColonyID: colony, State: "ready", LifecycleRevision: 3}
 			case "inspect.close":
 				result = launcher.EmptyResult{}
 			default:
 				result = respond(request)
+				if request.Operation == "session.events" && result == nil {
+					// Hold the next page until detach. Other reads can finish.
+					continue
+				}
 				if result == nil {
 					return
 				}

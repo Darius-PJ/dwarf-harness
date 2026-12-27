@@ -75,9 +75,10 @@ to read content.
 
 `Scout, Work says:` marks agent text. `Scout, Work:` marks a report about
 the work. A tool's path is what the agent requested, not proof of what
-changed. A long line can wrap in a narrow window. The wrapped part has no
-label; a new message begins only where a label starts a line. There is no
-color or separate screen. Live text is not a recorded answer. If it ends
+changed. In a narrow window, long lines wrap without a new label. Wrapped
+agent text can look like the start of a new message. Widen the window to
+check where the line begins. There is no color or separate screen.
+Live text is not a recorded answer. If it ends
 with the exact nonempty answer, the window doesn't repeat it. Otherwise
 it shows the whole recorded answer; `/final` asks for it again.
 

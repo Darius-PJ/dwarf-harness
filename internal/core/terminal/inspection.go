@@ -653,7 +653,11 @@ func (r *runner) inspectHelp() {
 	help("ordinary export gives every coarse sealed record only its coarse row, with no descriptors and no payload-derived support; diagnostic export is an explicit owner audit; the credential veto applies to exported row payloads and chosen bodies")
 	help("export pulls bounded chunks to a new file outside colony storage; never overwrite, rename or delete; footer required; disconnect or failure leaves an incomplete file; success requires prefix Sync, footer validation, final Sync and Close")
 	help("choose a private output directory; Windows privacy depends on its inherited ACLs; resident-credential veto cannot recognize revoked/released or never-held secrets")
-	help(`/cause repeats the last refusal this view printed; /cause {"turn|tool|paid|landing|command":"UUID"} reads a cause with recorded, live or not_recorded evidence`)
+	cause := `/cause {"turn|tool|paid|landing|command":"UUID"} reads a cause with recorded, live or not_recorded evidence`
+	if r.cfg.Format == Log {
+		cause = "/cause repeats the last refusal this view printed; " + cause
+	}
+	help(cause)
 	help(`/spend [{"agent_id":"UUID|all","from":"TIME","until":"TIME"}] defaults to every agent and the whole history; USD microdollars group by origin agent, sealed provider and UTC admission day; later results through the fixed height update that admission bucket; holds are listed apart`)
 	help("spend follows Core exactly: unresolved held attempts keep their full maximum; an unsupported correction preserves established cost and the existing hold state; unknown attempts are shown even without a hold; at most 8192 selected attempts, otherwise shorten the range; totals appear only after the scan finishes")
 	help(`/tasks [{"agent_id":"UUID"}] uses the selected agent and the unchanged owner evaluator; /more stays at the same head; task_facts_stale means run /tasks again; /service and /outages keep their meanings`)

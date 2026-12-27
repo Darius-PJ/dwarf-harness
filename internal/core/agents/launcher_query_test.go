@@ -2,6 +2,7 @@ package agents_test
 
 import (
 	"net/http"
+	"sync"
 	"testing"
 	"uuid"
 
@@ -22,6 +23,8 @@ func TestLauncherSessionList(t *testing.T) {
 		case <-r.Context().Done():
 		}
 	}, 4<<20)
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock)
 	stop, _, _, _ := startTerminalHost(t, ctx, fixture)
 	h := openTerminalView(t, ctx, fixture, false, false)
 	h.ready(t)
@@ -56,7 +59,7 @@ func TestLauncherSessionList(t *testing.T) {
 		}
 	}
 	check(0, "0")
-	close(release)
+	unblock()
 	h.wait(t, 0, viewLabel(first.AgentID, first.ContextID, turn), "event turn.failed")
 	spend, err := h.client.Spend(ctx, launcher.InspectSpend{AgentID: first.AgentID}, nil)
 	if err != nil {

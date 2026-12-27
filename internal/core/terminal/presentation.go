@@ -310,13 +310,26 @@ func (r *runner) serviceProblem(m message, spec ledger.ServiceCauseSpec, phase s
 	case "join":
 		prefix = "This outage affects this agent: "
 	}
-	if phase == "pending" && !strings.Contains(cause, command) {
+	if phase == "pending" && spec.Code != "unreachable" && !strings.Contains(cause, command) {
 		cause += " See " + command + " before new work."
 	}
 	if phase != "pending" && spec.Code != "unreachable" {
 		cause += " Work wasn't resent."
 	}
 	r.report(m, prefix+cause)
+}
+
+// The outage notice and the affected agent's service update can arrive in
+// either order. Only a successful passive report counts, never a queued read.
+func (r *runner) repeatedOutage(id outageJoin) bool {
+	if r.shownOutages == nil {
+		r.shownOutages = make(map[outageJoin]bool)
+	}
+	if r.shownOutages[id] {
+		return true
+	}
+	r.shownOutages[id] = true
+	return false
 }
 
 func (r *runner) service(v session.ServiceView, explicit bool) {
@@ -326,6 +339,9 @@ func (r *runner) service(v session.ServiceView, explicit bool) {
 		rows  []session.ServiceCauseView
 	}{{"lost", v.Active}, {"pending", v.Pending}, {"unsupported", v.Unsupported}} {
 		for _, c := range group.rows {
+			if !explicit && group.phase == "lost" && r.repeatedOutage(outageJoin{c.OutageID, v.AgentID, c.Generation}) {
+				continue
+			}
 			m := message{ids: ids, record: v.ThroughSequence}
 			m.id("cause_id", c.CauseID)
 			m.id("outage_id", c.OutageID)
@@ -377,6 +393,12 @@ func (r *runner) outages(j job, list outageListing) {
 		}
 		if row.Unsupported {
 			phase = "unsupported"
+		}
+		id := outageJoin{row.OutageID, row.AgentID, row.Generation}
+		if phase == "inactive" || phase == "ended" {
+			delete(r.shownOutages, id)
+		} else if j.notice.Data != nil && phase != "unsupported" && r.repeatedOutage(id) {
+			continue
 		}
 		if phase == "inactive" {
 			command := r.serviceCommand(&m)

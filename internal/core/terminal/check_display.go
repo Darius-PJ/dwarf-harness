@@ -127,11 +127,76 @@ func checkOutcome(outcome string) string {
 }
 
 func testName(node ledger.ValidationRequiredResult) string {
-	return quoteValue(node.Package) + " " + quoteValue(node.Name)
+	if node.Package != "." {
+		return quoteValue(node.Package) + " " + quoteValue(node.Name)
+	}
+	if file, test, ok := strings.Cut(node.Name, "::"); ok {
+		return quoteValue(file) + " " + quoteValue(test)
+	}
+	return quoteValue(node.Name)
 }
 
 func moreTests(count int, n uint64) string {
 	return quantity(int64(count), "more test result isn't listed.", "more test results aren't listed.") + fmt.Sprintf(" See /timeline @%d.", n)
+}
+
+type validationUpdate struct {
+	origin message
+	view   session.ValidationView
+}
+
+func withheldEnding(v session.ValidationView) bool {
+	if v.Visibility != "released" {
+		switch v.State {
+		case "finished", "interrupted", "cancelled", "unavailable", "recovery_pending":
+			return true
+		}
+	}
+	return false
+}
+
+// Only passive updates can wait for a landing. Explicit reads always answer
+// immediately, and released check results keep their own report.
+func (r *runner) observeValidation(m message, v session.ValidationView, snapshot bool) {
+	if r.cfg.Format == Plain && (!snapshot || withheldEnding(v)) {
+		ids := lineIDs{agent: m.ids.agent, context: m.ids.context}
+		if j := r.queuePromotionStatus(ids, uuid.UUID{}, true); j != nil {
+			// Even if we joined an opening read, a quick success must speak
+			// for its check. Don't retain a released report's check bodies.
+			j.promotionChanged = true
+			view := session.ValidationView{ValidationID: v.ValidationID, Visibility: v.Visibility, State: v.State}
+			j.validations = append(j.validations, validationUpdate{m, view})
+			if withheldEnding(v) {
+				return
+			}
+		}
+	}
+	r.validation(m, v, snapshot)
+}
+
+func (r *runner) flushLandingChecks() {
+	if r.running != nil {
+		r.unpairedChecks(r.running.validations, nil)
+	}
+	for i := range r.pending {
+		r.unpairedChecks(r.pending[i].validations, nil)
+	}
+}
+
+// Only an unreleased live landing can stand in for an unnamed validation.
+// Otherwise require an exact match. A failed read has no matches.
+func (r *runner) unpairedChecks(checks []validationUpdate, views []session.PromotionView) {
+	for _, check := range checks {
+		if !withheldEnding(check.view) {
+			continue
+		}
+		if !slices.ContainsFunc(views, func(v session.PromotionView) bool {
+			return landingPending(v) && v.Visibility != "released" ||
+				v.ValidationID != (uuid.UUID{}) && v.ValidationID == check.view.ValidationID
+		}) {
+			r.validation(check.origin, check.view, false)
+		}
+	}
 }
 
 func (r *runner) validation(m message, v session.ValidationView, opening bool) {
@@ -164,8 +229,7 @@ func (r *runner) validation(m message, v session.ValidationView, opening bool) {
 		text = fmt.Sprintf("Checks haven't ended. See /timeline @%d.", n)
 	}
 	if v.Visibility != "released" {
-		switch v.State {
-		case "finished", "interrupted", "cancelled", "unavailable", "recovery_pending":
+		if withheldEnding(v) {
 			text += fmt.Sprintf(" Check details are withheld; this isn't permission to land. See /timeline @%d.", n)
 		}
 		r.report(m, text)

@@ -1,6 +1,8 @@
 package terminal
 
 import (
+	"context"
+	"io"
 	"strings"
 	"testing"
 	"uuid"
@@ -10,12 +12,29 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
 )
 
-func TestPlainLandingOutcome(t *testing.T) {
-	t.Parallel()
+// Let the first status read reach the peer before it advances the ledger.
+// The event page and both status replies go through the real framed client.
+type landingSession struct {
+	session.Session
+	opened <-chan struct{}
+}
+
+func (s landingSession) Since(ctx context.Context, after uint64, limit int) (session.EventPage, error) {
+	select {
+	case <-s.opened:
+		return s.Session.Since(ctx, after, limit)
+	case <-ctx.Done():
+		return session.EventPage{}, ctx.Err()
+	}
+}
+
+func landingTranscript(t *testing.T, opening, update []launcher.PromotionView, checks ...launcher.ValidationView) string {
+	t.Helper()
 	row := launcher.SessionRow{AgentID: uuid.NewV7(), AgentName: "Builder", SessionID: uuid.NewV7(), ContextID: uuid.NewV7(), Title: "Work"}
-	check := launcher.ValidationCheckView{CheckID: "unit", Outcome: "failed", Nodes: []launcher.ValidationNode{{Package: "test_starter.py", Name: "StarterTest.test_answer_is_42", Outcome: "failed"}}}
-	rejected := launcher.PromotionView{RequestID: uuid.NewV7(), WorkspaceID: uuid.NewV7(), ValidationID: uuid.NewV7(), State: "rejected", Phase: "terminal", Reason: "required_check_failed", Visibility: "released", Checks: []launcher.ValidationCheckView{check}, ThroughSequence: 81}
-	pending := launcher.PromotionView{RequestID: uuid.NewV7(), WorkspaceID: uuid.NewV7(), State: "pending", Phase: "recovery_pending", Reason: "finalization_pending", Visibility: "sealed", Checks: []launcher.ValidationCheckView{}, ThroughSequence: 81}
+	input, finish := io.Pipe()
+	defer input.Close()
+	opened := make(chan struct{})
+	advanced := false
 	peer := inspectionPeer(t, func(req launcher.Request) any {
 		switch req.Operation {
 		case "session.snapshot":
@@ -24,26 +43,60 @@ func TestPlainLandingOutcome(t *testing.T) {
 				View: launcher.ContextView{ContextID: row.ContextID, Revision: 1, ThroughSeq: 81, Turns: []launcher.TurnView{}}, Validations: []launcher.ValidationView{},
 			}}}
 		case "promotion.status":
-			return launcher.PromotionStatusResult{Views: []launcher.PromotionView{rejected, pending}}
+			if !advanced {
+				close(opened)
+				return launcher.PromotionStatusResult{Views: opening}
+			}
+			return launcher.PromotionStatusResult{Views: update}
+		case "session.events":
+			if advanced {
+				// The page has been applied. EOF drains any read it caused.
+				finish.Close()
+				return nil
+			}
+			advanced = true
+			page := launcher.EventPage{ThroughSeq: update[0].ThroughSequence, Token: uuid.NewV7(), Events: []launcher.Event{}}
+			for i, v := range checks {
+				page.Events = append(page.Events, launcher.Event{Sequence: int64(82 + i), Type: "validation.request_ended", AgentID: row.AgentID, SessionID: row.SessionID, ContextID: row.ContextID, Data: v})
+			}
+			return page
 		default:
 			t.Error("unexpected operation", req.Operation)
 			return nil
 		}
 	})
-	a := Agent{AgentID: row.AgentID, Name: row.AgentName, SessionID: row.SessionID, Contexts: []Context{{ContextID: row.ContextID, Title: row.Title}}, Session: peer.Open([]launcher.SessionRow{row})}
+	a := Agent{AgentID: row.AgentID, Name: row.AgentName, SessionID: row.SessionID, Contexts: []Context{{ContextID: row.ContextID, Title: row.Title}}, Session: landingSession{peer.Open([]launcher.SessionRow{row}), opened}}
 	var out strings.Builder
-	cfg := Config{Format: Plain, Input: strings.NewReader("/quit\n"), Output: &out, Connection: Connection{HostID: peer.Welcome.HostID, Agents: []Agent{a}, Inspector: peer}}
+	cfg := Config{Format: Plain, Input: input, Output: &out, Connection: Connection{HostID: peer.Welcome.HostID, Agents: []Agent{a}, Inspector: peer, Done: peer.Done(), Err: peer.Err}}
 	if err := Run(t.Context(), cfg); err != nil {
 		t.Fatal(err)
 	}
-	got := out.String()
+	for _, id := range []uuid.UUID{a.AgentID, a.SessionID, row.ContextID, update[0].RequestID, update[0].ValidationID} {
+		if strings.Contains(out.String(), id.String()) {
+			t.Fatalf("ordinary report leaked an ID: %s", &out)
+		}
+	}
+	return out.String()
+}
+
+func TestPlainLandingOutcome(t *testing.T) {
+	t.Parallel()
+	check := launcher.ValidationCheckView{CheckID: "unit", Outcome: "failed", Nodes: []launcher.ValidationNode{{Package: ".", Name: "dwarf_starter/test_starter.py::StarterTest.test_answer_is_42", Outcome: "failed"}}}
+	rejected := launcher.PromotionView{RequestID: uuid.NewV7(), WorkspaceID: uuid.NewV7(), ValidationID: uuid.NewV7(), State: "rejected", Phase: "terminal", Reason: "required_check_failed", Visibility: "released", Checks: []launcher.ValidationCheckView{check}, ThroughSequence: 81}
+	pending := launcher.PromotionView{RequestID: uuid.NewV7(), WorkspaceID: uuid.NewV7(), State: "pending", Phase: "recovery_pending", Reason: "finalization_pending", Visibility: "sealed", Checks: []launcher.ValidationCheckView{}, ThroughSequence: 81}
+	ending := launcher.PromotionView{RequestID: pending.RequestID, ValidationID: uuid.NewV7(), State: "accepted", Phase: "terminal", Visibility: "released", Checks: []launcher.ValidationCheckView{}, ThroughSequence: 83}
+	got := landingTranscript(t, []launcher.PromotionView{rejected, pending}, []launcher.PromotionView{ending}, launcher.ValidationView{ValidationID: ending.ValidationID, State: "finished", Visibility: "sealed"})
+	before, _, landed := strings.Cut(got, "Builder, Work: LANDED:")
+	if !landed || strings.Count(got, "Builder, Work: LANDED:") != 1 || strings.Contains(got, "Checks ended") {
+		t.Fatalf("missing or repeated result for the current landing: %s", got)
+	}
 	failed, uncertain := false, false
-	for line := range strings.Lines(got) {
+	for line := range strings.Lines(before) {
 		if !strings.HasPrefix(line, "Builder, Work:") {
 			continue
 		}
 		if strings.Contains(line, "NOT LANDED") {
-			failed = strings.Contains(line, "test_starter.py StarterTest.test_answer_is_42")
+			failed = strings.HasPrefix(line, "Builder, Work: another landing of this context ended: NOT LANDED:") && strings.Contains(line, "failed: dwarf_starter/test_starter.py StarterTest.test_answer_is_42")
 		} else if strings.Contains(line, "main") && strings.Contains(line, "unknown") {
 			uncertain = true
 		}
@@ -51,10 +104,33 @@ func TestPlainLandingOutcome(t *testing.T) {
 	if strings.Count(got, "NOT LANDED") != 1 || !failed || !uncertain || !strings.Contains(got, "/output @") {
 		t.Fatalf("missing or confused landing outcomes: %s", got)
 	}
-	for _, id := range []uuid.UUID{a.AgentID, a.SessionID, row.ContextID, rejected.RequestID, rejected.WorkspaceID, rejected.ValidationID, pending.RequestID} {
+	for _, id := range []uuid.UUID{rejected.RequestID, rejected.WorkspaceID, rejected.ValidationID, pending.WorkspaceID} {
 		if strings.Contains(got, id.String()) {
 			t.Fatalf("ordinary report leaked an ID: %s", got)
 		}
+	}
+
+	// If the old failure was already visible, starting a second landing
+	// doesn't repeat it. That landing's released ID can't explain a
+	// different check's withheld ending.
+	old := rejected
+	old.ThroughSequence = 83
+	live := ending
+	live.State, live.Phase = "pending", "ready"
+	got = landingTranscript(t, []launcher.PromotionView{rejected}, []launcher.PromotionView{old, live}, launcher.ValidationView{ValidationID: uuid.NewV7(), State: "finished", Visibility: "sealed"})
+	if strings.Count(got, "NOT LANDED") != 1 || !strings.Contains(got, "Builder, Work: NOT LANDED:") || !strings.Contains(got, "waiting for the final landing decision") || !strings.Contains(got, "withheld") {
+		t.Fatalf("repeated the old failure or hid an unrelated check: %s", got)
+	}
+}
+
+func TestPlainLandingFromAnotherWindow(t *testing.T) {
+	t.Parallel()
+	ending := launcher.PromotionView{RequestID: uuid.NewV7(), ValidationID: uuid.NewV7(), State: "accepted", Phase: "terminal", Visibility: "released", Checks: []launcher.ValidationCheckView{}, ThroughSequence: 84}
+	got := landingTranscript(t, []launcher.PromotionView{}, []launcher.PromotionView{ending},
+		launcher.ValidationView{ValidationID: ending.ValidationID, State: "finished", Visibility: "sealed"},
+		launcher.ValidationView{ValidationID: uuid.NewV7(), State: "cancelled", Visibility: "sealed"})
+	if strings.Count(got, "Builder, Work: LANDED:") != 1 || strings.Contains(got, "Checks ended") || !strings.Contains(got, "cancelled") || strings.Count(got, "withheld") != 1 {
+		t.Fatalf("expected the landing and only the unrelated check notice: %s", got)
 	}
 }
 
@@ -213,7 +289,14 @@ func TestPlainOutageServiceCommand(t *testing.T) {
 	t.Parallel()
 	r, out, scout, _ := plainWindow()
 	r.line("/context Builder/General work")
-	r.outages(job{}, outageListing{page: session.ServiceOutagePage{Rows: []session.ServiceOutageRow{{AgentID: scout.agent, Active: true, Cause: ledger.ServiceCauseSpec{Code: "rate_limited"}}}}})
+	id := uuid.NewV7()
+	cause := ledger.ServiceCauseSpec{Code: "rate_limited"}
+	r.outages(job{notice: session.Event{Data: ledger.RuntimeServiceOutageNotice{OutageID: id}}}, outageListing{page: session.ServiceOutagePage{Rows: []session.ServiceOutageRow{{AgentID: scout.agent, Active: true, OutageID: id, Generation: 1, Cause: cause}}}})
+	service := session.ServiceView{AgentID: scout.agent, Active: []session.ServiceCauseView{{OutageID: id, Generation: 1, Cause: cause}}}
+	r.service(service, false)
+	if strings.Count(out.String(), "/service Scout") != 1 {
+		t.Fatalf("outage and passive update repeated a single problem: %s", out)
+	}
 	_, suffix, found := strings.Cut(out.String(), "/service ")
 	words := strings.Fields(suffix)
 	if !found || len(words) == 0 || words[0] != "Scout" {
@@ -222,5 +305,9 @@ func TestPlainOutageServiceCommand(t *testing.T) {
 	r.line("/service " + words[0])
 	if len(r.pending) != 1 || r.pending[0].command.Arguments != (session.ServiceStatus{AgentID: scout.agent}) {
 		t.Fatal("outage command didn't target Scout")
+	}
+	r.service(service, true)
+	if strings.Count(out.String(), "/service Scout") != 2 {
+		t.Fatalf("explicit service query didn't answer: %s", out)
 	}
 }

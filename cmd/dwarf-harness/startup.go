@@ -210,9 +210,9 @@ func startupAction(failure *host.Failure) string {
 			}
 			return "Review the host settings with the startup set setup command."
 		case "credential_invalid", "credential_missing", "credential_revoked", "credential_unsupported":
-			return "The credential isn't usable. Check its source and bind it with the credential bind setup command."
+			return "The credential isn't usable. Run the doctor command with the host stopped to see which credential to check, then use credential bind."
 		case "route_missing", "route_revision", "profile_invalid", "profile_expired":
-			return "The model route or its pricing isn't usable. Review it with the route set setup command."
+			return "The model route or its pricing isn't usable. Run the doctor command with the host stopped to find the affected route or context, then review its settings."
 		case "spend_ceiling_missing", "spend_period_mismatch", "spend_disabled":
 			return "Check your money limits with the spend set setup command."
 		case "stale_revision":

@@ -85,6 +85,9 @@
 // connection's readers and final fetches carry a RAM-only epoch and context;
 // old-epoch output is discarded. Leaving cancels that context, closes its
 // Sessions and then closes its Client, without waiting for those readers.
+// Once the host announces a stop, Plain skips closed or not-ready warnings
+// from the event stream and its recovery snapshot. Only the final connection
+// result distinguishes a clean stop from a lost connection.
 //
 // A lost connection is reported once. Queued commands weren't sent; an
 // in-flight mutation's outcome is unknown. It retains its original command,
@@ -137,12 +140,17 @@
 // Attach, reconnect and gap snapshots queue a no-ID promotion.status for every
 // enabled context, showing live requests and the latest ended request. A page
 // advance or fired Wake queues at most one pending sweep per context that has
-// shown a live landing. No event type or timer is added. A formerly live request
-// absent from that sweep is read once by ID. In Log changes in state, phase,
+// shown a live landing. In Plain a validation event also queues that read,
+// even if another window requested the landing. A live, unreleased landing
+// or one naming the validation replaces its withheld-check notice. A failed
+// read leaves the notice visible. No new event or timer is needed. A request
+// formerly live but absent from a sweep is read once by ID. In Log changes in state, phase,
 // reason, visibility or check_stopping print. Plain reports changes in the
 // rendered state, names failing tests, and distinguishes LANDED, NOT LANDED,
-// no change and an unconfirmed move of main. At opening, successful released
-// endings without a problem are quiet. Plain tracks an admission from its
+// no change and an unconfirmed move of main. When a context has a live
+// landing or a request awaiting a reply, another request's ending is marked
+// as such. At opening, successful released endings without a problem are
+// quiet unless reporting a check. Plain tracks an admission from its
 // reply, even if a disconnect prevents the first status read. Reconnect and
 // gap sweeps repeat a report only if it changed. These reads do not start model work.
 // A refused sweep stops that context's tracking until attach or a promotion
@@ -183,8 +191,10 @@
 // one head, passing Core's Next cursor back unchanged. A stale page restarts the
 // listing at most twice; if the third attempt changes, its obtained rows print
 // with a partial-list warning and an explicit /outages retry.
-// Plain keeps healthy passive service reports quiet and explains outages.
-// A missing snapshot is never shown as healthy.
+// Plain keeps healthy passive service reports quiet. An outage and the
+// corresponding service change give one warning per affected agent and
+// generation. Explicit reads still answer. A missing snapshot is never
+// shown as healthy.
 //
 // Run takes one live subscription per active turn of every agent, not only the
 // selection. Plain marks every physical line of agent text with "says:",

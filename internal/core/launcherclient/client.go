@@ -113,6 +113,14 @@ func New(transport Transport, colony uuid.UUID) (*Client, error) {
 	return c, nil
 }
 
+// Stopping reports the latest lifecycle state received on this connection.
+// Quiescing alone does not confirm a clean shutdown.
+func (c *Client) Stopping() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.status.State == "quiescing" || c.status.State == "stopped"
+}
+
 func (c *Client) Done() <-chan struct{} { return c.done }
 func (c *Client) Err() error            { c.mu.Lock(); defer c.mu.Unlock(); return c.err }
 func (c *Client) Close()                { c.finish(nil) }

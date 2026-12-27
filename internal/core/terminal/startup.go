@@ -52,9 +52,13 @@ func HostProblem(code string) string {
 		return "The host refused the command because its state or the request changed. Use --attach to check the host before trying again."
 	case "previous_host_unclean":
 		return "The last host didn't shut down cleanly. Work that was running then was cut off and won't restart. Open a window and check /spend for any money still reserved."
+	case "host_timeout":
+		return "The host didn't answer in time. Use --attach with the same --colony-dir to check it before trying again."
+	case "stale_page":
+		return "The list changed while it was being read. Use --attach with the same --colony-dir to get a fresh list."
 	case "unauthorized", "incompatible", "wrong_colony", "busy", "protocol_error", "no_host",
-		"non_host_holder", "host_timeout", "host_stopping", "closure_unconfirmed", "not_ready",
-		"unavailable", "stale_page", "no_startup_result", "endpoint_failed", "discovery_failed",
+		"non_host_holder", "host_stopping", "closure_unconfirmed", "not_ready",
+		"unavailable", "no_startup_result", "endpoint_failed", "discovery_failed",
 		"spawn_failed", "private_integrity", "process_unconfirmed", "service_recovery_pending":
 		return plainCause(code, "", 0, false)
 	default:

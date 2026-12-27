@@ -45,6 +45,7 @@ type Connection struct {
 	Agents    []Agent
 	Done      <-chan struct{}
 	Err       func() error
+	Stopping  func() bool // optional; the host has announced quiescing or stopped
 	Shutdown  func(context.Context, func(string)) error
 	Close     func()
 	// Code returns a safe wire error token, or empty for a native error.
@@ -123,6 +124,7 @@ type runner struct {
 	notices              map[uuid.UUID]bool
 	shutting             bool
 	joins                map[outageJoin]bool
+	shownOutages         map[outageJoin]bool
 	connection           *connectionState
 	epoch                uint64
 	connectionDone       <-chan struct{}
@@ -186,6 +188,7 @@ type promotionTracking struct {
 type promotionShown struct {
 	view     session.PromotionView
 	admitted bool // the reply arrived, but not the first status
+	quiet    bool // an opening success not yet reported here
 	missing  bool
 }
 
@@ -232,6 +235,7 @@ type job struct {
 	sweep            bool
 	promotionSweep   bool
 	promotionChanged bool
+	validations      []validationUpdate
 }
 
 type input struct {
@@ -319,6 +323,7 @@ func Run(ctx context.Context, cfg Config) error {
 				r.lost(err)
 			} else if !r.shutting {
 				if cfg.Format == Plain {
+					r.flushLandingChecks()
 					r.window("Host stopped; leaving this window.")
 				} else {
 					r.say(lineIDs{}, "host", "stopped")
@@ -511,6 +516,7 @@ func (r *runner) lost(err error) {
 		return
 	}
 	r.cause(lineIDs{}, "host_connection_lost", "")
+	r.flushLandingChecks()
 	for _, j := range r.pending {
 		if r.cfg.Format == Log || !j.backgroundRead() {
 			r.unsent(j, "not_sent")
@@ -577,6 +583,10 @@ func (r *runner) snapshot(a *Agent, snapshot session.Snapshot) {
 	}
 	listed := make(map[uuid.UUID]bool)
 	serviceShown := false
+	if r.cfg.Format == Plain {
+		// A withheld check can share this snapshot's landing read.
+		r.attachPromotions(a)
+	}
 	for _, row := range snapshot.Contexts {
 		ids := lineIDs{agent: row.AgentID, context: row.ContextID}
 		if r.cfg.Format == Log {
@@ -638,7 +648,7 @@ func (r *runner) snapshot(a *Agent, snapshot session.Snapshot) {
 			}
 		}
 		for _, validation := range row.Validations {
-			r.validation(message{ids: ids, record: snapshot.ThroughSequence}, validation, true)
+			r.observeValidation(message{ids: ids, record: snapshot.ThroughSequence}, validation, true)
 		}
 	}
 	ids := lineIDs{agent: a.AgentID}
@@ -649,7 +659,9 @@ func (r *runner) snapshot(a *Agent, snapshot session.Snapshot) {
 		r.report(m, "Service availability is unknown. Check /outages before new work.")
 	}
 	r.cursors[cursorKey{a.AgentID, a.SessionID}] = eventCursor{through: snapshot.ThroughSequence, have: true}
-	r.attachPromotions(a)
+	if r.cfg.Format == Log {
+		r.attachPromotions(a)
+	}
 	for turn, t := range r.turns {
 		if t.ids.agent == a.AgentID && !t.ended && !listed[turn] {
 			r.queueStatus(t.ids)
@@ -701,6 +713,13 @@ func (r *runner) post(connection *connectionState, f func()) bool {
 	case <-ctx.Done():
 		return false
 	}
+}
+
+// A host drains its sessions after announcing quiescence. The connection's
+// own Done still decides whether to report a clean stop or a lost connection.
+func (r *runner) stoppedRead(err error) bool {
+	return r.cfg.Format == Plain && r.connection.Stopping != nil && r.connection.Stopping() &&
+		(errors.Is(err, session.ErrClosed) || r.code(err) == string(launcher.NotReady))
 }
 
 func (r *runner) code(err error) string {
@@ -1142,8 +1161,12 @@ func (r *runner) attachPromotions(a *Agent) {
 	}
 }
 
+func landingPending(v session.PromotionView) bool {
+	return v.State == "pending" || v.State == "finalizing"
+}
+
 func promotionLive(v session.PromotionView) bool {
-	return v.State == "pending" || v.State == "finalizing" || v.CheckStopping
+	return landingPending(v) || v.CheckStopping
 }
 
 func (r *runner) wakePromotions(a *Agent) {
@@ -1151,6 +1174,12 @@ func (r *runner) wakePromotions(a *Agent) {
 		ids := lineIDs{agent: a.AgentID, context: c.ContextID}
 		state := r.promotionTracking(ids)
 		if state.stopped {
+			continue
+		}
+		// The discovery read may find a landing still running just as the
+		// last wake passes. Follow it until we have applied that reply.
+		if j := r.running; j != nil && j.ids == ids && len(j.validations) != 0 {
+			r.queuePromotionStatus(ids, uuid.UUID{}, true)
 			continue
 		}
 		for _, shown := range state.shown {
@@ -1164,21 +1193,22 @@ func (r *runner) wakePromotions(a *Agent) {
 
 // Only pending reads are deduplicated: a wake during an in-flight read owes
 // one further read, otherwise a completion just past that read could be lost.
-func (r *runner) queuePromotionStatus(ids lineIDs, request uuid.UUID, changed bool) {
+func (r *runner) queuePromotionStatus(ids lineIDs, request uuid.UUID, changed bool) *job {
 	if r.agents[ids.agent] == nil || r.owners[ids.context] != ids.agent || r.promotionTracking(ids).stopped {
-		return
+		return nil
 	}
 	for i := range r.pending {
 		j := &r.pending[i]
 		if j.promotionSweep && j.ids == ids && j.command.Arguments.(session.PromotionStatus).RequestID == request {
-			j.promotionChanged = j.promotionChanged && changed
-			return
+			j.promotionChanged = len(j.validations) != 0 || j.promotionChanged && changed
+			return j
 		}
 	}
 	r.pending = append(r.pending, job{ids: ids, promotionSweep: true, promotionChanged: changed, command: session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "promotion.status", Arguments: session.PromotionStatus{RequestID: request}}})
+	return &r.pending[len(r.pending)-1]
 }
 
-func (r *runner) showPromotion(j job, v session.PromotionView) {
+func (r *runner) showPromotion(j job, v session.PromotionView, pending bool) {
 	state := r.promotionTracking(j.ids)
 	previous := state.shown[v.RequestID]
 	old := previous.view
@@ -1195,8 +1225,25 @@ func (r *runner) showPromotion(j job, v session.PromotionView) {
 		// alone may not say anything new. Explicit reads always answer.
 		opening := j.promotionSweep && !j.promotionChanged && j.command.Arguments.(session.PromotionStatus).RequestID == (uuid.UUID{})
 		same := j.promotionSweep && old.RequestID == v.RequestID && r.landingText(landingMessage(j.ids, old), old, n) == text
-		quiet := opening && !previous.admitted && old.RequestID == (uuid.UUID{}) && !v.CheckStopping && v.Visibility == "released" && v.Reason == "" && (v.State == "accepted" || v.State == "no_change")
-		if !same && !quiet {
+		if !same {
+			previous.quiet = opening && !previous.admitted && old.RequestID == (uuid.UUID{}) && !v.CheckStopping &&
+				v.Visibility == "released" && v.Reason == "" && (v.State == "accepted" || v.State == "no_change")
+		}
+		// An event can catch the opening read already holding its result.
+		// Announce that success once, but not on an unrelated check or gap.
+		if previous.quiet && slices.ContainsFunc(j.validations, func(c validationUpdate) bool {
+			return v.ValidationID != (uuid.UUID{}) && v.ValidationID == c.view.ValidationID
+		}) {
+			previous.quiet, same = false, false
+		}
+		if !same && !previous.quiet {
+			if pending && !landingPending(v) {
+				if first := r.messages.first(m.subject); first < n {
+					text = fmt.Sprintf("the landing from @%d ended: %s", first, text)
+				} else {
+					text = "another landing of this context ended: " + text
+				}
+			}
 			r.report(m, text)
 		}
 	}
@@ -1204,19 +1251,43 @@ func (r *runner) showPromotion(j job, v session.PromotionView) {
 	state.shown[v.RequestID] = previous
 }
 
+func (r *runner) awaitingLanding(ids lineIDs) bool {
+	request := func(j job) bool {
+		return j.ids.context == ids.context && j.command.Operation == "promotion.request"
+	}
+	return r.running != nil && request(*r.running) || slices.ContainsFunc(r.pending, request)
+}
+
 func (r *runner) promotionStatus(j job, views []session.PromotionView) {
 	state := r.promotionTracking(j.ids)
+	status, read := j.command.Arguments.(session.PromotionStatus)
+	all := read && status.RequestID == (uuid.UUID{})
+	// Rows come in admission order, so the previous ending can come first.
+	// A targeted read or cancellation may omit another admission entirely.
 	listed := make(map[uuid.UUID]bool)
+	pending := r.cfg.Format == Plain && r.awaitingLanding(j.ids)
 	for _, v := range views {
 		listed[v.RequestID] = true
-		if j.command.Arguments.(session.PromotionStatus).RequestID == (uuid.UUID{}) {
+		pending = pending || landingPending(v)
+	}
+	if r.cfg.Format == Plain && !pending {
+		for id, shown := range state.shown {
+			if !listed[id] && (shown.admitted || landingPending(shown.view)) {
+				pending = true
+				break
+			}
+		}
+	}
+	for _, v := range views {
+		if all {
 			shown := state.shown[v.RequestID]
 			shown.missing = false
 			state.shown[v.RequestID] = shown
 		}
-		r.showPromotion(j, v)
+		r.showPromotion(j, v, pending)
 	}
-	if j.command.Arguments.(session.PromotionStatus).RequestID == (uuid.UUID{}) {
+	r.unpairedChecks(j.validations, views)
+	if all {
 		for id, shown := range state.shown {
 			if !listed[id] && shown.live() && !shown.missing {
 				shown.missing = true
@@ -1488,7 +1559,14 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 				return
 			}
 			state.stopped = true
-			r.pending = slices.DeleteFunc(r.pending, func(p job) bool { return p.promotionSweep && p.ids == j.ids })
+			r.unpairedChecks(j.validations, nil)
+			r.pending = slices.DeleteFunc(r.pending, func(p job) bool {
+				if p.promotionSweep && p.ids == j.ids {
+					r.unpairedChecks(p.validations, nil)
+					return true
+				}
+				return false
+			})
 		}
 		if r.cfg.Format == Plain {
 			r.refused(j, result, err)
@@ -1541,7 +1619,7 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 		m := j.metadata(result)
 		m.subject = launcher.InspectCause{Kind: "landing", ID: v.RequestID}
 		r.reply(m, "command", fmt.Sprintf("promotion.cancel %s request=%s", v.Outcome, v.RequestID))
-		r.showPromotion(j, v.View)
+		r.promotionStatus(j, []session.PromotionView{v.View})
 	case session.Snapshot:
 		r.refreshedTurn(j, v)
 	case finalAnswer:
@@ -1803,7 +1881,11 @@ func (r *runner) pump(connection *connectionState, a *Agent) {
 			}
 			snapshot, err := a.Session.Snapshot(connection.ctx)
 			if err != nil {
-				r.post(connection, func() { r.snapshotFailed(a, err) })
+				r.post(connection, func() {
+					if !r.stoppedRead(err) {
+						r.snapshotFailed(a, err)
+					}
+				})
 				return
 			}
 			if !r.post(connection, func() { r.snapshot(a, snapshot) }) {
@@ -1815,6 +1897,9 @@ func (r *runner) pump(connection *connectionState, a *Agent) {
 		if err != nil {
 			if connection.ctx.Err() == nil {
 				r.post(connection, func() {
+					if r.stoppedRead(err) {
+						return
+					}
 					if r.cfg.Format == Plain {
 						r.gap(a.AgentID)
 						r.report(message{ids: lineIDs{agent: a.AgentID}, record: cursor.through}, "Updates stopped; this view is incomplete. Type /reconnect before new work.")
@@ -1863,7 +1948,7 @@ func (r *runner) event(e session.Event) {
 			r.lastRefusal = &launcher.TimelineRow{Kind: "cause", AgentID: ids.agent, ContextID: ids.context, TurnID: ids.turn, ValidationID: v.Cause.RunID, Cause: &launcher.InspectionCause{Class: "refused", Code: code, Evidence: "recorded", LiveInHost: live}}
 		}
 	case session.ValidationView:
-		r.validation(m, v, false)
+		r.observeValidation(m, v, false)
 	case session.ValidationHookRefusal:
 		if r.cfg.Format == Plain {
 			r.report(m, "The automatic check "+quoteValue(v.HookID)+" couldn't start, so it didn't run. Review its definition and the check settings.")
