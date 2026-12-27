@@ -173,10 +173,31 @@ type MessageSend struct {
 type TurnCancel struct {
 	TurnID uuid.UUID `json:"turn_id"`
 }
+type PromotionPrepare struct {
+	Attempt *PromotionAttempt `json:"attempt,omitempty"`
+}
+type PromotionAttempt struct {
+	RequestID    uuid.UUID `json:"request_id"`
+	ConnectionID uuid.UUID `json:"connection_id"`
+}
+type PromotionPrepareResult struct {
+	ContextRevision int64            `json:"context_revision"`
+	Working         bool             `json:"working"`
+	LandingRunning  bool             `json:"landing_running"`
+	ScratchState    string           `json:"scratch_state"`
+	Target          *PromotionTarget `json:"target,omitempty"`
+	AttemptState    *string          `json:"attempt_state,omitempty"`
+}
+type PromotionTarget struct {
+	WorkspaceID uuid.UUID `json:"workspace_id"`
+	Head        uuid.UUID `json:"head,omitzero"`
+	RestartFrom uuid.UUID `json:"restart_from,omitzero"`
+}
 type PromotionRequest struct {
 	WorkspaceID uuid.UUID `json:"workspace_id"`
 	Head        uuid.UUID `json:"head"`
 	RestartFrom uuid.UUID `json:"restart_from,omitzero"`
+	RequireIdle bool      `json:"require_idle,omitempty"`
 }
 type PromotionStatus struct {
 	RequestID uuid.UUID `json:"request_id,omitzero"`

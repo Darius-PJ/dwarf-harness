@@ -1554,7 +1554,22 @@
 //
 // # Validated sequential promotion
 //
-// Owner Sessions expose promotion.request, promotion.status and promotion.cancel.
+// Owner Sessions expose promotion.prepare, promotion.request, promotion.status
+// and promotion.cancel. Preparation authorizes the current origin, reads the
+// workspace target without Service.mu, then reauthorizes and copies revision,
+// activity and any receipt from the refreshed projection. No context gate is
+// taken. Only a native receipt proves admission: an F7 binding alone reserves
+// an ID but cannot show whether admission happened. A foreign receipt is
+// denied and a read failure never establishes absence.
+//
+// SubmitLanding adds RequireIdle to the ordinary SubmitLauncher path, outside
+// F7 and schema 13. Before binding and in the native tail preflight it refuses
+// an unreleased turn, bound turn or continuation owner (land_turn_active), or
+// an unfinished native promotion (land_active). A finished turn has advanced
+// the expected revision. A changed head, missing scratch or pending merge-back
+// gives land_changed only on this path. A stopping check of an ended request
+// remains subject to the ordinary capacity rules.
+//
 // Admission records the native schema-13 command/receipt and immutable scratch
 // capture, not acceptance. A matching command ID returns that receipt before
 // checking today's runner, capacity or context revision. Launcher resolved /

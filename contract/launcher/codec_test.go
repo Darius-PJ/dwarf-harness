@@ -43,6 +43,39 @@ type shortWriter struct{ bytes.Buffer }
 
 func (w *shortWriter) Write(p []byte) (int, error) { return w.Buffer.Write(p[:min(3, len(p))]) }
 
+func TestPromotionPrepareRoundTrip(t *testing.T) {
+	t.Parallel()
+	binding := &Binding{testID(2), testID(4), testID(5), testID(6)}
+	request := Request{Envelope: testEnvelope("request"), RPCID: 1, Operation: "promotion.prepare", Binding: binding, Arguments: PromotionPrepare{}}
+	response := Response{Envelope: testEnvelope("response"), RPCID: 1, Code: OK, Last: true}
+	roundTrip := func(frame any) {
+		t.Helper()
+		got, err := Decode(mustEncode(t, frame, request.Operation), request.Operation)
+		if err != nil || !reflect.DeepEqual(got, frame) {
+			t.Fatalf("%s: got %#v, want %#v: %v", request.Operation, got, frame, err)
+		}
+	}
+
+	roundTrip(request)
+	response.Result = PromotionPrepareResult{ContextRevision: 3, Working: true, ScratchState: "none"}
+	roundTrip(response)
+	bad := bytes.Replace(mustEncode(t, response, request.Operation), []byte(`"none"`), []byte(`"one"`), 1)
+	if _, err := Decode(bad, request.Operation); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("one scratch without a target: %v", err)
+	}
+
+	request.Arguments = PromotionPrepare{Attempt: &PromotionAttempt{RequestID: testID(8), ConnectionID: testID(7)}}
+	roundTrip(request)
+	admitted := "admitted"
+	response.Result = PromotionPrepareResult{ContextRevision: 4, LandingRunning: true, ScratchState: "one", Target: &PromotionTarget{WorkspaceID: testID(10), Head: testID(8)}, AttemptState: &admitted}
+	roundTrip(response)
+
+	request.Operation, request.CommandID = "promotion.request", testID(9)
+	request.Expected = &Expected{Kind: "context", ID: binding.ContextID, Revision: 4}
+	request.Arguments = PromotionRequest{WorkspaceID: testID(10), RestartFrom: testID(8), RequireIdle: true}
+	roundTrip(request)
+}
+
 func TestRoundTrip(t *testing.T) {
 	t.Parallel()
 	frames := []any{

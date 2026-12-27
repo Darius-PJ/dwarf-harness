@@ -103,6 +103,7 @@
 //	session.list       host     no      absent         none
 //	message.send       session  yes     context        F7
 //	turn.cancel        session  yes     continuation   F7
+//	promotion.prepare  session  no      absent         none
 //	promotion.request  session  yes     context        F7
 //	promotion.status   session  no      absent         none
 //	promotion.cancel   session  yes     absent         state
@@ -158,6 +159,7 @@
 //	session.list       SessionList        SessionListResult
 //	message.send       MessageSend        MutationResult or held:HeldResult
 //	turn.cancel        TurnCancel         MutationResult or held:HeldResult
+//	promotion.prepare  PromotionPrepare   PromotionPrepareResult
 //	promotion.request  PromotionRequest   MutationResult or held:HeldResult
 //	promotion.status   PromotionStatus    PromotionStatusResult
 //	promotion.cancel   PromotionCancel    PromotionResult
@@ -175,6 +177,14 @@
 //	validation.status  ValidationStatus   ValidationView
 //	validation.cancel  ValidationCancel   ValidationView
 //	validation.reproduce ValidationReproduce ValidationView
+//
+// promotion.prepare returns a nonnegative context_revision, working and
+// landing_running flags, and scratch_state none, one or several. Only one has
+// a target: workspace_id and at most one of head or restart_from (neither for
+// a first landing). All IDs here are UUIDv7. An optional attempt names the
+// original request_id and connection_id; exactly then the result also has
+// attempt_state admitted, deciding or not_admitted. A receipt wins; without
+// one the result is deciding while the old connection might still submit.
 //
 // promotion.request's resolved/accepted result means admission, not a landing.
 // Only PromotionRequest.head accepts the canonical all-zero ID as well as a
@@ -227,9 +237,11 @@
 // meaning encoder normalizes only omitted artifacts to []. Artifact source
 // sequences and byte counts are positive. TurnCancel uses its turn ID and the
 // submitted continuation owner version, not a freshly substituted expectation.
-// PromotionRequest retains workspace_id, head and optional restart_from; the
-// producer invokes the actual unavailable validation boundary, never a fake
-// successful promotion. F7 MutationResult states are bound, in_progress,
+// PromotionRequest retains workspace_id, head and optional restart_from.
+// Optional require_idle refuses unfinished turn work or a live landing in
+// this context. False or absent keeps ordinary admission. This precondition
+// is outside both F7 meaning and native submission bytes; a resolved retry
+// still returns its original result. F7 MutationResult states are bound, in_progress,
 // admitted_unbound, recovery_pending and resolved. Only resolved has outcome:
 // applied, accepted, too_late or interrupted. Native sequence members name
 // actual committed witnesses; omission does not prove that no effect occurred.

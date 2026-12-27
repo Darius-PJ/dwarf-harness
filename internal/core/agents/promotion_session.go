@@ -169,6 +169,11 @@ func (s *Service) requestPromotion(ctx context.Context, ids submissionIDs, comma
 			if err := s.guardLauncherMatch(ctx, reads, commandMatch{command: ledger.Command{CommandID: command.CommandID}, promotion: group}, s.p.through); err != nil {
 				return err
 			}
+			if args.RequireIdle {
+				if err := s.landingActivityLocked(sub.Origin).refusal(); err != nil {
+					return err
+				}
+			}
 			if sub.Expected != nil {
 				return s.checkLauncherContext(sub.Origin, *sub.Expected)
 			}
@@ -184,6 +189,10 @@ func (s *Service) requestPromotion(ctx context.Context, ids submissionIDs, comma
 	}
 	s.mu.Unlock()
 	if err != nil {
+		var head *workspace.HeadError
+		if args.RequireIdle && (errors.As(err, &head) || errors.Is(err, workspace.ErrNoScratch) || errors.Is(err, workspace.ErrMergeBackPending)) {
+			return zero, promotionRefuse("invalid", "land_changed")
+		}
 		return zero, promotionAdmissionError(err)
 	}
 	result, err := s.promotionResult(ctx, ids, command.CommandID, "admitted")

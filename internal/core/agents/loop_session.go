@@ -180,8 +180,18 @@ func (v *loopSession) Do(ctx context.Context, command session.Command) (session.
 		}
 		view, err := s.reproduceValidation(ctx, ids, command.CommandID, args)
 		return session.CommandResult{CommandID: command.CommandID, Outcome: "accepted", Data: view}, err
+	case session.PromotionPrepare:
+		if command.Operation != "promotion.prepare" || command.Expected != nil ||
+			args.Attempt != nil && (!validID(args.Attempt.RequestID) || !validID(args.Attempt.ConnectionID)) {
+			return result, ErrInvalid
+		}
+		preparation, err := s.preparePromotion(ctx, ids, args.Attempt)
+		if err != nil {
+			return result, err
+		}
+		return session.CommandResult{CommandID: command.CommandID, Outcome: "ok", Data: preparation}, nil
 	case session.PromotionRequest:
-		if command.Operation != "promotion.request" || !validID(args.WorkspaceID) {
+		if command.Operation != "promotion.request" || !validID(args.WorkspaceID) || args.RequireIdle && command.Expected == nil {
 			return result, ErrInvalid
 		}
 		promotion, err := s.requestPromotion(ctx, ids, command, args)

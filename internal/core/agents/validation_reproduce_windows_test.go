@@ -201,7 +201,7 @@ func TestValidationIncidentBudget(t *testing.T) {
 
 	// The earlier request warmed the definition; the promised ID has no native effect.
 	promise := launcherMessage(t, f.turnFixture)
-	if _, bound, err := f.service.bindLauncher(t.Context(), launcherPrincipal(), promise); err != nil || bound.State != "bound" {
+	if _, bound, err := f.service.bindLauncher(t.Context(), launcherPrincipal(), promise, false); err != nil || bound.State != "bound" {
 		t.Fatalf("promise unapplied launcher command: %+v, %v", bound, err)
 	}
 	before := f.store.Durable()

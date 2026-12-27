@@ -22,6 +22,13 @@
 // releases its waits and subscriptions without stopping its turns; closing a
 // client-side agent view alone does not retire those host resources.
 //
+// promotion.prepare notes the old connection under the host lock before
+// reading Core without that lock. A welcomed connection ID suffices because
+// every welcomed peer is already authenticated as the owner. Removal follows
+// worker drain: absent a receipt, a match means deciding (possibly until
+// restart), absence means not_admitted. No submission is repeated.
+//
+// require_idle selects SubmitLanding without changing the bound meaning.
 // promotion.request stays F7-bound; resolved/accepted reports its native
 // admission, never canonical acceptance. promotion.status is a passive ordered
 // list of originating-context views. promotion.cancel uses the native-state

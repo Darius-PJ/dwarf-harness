@@ -564,6 +564,11 @@
 // scratch index supplies eligibility. HeadError reveals only this scratch's
 // head and whether restart is required.
 //
+// LandingTarget counts open dedicated scratches for a context under mu,
+// stopping at two. For one it returns the workspace and this head or restart
+// tuple, not the most recent ending. It creates nothing, runs no Git and
+// reserves neither the scratch nor the head.
+//
 // beginRequest checks service usability, binding, identity, open scratch and
 // head, then reserves exclusion, checkpoint slot and bytes. Under the exclusion
 // it rechecks usability, scratch and head before availability or capture.

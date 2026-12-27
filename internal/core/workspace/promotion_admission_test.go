@@ -29,6 +29,42 @@ func mustNativeAdmit(t *testing.T, f *serviceFixture, r Request) RequestState {
 	return state
 }
 
+func TestLandingTarget(t *testing.T) {
+	t.Parallel()
+	f := newServiceFixture(t)
+	id := uuid.NewV7()
+	check := func(want LandingTarget) {
+		t.Helper()
+		if got, err := f.svc.LandingTarget(id); err != nil || got != want {
+			t.Fatalf("landing target: got %+v, want %+v: %v", got, want, err)
+		}
+	}
+	check(LandingTarget{})
+	scratch := mustScratch(t, f, id)
+	check(LandingTarget{ScratchCount: 1, WorkspaceID: scratch.WorkspaceID})
+	r := nativeRequest(f, scratch)
+	mustNativeAdmit(t, f, r)
+	check(LandingTarget{ScratchCount: 1, WorkspaceID: scratch.WorkspaceID, Head: r.RequestID})
+	if _, err := f.svc.CancelPromotion(t.Context(), Cancellation{RequestID: r.RequestID, Actor: ledger.ActorOwner}); err != nil {
+		t.Fatal(err)
+	}
+	check(LandingTarget{ScratchCount: 1, WorkspaceID: scratch.WorkspaceID, RestartFrom: r.RequestID})
+
+	other := newGitFixture(t, "sha1")
+	proposal, err := f.svc.git.inspect(t.Context(), other.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := f.svc.Register(t.Context(), proposal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Scratch(t.Context(), id, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(LandingTarget{ScratchCount: 2})
+}
+
 func TestPromotionNativeAdmission(t *testing.T) {
 	t.Parallel()
 	t.Run("group_and_identity", func(t *testing.T) {

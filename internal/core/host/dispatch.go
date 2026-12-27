@@ -161,6 +161,20 @@ func (c *connection) dispatchSession(r launcher.Request) {
 			c.listSessions(r)
 			return
 		}
+		// Take the connection note before the ledger read. Removal follows
+		// the last worker, so absence rules out a later admission by it.
+		var deciding bool
+		if a, ok := r.Arguments.(launcher.PromotionPrepare); ok && a.Attempt != nil {
+			h := c.host
+			h.mu.Lock()
+			for peer := range h.connections {
+				if peer.welcomed && peer.id == a.Attempt.ConnectionID {
+					deciding = true
+					break
+				}
+			}
+			h.mu.Unlock()
+		}
 		view, err := c.sessionView(r)
 		if err != nil {
 			c.respondError(r, refusalCode(err), nil, err)
@@ -190,6 +204,8 @@ func (c *connection) dispatchSession(r launcher.Request) {
 			command.Arguments = session.ValidationRequest{WorkspaceID: a.WorkspaceID, Subject: session.ValidationSubject(a.Subject)}
 		case launcher.ValidationStatus:
 			command.Arguments = session.ValidationStatus{ValidationID: a.ValidationID}
+		case launcher.PromotionPrepare:
+			command.Arguments = session.PromotionPrepare{Attempt: (*session.PromotionAttempt)(a.Attempt)}
 		case launcher.PromotionStatus:
 			command.Arguments = session.PromotionStatus{RequestID: a.RequestID}
 		case launcher.PromotionCancel:
@@ -240,6 +256,20 @@ func (c *connection) dispatchSession(r launcher.Request) {
 		result, err := view.Do(callContext, command)
 		if err != nil {
 			c.respondError(r, refusalCode(err), nil, err)
+			return
+		}
+		if p, ok := result.Data.(session.PromotionPrepareResult); ok {
+			out := launcher.PromotionPrepareResult{
+				ContextRevision: p.ContextRevision, Working: p.Working, LandingRunning: p.LandingRunning,
+				ScratchState: p.ScratchState, Target: (*launcher.PromotionTarget)(p.Target),
+			}
+			if p.AttemptState != "" {
+				if p.AttemptState == "deciding" && !deciding {
+					p.AttemptState = "not_admitted"
+				}
+				out.AttemptState = &p.AttemptState
+			}
+			c.respond(r, launcher.OK, out)
 			return
 		}
 		data, err := wireResult(result.Data)
@@ -302,7 +332,7 @@ func launcherMeaning(r launcher.Request) (ledger.LauncherMeaning, error) {
 	case launcher.TurnCancel:
 		m.Arguments = ledger.LauncherTurnCancel{TurnID: a.TurnID}
 	case launcher.PromotionRequest:
-		m.Arguments = ledger.LauncherPromotionRequest(a)
+		m.Arguments = ledger.LauncherPromotionRequest{WorkspaceID: a.WorkspaceID, Head: a.Head, RestartFrom: a.RestartFrom}
 	default:
 		return m, agents.ErrInvalid
 	}
@@ -365,7 +395,11 @@ func (c *connection) submit(r launcher.Request) {
 	defer releaseClaim()
 	// A connection owns delivery only. Its cancellation cannot kill an accepted
 	// mutation or erase the host's claim before native acceptance is observed.
-	result, err := h.composition.Service.SubmitLauncher(context.Background(), principal, meaning)
+	submit := h.composition.Service.SubmitLauncher
+	if a, ok := r.Arguments.(launcher.PromotionRequest); ok && a.RequireIdle {
+		submit = h.composition.Service.SubmitLanding
+	}
+	result, err := submit(context.Background(), principal, meaning)
 	// The claim describes the native call, not response delivery.
 	releaseClaim()
 	code := refusalCode(err)

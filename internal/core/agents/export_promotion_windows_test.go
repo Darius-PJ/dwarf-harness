@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"uuid"
 
@@ -59,6 +60,39 @@ func NewPromotionTerminalFixture(t *testing.T) PromotionTerminalFixture {
 		}
 		writeTestFile(t, filepath.Join(scratch.Dir, fmt.Sprintf("change%d.go", i)), []byte(fmt.Sprintf("package check\n// change %d\n", i)))
 	}
+	h := promotionHostFixture(t, f, f.setting, second, third)
+	return PromotionTerminalFixture{Host: h, WorkspaceID: f.registered.ID, CommonDir: f.registered.CommonDir, barrier: barrier}
+}
+
+// NewLandingFixture uses unchanged scratches so admission needs no check child.
+func NewLandingFixture(t *testing.T, handler http.HandlerFunc) TerminalHostFixture {
+	t.Helper()
+	f := newValidationFixture(t, []string{validationPassing}, false, handler)
+	second := f.workSetting(t, 236000, "Landing work")
+	f.activate(t)
+	for _, setting := range []LoopContextSettings{f.setting, second} {
+		if _, err := f.workspace.Scratch(t.Context(), setting.Binding.ContextID, f.registered.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return promotionHostFixture(t, f, f.setting, second)
+}
+
+// HoldLanding holds the real context gate between F7 binding and native admission.
+func (f TerminalHostFixture) HoldLanding(t *testing.T, s *Service) func() {
+	t.Helper()
+	first := f.Settings.Contexts[0]
+	release, err := s.acquireScope(t.Context(), scopeKey{agent: first.AgentID, context: first.ContextID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	release = sync.OnceFunc(release)
+	t.Cleanup(release)
+	return release
+}
+
+func promotionHostFixture(t *testing.T, f *validationFixture, settings ...LoopContextSettings) TerminalHostFixture {
+	t.Helper()
 	h := TerminalHostFixture{Root: f.root, ColonyID: f.store.Colony(), Authority: f.service.deps.paidTestAuthority}
 	conn, err := tls.Dial("tcp", h.Authority, &tls.Config{RootCAs: f.service.deps.paidTestRoots, MinVersion: tls.VersionTLS12})
 	if err != nil {
@@ -68,7 +102,7 @@ func NewPromotionTerminalFixture(t *testing.T) PromotionTerminalFixture {
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for _, setting := range []LoopContextSettings{f.setting, second, third} {
+	for _, setting := range settings {
 		h.Settings.Contexts = append(h.Settings.Contexts, promotionTerminalSetting(setting))
 	}
 	h.Settings.ValidationCapacity = f.capacity.Validation
@@ -82,7 +116,7 @@ func NewPromotionTerminalFixture(t *testing.T) PromotionTerminalFixture {
 	if err := f.store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	return PromotionTerminalFixture{Host: h, WorkspaceID: f.registered.ID, CommonDir: f.registered.CommonDir, barrier: barrier}
+	return h
 }
 
 func (f PromotionTerminalFixture) NextCheck(t *testing.T) func(string) {

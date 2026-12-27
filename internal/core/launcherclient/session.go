@@ -82,6 +82,8 @@ func (v *view) Do(ctx context.Context, command session.Command) (session.Command
 		request.Arguments = launcher.TurnStatus(a)
 	case session.ContextStatus:
 		request.Arguments = launcher.ContextStatus{}
+	case session.PromotionPrepare:
+		request.Arguments = launcher.PromotionPrepare{Attempt: (*launcher.PromotionAttempt)(a.Attempt)}
 	case session.PromotionRequest:
 		request.Arguments = launcher.PromotionRequest(a)
 	case session.PromotionStatus:
@@ -116,6 +118,12 @@ func (v *view) Do(ctx context.Context, command session.Command) (session.Command
 		return out, err
 	}
 	response := call.parts[0]
+	if p, ok := response.Result.(launcher.PromotionPrepareResult); ok {
+		args := request.Arguments.(launcher.PromotionPrepare)
+		if (args.Attempt != nil) != (p.AttemptState != nil) {
+			return out, launcher.ErrProtocol
+		}
+	}
 	mutation, isMutation := response.Result.(launcher.MutationResult)
 	if isMutation {
 		data := session.MutationView{RequestID: mutation.RequestID, BindingSequence: uint64(mutation.BindingSequence), State: mutation.State, Outcome: mutation.Outcome, TurnID: mutation.TurnID}
@@ -400,6 +408,15 @@ func nativeService(p launcher.ServiceView) (session.ServiceView, error) {
 }
 func nativeResult(value any) (any, error) {
 	switch p := value.(type) {
+	case launcher.PromotionPrepareResult:
+		out := session.PromotionPrepareResult{
+			ContextRevision: p.ContextRevision, Working: p.Working, LandingRunning: p.LandingRunning,
+			ScratchState: p.ScratchState, Target: (*session.PromotionTarget)(p.Target),
+		}
+		if p.AttemptState != nil {
+			out.AttemptState = *p.AttemptState
+		}
+		return out, nil
 	case launcher.PromotionStatusResult:
 		out := make([]session.PromotionView, 0, len(p.Views))
 		for _, view := range p.Views {

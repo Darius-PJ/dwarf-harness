@@ -27,6 +27,10 @@
 // including non-ok replies and ok-but-unresolved replies. HeldResult retains
 // its EligibilityView instead; data never overrides the response error.
 //
+// promotion.prepare is a passive session read. Do rejects a reply whose
+// attempt_state presence differs from the request's attempt. It forwards
+// require_idle only on promotion.request, never inferring it from a read.
+//
 // Event pages preserve through_seq and all origin IDs. Paging an advanced page
 // replaces its unused token at the host; only a caught-up page waits, consuming
 // its final token. Frozen record payloads pass their contract/ledger decoders;

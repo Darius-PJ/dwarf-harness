@@ -31,7 +31,7 @@ func launcherDrafts(id uuid.UUID, b ledger.LauncherCommandBound, first uint64) (
 	return drafts, nil
 }
 
-func (s *Service) bindLauncher(ctx context.Context, principal ledger.LauncherPrincipal, request ledger.LauncherMeaning) (*launcherGroup, LauncherResult, error) {
+func (s *Service) bindLauncher(ctx context.Context, principal ledger.LauncherPrincipal, request ledger.LauncherMeaning, requireIdle bool) (*launcherGroup, LauncherResult, error) {
 	ids := submissionIDs{request.Origin.AgentID, request.Origin.SessionID, request.Origin.ContextID}
 	reads := &historyReadSet{}
 	command, admission := uuid.NewV7(), uuid.NewV7()
@@ -72,13 +72,13 @@ func (s *Service) bindLauncher(ctx context.Context, principal ledger.LauncherPri
 					}
 					return err
 				}
-				_, err = s.preflightLauncher(ctx, reads, meaning)
+				_, err = s.preflightLauncher(ctx, reads, meaning, requireIdle)
 				return err
 			}
 			if request.Operation == "message.send" && meaning.TaskBinding == nil && s.loop != nil {
 				meaning.TaskBinding = s.loop.settings[bindingOf(request.Origin)].TaskBinding
 			}
-			declared, err := s.preflightLauncher(ctx, reads, meaning)
+			declared, err := s.preflightLauncher(ctx, reads, meaning, requireIdle)
 			if err != nil {
 				return err
 			}

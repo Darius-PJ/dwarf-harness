@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"uuid"
+
+	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 )
 
 // RequestPromotion returns an admitted ID's state or admits one native request.
@@ -22,6 +24,40 @@ func (s *Service) RequestPromotion(ctx context.Context, r Request) (RequestState
 		return RequestState{}, &UnavailableError{Reason: "no_validator"}
 	}
 	return s.admit(ctx, plan, token)
+}
+
+// LandingTarget names the next request's predecessor only when exactly one
+// dedicated scratch is open. ScratchCount is capped at two.
+type LandingTarget struct {
+	ScratchCount                   int
+	WorkspaceID, Head, RestartFrom uuid.UUID
+}
+
+// LandingTarget reads the latest admission, not the latest ending. It neither
+// opens a scratch nor runs Git. Admission rechecks the tuple under this lock.
+func (s *Service) LandingTarget(contextID uuid.UUID) (LandingTarget, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.usableLocked(); err != nil {
+		return LandingTarget{}, err
+	}
+	var target LandingTarget
+	for pair, id := range s.pairs {
+		if pair.context != contextID {
+			continue
+		}
+		if target.ScratchCount == 1 {
+			return LandingTarget{ScratchCount: 2}, nil
+		}
+		target.ScratchCount, target.WorkspaceID = 1, pair.workspace
+		head := s.scratches[id].head
+		if s.requests[head].ending == ledger.TypePromotionFailed {
+			target.RestartFrom = head
+		} else {
+			target.Head = head
+		}
+	}
+	return target, nil
 }
 
 // PromotionSnapshot contains copied record facts for Core's coordinator.

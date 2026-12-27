@@ -13,6 +13,19 @@ import (
 // authenticated native peer; the task binding is resolved from Core settings.
 // Only an explicit retry may dispatch a bound, authoritatively unadmitted call.
 func (s *Service) SubmitLauncher(ctx context.Context, principal ledger.LauncherPrincipal, request ledger.LauncherMeaning) (LauncherResult, error) {
+	return s.submitLauncher(ctx, principal, request, false)
+}
+
+// SubmitLanding submits a promotion only while its context is idle. This
+// transient precondition is not part of either durable command identity.
+func (s *Service) SubmitLanding(ctx context.Context, principal ledger.LauncherPrincipal, request ledger.LauncherMeaning) (LauncherResult, error) {
+	if request.Operation != "promotion.request" {
+		return LauncherResult{}, ErrInvalid
+	}
+	return s.submitLauncher(ctx, principal, request, true)
+}
+
+func (s *Service) submitLauncher(ctx context.Context, principal ledger.LauncherPrincipal, request ledger.LauncherMeaning, requireIdle bool) (LauncherResult, error) {
 	if !principal.SameIdentity(principal) {
 		return LauncherResult{}, ErrInvalid
 	}
@@ -26,7 +39,7 @@ func (s *Service) SubmitLauncher(ctx context.Context, principal ledger.LauncherP
 		return LauncherResult{}, err
 	}
 	defer s.active.Done()
-	g, result, err := s.bindLauncher(ctx, principal, request)
+	g, result, err := s.bindLauncher(ctx, principal, request, requireIdle)
 	if err != nil || result.State != "bound" {
 		return result, err
 	}
@@ -37,7 +50,7 @@ func (s *Service) SubmitLauncher(ctx context.Context, principal ledger.LauncherP
 	case ledger.LauncherTurnCancel:
 		command.Arguments = session.TurnCancel{TurnID: a.TurnID}
 	case ledger.LauncherPromotionRequest:
-		command.Arguments = session.PromotionRequest{WorkspaceID: a.WorkspaceID, Head: a.Head, RestartFrom: a.RestartFrom}
+		command.Arguments = session.PromotionRequest{WorkspaceID: a.WorkspaceID, Head: a.Head, RestartFrom: a.RestartFrom, RequireIdle: requireIdle}
 	}
 	view, err := s.OpenSession(ctx, bindingOf(request.Origin))
 	if err != nil {
@@ -56,9 +69,14 @@ func (s *Service) SubmitLauncher(ctx context.Context, principal ledger.LauncherP
 	return observed, nativeErr
 }
 
-func (s *Service) preflightLauncher(ctx context.Context, reads *historyReadSet, request ledger.LauncherMeaning) (uuid.UUID, error) {
+func (s *Service) preflightLauncher(ctx context.Context, reads *historyReadSet, request ledger.LauncherMeaning, requireIdle bool) (uuid.UUID, error) {
 	origin := request.Origin
 	if request.Operation != "turn.cancel" {
+		if requireIdle {
+			if err := s.landingActivityLocked(origin).refusal(); err != nil {
+				return uuid.UUID{}, err
+			}
+		}
 		if err := s.checkLauncherContext(origin, request.Expected); err != nil {
 			return uuid.UUID{}, err
 		}

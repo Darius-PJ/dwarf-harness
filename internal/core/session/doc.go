@@ -9,7 +9,8 @@
 // authority. A Command uses schema 1, a UUIDv7 command ID and a context of that
 // agent and session, and carries exactly one value from the closed set:
 // message.send with MessageSend, turn.cancel with TurnCancel, turn.status with
-// TurnStatus, context.status with ContextStatus, promotion.request with
+// TurnStatus, context.status with ContextStatus, promotion.prepare with
+// PromotionPrepare, promotion.request with
 // PromotionRequest, promotion.status with PromotionStatus, promotion.cancel with
 // PromotionCancel, service.status with ServiceStatus or service.outages with
 // ServiceOutages. The validation operations carry ValidationRequest,
@@ -22,7 +23,8 @@
 // meaning is refused.
 // Command.Expected optionally supplies the context revision for message.send
 // and promotion.request or the continuation owner version for turn.cancel.
-// Omission preserves the existing in-process entrance. A supplied expectation
+// PromotionRequest with RequireIdle requires the expected context revision.
+// Otherwise omission preserves the in-process entrance. A supplied expectation
 // is never replaced by a newly observed revision; native accepted retries win
 // before current revision checks, and an ended cancellation is too_late.
 // turn.cancel's accepted outcome means its stop was recorded, not that the
@@ -32,6 +34,13 @@
 // current availability, not a rewritten saved phase. Current turn.inspect
 // authority controls status disclosure.
 // Same-ID message.send retrieval also requires current turn.inspect authority.
+//
+// promotion.prepare returns PromotionPrepareResult, not a reservation. It
+// reports Working and LandingRunning separately, and a Target only for one
+// open dedicated scratch. With an Attempt, Core reports admitted if it has
+// the native receipt, deciding otherwise; the host alone can rule out the
+// old connection and replace deciding with not_admitted. No attempt gives
+// an empty AttemptState. No preparation takes an expectation.
 //
 // promotion.request returns PromotionResult: admitted means the immutable
 // capture and native receipt committed, not that canonical was accepted.

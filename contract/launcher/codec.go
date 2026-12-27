@@ -68,6 +68,7 @@ var operations = map[string]operation{
 	"session.list":         operationOf[SessionList, SessionListResult](HostScope, NoIdempotency),
 	"message.send":         operationOf[MessageSend, MutationResult](SessionScope, LauncherBind, "context"),
 	"turn.cancel":          operationOf[TurnCancel, MutationResult](SessionScope, LauncherBind, "continuation"),
+	"promotion.prepare":    operationOf[PromotionPrepare, PromotionPrepareResult](SessionScope, NoIdempotency),
 	"promotion.request":    operationOf[PromotionRequest, MutationResult](SessionScope, LauncherBind, "context"),
 	"promotion.status":     operationOf[PromotionStatus, PromotionStatusResult](SessionScope, NoIdempotency),
 	"promotion.cancel":     operationOf[PromotionCancel, PromotionResult](SessionScope, NativeState),
@@ -376,6 +377,16 @@ func validateValue(value any) error {
 	case ValidationView:
 		if !slices.Contains([]string{"sealed", "obsolete", "released"}, p.Visibility) ||
 			p.Visibility != "released" && (p.Reason != "" || p.Gate != "" || p.Checks != nil || p.NotLaunched != nil || p.Incident != nil) {
+			return ErrProtocol
+		}
+	case PromotionPrepareResult:
+		if p.ContextRevision < 0 || !slices.Contains([]string{"none", "one", "several"}, p.ScratchState) ||
+			(p.ScratchState == "one") != (p.Target != nil) ||
+			p.AttemptState != nil && !slices.Contains([]string{"admitted", "not_admitted", "deciding"}, *p.AttemptState) {
+			return ErrProtocol
+		}
+	case PromotionTarget:
+		if p.Head != (uuid.UUID{}) && p.RestartFrom != (uuid.UUID{}) {
 			return ErrProtocol
 		}
 	case PromotionView:

@@ -39,7 +39,7 @@ func TestPromotionGateUnavailableWindows(t *testing.T) {
 		meaning := launcherMessage(t, f.turnFixture)
 		meaning.Operation = "promotion.request"
 		meaning.Arguments = ledger.LauncherPromotionRequest{WorkspaceID: f.registered.ID, Head: a.CommandID}
-		if _, result, err := f.service.bindLauncher(t.Context(), launcherPrincipal(), meaning); err != nil || result.State != "bound" {
+		if _, result, err := f.service.bindLauncher(t.Context(), launcherPrincipal(), meaning, false); err != nil || result.State != "bound" {
 			t.Fatalf("bind promotion: %+v %v", result, err)
 		}
 		expected := session.ExpectedEntity(meaning.Expected)
