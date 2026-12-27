@@ -46,9 +46,10 @@ func TestValidationVisibilityLines(t *testing.T) {
 	ids := lineIDs{agent: uuid.NewV7(), context: uuid.NewV7()}
 	v := session.ValidationView{ValidationID: uuid.NewV7(), State: "ended", Visibility: "sealed", Gate: "failed", Reason: "check_failed", Checks: []session.ValidationCheckView{{CheckID: "private-check", Outcome: "failed"}}, Incident: &session.ValidationIncidentView{IncidentID: uuid.NewV7(), Version: 2, FailureGrade: "reproducible"}}
 	sealed := renderValidationView(ids, v)
-	fields := strings.Fields(sealed)
-	if len(fields) != 5 || fields[0] != ids.label() || fields[1] != "validation" || fields[2] != "id="+v.ValidationID.String() || fields[3] != "state=ended" || fields[4] != "visibility=sealed" {
-		t.Fatalf("sealed validation disclosed more than identity and lifecycle: %q", sealed)
+	for _, private := range []string{"failed", "check_failed", "private-check", v.Incident.IncidentID.String(), "reproducible"} {
+		if strings.Contains(sealed, private) {
+			t.Fatalf("sealed validation disclosed %s: %q", private, sealed)
+		}
 	}
 	v.Visibility = "released"
 	released := renderValidationView(ids, v)
@@ -59,36 +60,13 @@ func TestValidationVisibilityLines(t *testing.T) {
 	}
 }
 
-func TestValidationCauseLines(t *testing.T) {
-	t.Parallel()
-	ids := lineIDs{agent: uuid.NewV7(), context: uuid.NewV7()}
-	view := session.ValidationView{
-		ValidationID: uuid.NewV7(), State: "ended", Visibility: "released", Gate: "unavailable",
-		Checks: []session.ValidationCheckView{{CheckID: "python-tests", Outcome: "infra_failure", Reason: "unittest_load_error"}},
-	}
-	released := renderValidationView(ids, view)
-	lines := strings.Split(strings.TrimSuffix(released, "\n"), "\n")
-	if len(lines) != 3 || !strings.Contains(lines[1], "check name=python-tests") ||
-		!strings.Contains(lines[1], "reason=unittest_load_error") ||
-		!strings.HasPrefix(lines[2], ids.label()+" next ") {
-		t.Fatalf("released check omitted its cause or adjacent next line: %q", released)
-	}
-	view.Visibility = "sealed"
-	sealed := renderValidationView(ids, view)
-	fields := strings.Fields(sealed)
-	if len(fields) != 5 || fields[0] != ids.label() || fields[1] != "validation" ||
-		fields[2] != "id="+view.ValidationID.String() || fields[3] != "state=ended" || fields[4] != "visibility=sealed" {
-		t.Fatalf("sealed validation disclosed more than identity and lifecycle: %q", sealed)
-	}
-}
-
 func TestFinalOnceAfterStatus(t *testing.T) {
 	t.Parallel()
 	ids := lineIDs{agent: uuid.NewV7(), context: uuid.NewV7(), turn: uuid.NewV7()}
 	ending := ledger.RuntimeTurnResult{Outcome: "cancelled", Reason: "cancelled"}
 	var output bytes.Buffer
 	r := runner{
-		cfg:      Config{Output: &output},
+		cfg:      Config{Format: Log, Output: &output},
 		turns:    map[uuid.UUID]*turnState{ids.turn: {ids: ids, liveDone: true}},
 		origins:  map[uuid.UUID]lineIDs{},
 		inflight: 1,

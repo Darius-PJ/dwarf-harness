@@ -19,11 +19,15 @@
 // both. ConfiguredContext and Configuration convert only the view; no settings
 // file is generated or imported, and managed starts need no --settings.
 //
-// Run serves the given Sessions. Plain text sends message.send to the
+// Run serves the given Sessions. Config.Format is required: Log retains the
+// technical transcript used by the executable, Plain names agents and contexts
+// and groups live work into reports. In Plain, /help lists enabled choices.
+// Plain text sends message.send to the
 // selected context with fresh command and turn IDs. /context takes an agent
 // and context UUID pair or AGENT/TITLE. Agent names ignore case; the entire
 // title after the first slash matches exactly. Duplicate titles have stable
-// (1), (2), ... suffixes assigned in context-ID order. Names, aliases and IDs
+// (1), (2), ... suffixes assigned in context-ID order at the first listing;
+// later duplicates take the next number. Names, aliases and IDs
 // have no priority over each other; ambiguous selections send nothing.
 // /service accepts an optional agent name or UUID.
 //
@@ -40,11 +44,19 @@
 // The IPC client requires that expectation. Plain text and cancellation
 // shorthand first read the current context revision or turn owner version
 // once; no refused command is automatically refreshed or retried.
-// Commands run one at a time in arrival order. Every displayed line carries the
-// short [agent/context/turn] identity of the event, turn or command it reports,
-// never the current selection, and escapes controls, ANSI and OSC sequences,
-// carriage returns, format characters and invalid UTF-8 while keeping
-// printable Unicode; each line of multiline text is labelled.
+// Commands run one at a time in arrival order. Work is labelled by its
+// origin, never the current selection: short [agent/context/turn] in Log,
+// agent and title in Plain. Controls, ANSI and OSC sequences, lone carriage
+// returns, format characters and invalid UTF-8 are escaped.
+//
+// /details [@N] shows the last report's or the numbered report's identities,
+// including the current context revision when available, and a fresh unsent
+// command ID for /send. /details on and /details off toggle automatic details
+// without generating IDs or doing reads. The window keeps coordinates, not
+// content, for 256 logical messages across reconnects. /context, /timeline
+// and /cause accept @N; /status, /final and /cancel require that the report
+// be about the turn itself, not just one of its tools or calls.
+// Any other /command is refused locally.
 // /final verifies turn.status and reads FinalText in the same worker job,
 // using the turn's recorded origin when known, otherwise the selection. A
 // wrong origin is refused, never relabelled; unfinished turns have no answer.
@@ -60,13 +72,15 @@
 // A lost connection prints host_connection_lost once and stays disconnected.
 // Queued commands become not_sent; an in-flight mutation becomes outcome_unknown
 // with its original command, turn and expected revision. Neither is replayed.
-// Only /reconnect, /context, /quit and an interrupt act while disconnected;
+// Only /details (local only), /reconnect, /context, /quit and an interrupt act while disconnected;
 // other input prints disconnected. /reconnect makes one dial-only attempt:
 // failure keeps the current connection, success replaces it. The exact selection
 // survives only if still enabled; otherwise selection_unavailable asks for an
 // explicit /context. Recorded turn origins never follow selection changes.
 //
-// Attach takes one authorized Snapshot per agent before ready. Each row prints
+// Attach takes one authorized Snapshot per agent. Plain lists the available
+// contexts, selection and any problems, including holds from the session
+// list, separately from the observed cost of each turn. In Log each row prints
 // its context, eligibility, service, active turns, latest result and validations.
 // Last-result lines carry the full turn ID and source sequence, offer /final,
 // and never replay old answer text automatically. A snapshot through_seq=H line
@@ -86,7 +100,8 @@
 // recovery_pending status removes it from the active set as unresumable without
 // a final answer. These reads neither advance event cursors nor start model work.
 //
-// Refused mutations carrying MutationView print their request ID, state,
+// In Log and explicit /send replies, refused mutations carrying MutationView
+// print their request ID, state,
 // binding and available native sequences and turn ID under the request's
 // origin. They are never described as applied; resolved successes keep the
 // ordinary command line.
@@ -118,7 +133,8 @@
 // acceptance, and requirements_changed asks for cancellation, not unbuilt
 // requirements refresh.
 //
-// Held sends show session.ErrEligibilityHeld's fixed class and the copied gate's
+// Plain explains holds and first-action progress without listing identifiers.
+// In Log, held sends show session.ErrEligibilityHeld's fixed class and the copied gate's
 // state, reason, version, operation and through-sequence. The same gate appears
 // at attachment, on /status <turn>, on context.status sent through /send, and on
 // eligibility events. A redacted view shows only the fields Core supplied;
@@ -132,7 +148,7 @@
 // Only the trusted owner's Core Service transitions set or release the gate;
 // there is no terminal eligibility command or automatic resend on release.
 //
-// /service, /outages and their passive /send equivalents use the same bounded
+// In Log, /service, /outages and their passive /send equivalents use the same bounded
 // identifier formatting as WriteServiceStatus at startup. Lost service prints
 // as service_loss, separately from eligibility and saved turn state. No service
 // command sets state or sends work. Retained-source and recovery errors remain
@@ -146,7 +162,14 @@
 // Run or the existing refusal line. A missing snapshot is never shown as healthy.
 //
 // Run takes one live subscription per active turn of every agent, not only the
-// selection. Provisional text prints as "live (provisional):" and is never the
+// selection. Plain marks every physical line of agent text with "says:",
+// treats CRLF as a line break and finishes a partial line at each tool start.
+// Tool results show the requested path, not a claim about changed files.
+// The automatic recorded answer is printed unless the raw text already
+// displayed ends with that exact nonempty answer. /final never suppresses it.
+// Only a turn observed continuously with a known price for each model call
+// can show a complete cost; amounts still reserved are not charges.
+// In Log provisional text prints as "live (provisional):" and is never the
 // answer; after the recorded ending and the end of provisional text, a
 // finished turn's durable answer prints as "final (durable):" from
 // Session.FinalText. Each turnState counts live bytes by host incarnation,

@@ -43,7 +43,7 @@ func TestEligibilitySendRendering(t *testing.T) {
 				view.State, view.Reason, view.FirstAction = "eligible", "none", nil
 			}
 			var output bytes.Buffer
-			r := runner{cfg: Config{Output: &output, Describe: func(error) string { return "other refusal" }}}
+			r := runner{cfg: Config{Format: Log, Output: &output, Describe: func(error) string { return "other refusal" }}}
 			r.result(job{ids: ids, command: session.Command{Operation: "message.send"}}, session.CommandResult{Data: view}, cause)
 			got := output.String()
 			requireDisplay(t, got, "state="+view.State, "reason="+view.Reason, "version=3", "operation="+view.OperationID.String(), "through=42")
@@ -81,7 +81,7 @@ func TestEligibilityStatusRendering(t *testing.T) {
 					data = session.ContextView{ContextID: ids.context, Eligibility: &view}
 				}
 				var output bytes.Buffer
-				r := runner{cfg: Config{Output: &output}}
+				r := runner{cfg: Config{Format: Log, Output: &output}}
 				r.result(job{ids: ids}, session.CommandResult{Data: data}, nil)
 				got := output.String()
 				requireDisplay(t, got, "state=first_action_required", "reason=owner_review", "version=3", view.OperationID.String())
@@ -133,7 +133,7 @@ func TestEligibilityFirstActionRendering(t *testing.T) {
 				first.Declaration.Refusal.Code = "future_refusal"
 			}
 			var output bytes.Buffer
-			r := runner{cfg: Config{Output: &output}}
+			r := runner{cfg: Config{Format: Log, Output: &output}}
 			r.result(job{ids: ids}, session.CommandResult{Data: session.ContextView{Eligibility: &view}}, nil)
 			got := output.String()
 			requireDisplay(t, got, "disposition="+disposition, "first_admitted_sequence=10")
@@ -165,7 +165,7 @@ func TestEligibilityEventRendering(t *testing.T) {
 	ids, view := eligibilityDisplay()
 	view.State, view.Reason, view.FirstAction.Disposition = "eligible", "none", ""
 	var output bytes.Buffer
-	r := runner{cfg: Config{Output: &output}}
+	r := runner{cfg: Config{Format: Log, Output: &output}}
 	r.event(session.Event{Sequence: view.ThroughSequence, Type: "eligibility.changed", AgentID: ids.agent, ContextID: ids.context, Data: view})
 	got := output.String()
 	requireDisplay(t, got, "event eligibility.changed", "state=eligible", "reason=none", "version=3", "operation="+view.OperationID.String(), "through=42", "first-action action="+view.FirstAction.Declaration.ActionID.String(), "first-action-initial", "first-action-permitted")

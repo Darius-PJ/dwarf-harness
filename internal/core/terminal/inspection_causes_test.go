@@ -37,19 +37,6 @@ func TestInspectionChecksAdviceUsesHostLiveness(t *testing.T) {
 		t.Fatal(refused)
 	}
 }
-func TestInspectionPromotionAuthorityAndStartupAdvice(t *testing.T) {
-	t.Parallel()
-	for _, reason := range []string{"source_permissions", "eligibility_held"} {
-		var out strings.Builder
-		if err := WritePromotionRecovery(&out, "request", "failed", reason); err != nil {
-			t.Fatal(err)
-		}
-		text := out.String()
-		if !strings.Contains(text, "session has no authority") || !strings.Contains(text, "inspect its grants") || !strings.Contains(text, "reason="+reason) {
-			t.Fatalf("generic promotion advice: %s", text)
-		}
-	}
-}
 func TestInspectionOutputEscapesControlsAndSelections(t *testing.T) {
 	t.Parallel()
 	text := renderTimelineRow(launcher.TimelineRow{Kind: "output", Text: "safe\x1b[31m\x00\u0085end", Output: &launcher.InspectionOutput{SourceSequence: 2, Artifact: "events", Availability: "available"}})

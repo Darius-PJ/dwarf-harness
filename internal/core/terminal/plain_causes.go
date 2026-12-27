@@ -1,0 +1,228 @@
+package terminal
+
+import "fmt"
+
+const (
+	holdAdvice   = "This terminal can't release the hold. Run the doctor command with the host stopped to see what holds it."
+	folderAdvice = " /diagnostic on, then /storage shows where it is."
+)
+
+func (r *runner) advice(m *message, code string) string {
+	command := "/service"
+	switch code {
+	case "credential_denied", "scoped_denied", "quota_exhausted", "rate_limited", "overloaded":
+		command = r.serviceCommand(m)
+	}
+	return plainCause(code, command, r.messages.count+1, m.subject.Kind == "turn")
+}
+
+// Keep native diagnostics, open tokens and provider-supplied strings out of
+// reports. The repair is part of each cause, not a generic retry suffix.
+func plainCause(code, service string, n uint64, turn bool) string {
+	switch code {
+	case "required_authority_missing", "eligibility_held", "request_unauthorized":
+		return "This work isn't permitted. Review its grants before new work."
+	case "route_missing":
+		return "No model route is set. Configure one before new work."
+	case "route_revision":
+		return "The model route changed. Review it before new work."
+	case "credential_missing":
+		return "The needed credential is missing. Bind it before new work."
+	case "spend_ceiling_missing":
+		return "A spending ceiling is missing. Review money settings before new work."
+	case "spend_disabled":
+		return "Spending is disabled. Review money settings before new work."
+	case "paid_violation":
+		return "Paid work is blocked after a money-limit violation. Compare the provider's charges with /spend before changing the block."
+	case "budget_exposure":
+		return "There's not enough money available for another reservation. See /spend for charges and open holds."
+	case "credential_denied":
+		return "The provider rejected the credential. Review it, then check " + service + "."
+	case "scoped_denied":
+		return "The provider denied this account's route. Review the account, then check " + service + "."
+	case "quota_exhausted":
+		return "The provider account's quota is exhausted. Review funding, then check " + service + "."
+	case "rate_limited":
+		return "The provider rate-limited this call. See " + service + " before trying again."
+	case "overloaded":
+		return "The provider is overloaded. Check " + service + " before trying again."
+	case "unreachable":
+		return "The provider couldn't be reached; the message wasn't resent. Check the connection before sending it again."
+	case "owner_money_exhausted":
+		return "The owner's money limit stopped service. Review /spend before new work."
+	case "service_cause_unsupported":
+		return "This build can't read a service problem. Use a supporting build; don't assume it cleared."
+	case "private_integrity":
+		return "Private history couldn't be verified; affected work is blocked. Stop new work and run the doctor command with the host stopped."
+	case "process_unconfirmed":
+		return "A process started by the last host may still be running, so its files may still be in use. Start the host again to retry; if it keeps failing, restart Windows first."
+	case "previous_host_unclean":
+		return "The last host didn't shut down cleanly. Work that was running then was cut off and won't restart. Check /spend for any money still reserved."
+	case "service_recovery_pending":
+		return "Service recovery isn't finished. Don't delete anything in the colony folder. Restart the host to try again."
+	case "checks_native_quarantined_unknown":
+		return "A check folder is quarantined (set aside because its process may still be running). Keep it until recovery confirms the process has stopped." + folderAdvice
+	case "cursor_gap":
+		return "Some updates were missed; reading this agent's current state again."
+	case "snapshot_failed":
+		return "This agent's current work couldn't be read, so its state is unknown and its updates have stopped. Type /reconnect."
+	case "recovery_unavailable":
+		return "This host can't show recovery state. Stop it with its own build, then use matching builds."
+	case "live_reset":
+		return "Live text was replaced; earlier words aren't a recorded answer."
+	case "live_stream_lost":
+		return fmt.Sprintf("The old host's live text was lost and can't be recovered. See /status @%d.", n)
+	case "disconnected":
+		return "This window is disconnected; queued commands won't be replayed. Type /reconnect."
+	case "outcome_unknown":
+		check := "/timeline"
+		if turn {
+			check = "/status"
+		}
+		return fmt.Sprintf("The connection ended before the reply, so it is unknown whether this command took effect. Type /reconnect, then %s @%d to see. Don't send it again before you know.", check, n)
+	case "not_sent":
+		return "This command was not sent and won't be sent later. Type /reconnect, then send it again if you still want it."
+	case "selection_unavailable":
+		return "This context isn't enabled in this window; nothing was sent. Type /help for choices or /reconnect to refresh them."
+	case "unauthorized":
+		return "This window isn't running in the colony owner's own sign-in session, or it has restricted rights. Open it from the owner's normal session; don't loosen any permission to make it work."
+	case "incompatible":
+		return "The host uses a different build. Stop it with that build, then use matching programs."
+	case "wrong_colony":
+		return "This connection belongs to another colony. Start again with the right colony directory."
+	case "busy":
+		return "The host is busy. Close an unused view or wait before trying again."
+	case "protocol_error":
+		return "The host sent an invalid message. Use matching builds before reconnecting."
+	case "no_host":
+		return "No host is running. Start this colony normally, or with --host --no-terminal, then attach."
+	case "host_running":
+		return "A host is running; offline inspection didn't run. Stop it before the doctor command."
+	case "colony_in_use":
+		return "Another program holds the colony; offline inspection didn't run. Close that program before the doctor command."
+	case "non_host_holder":
+		return "Another program holds the colony but isn't an answering host. Close it before starting a host."
+	case "host_timeout":
+		return "The host didn't answer in time. Check it before reconnecting; no work was resent."
+	case "host_stopping":
+		return "The previous host is still stopping. Wait for it to stop."
+	case "host_connection_lost":
+		return "Connection lost; the host's work wasn't cancelled and queued commands won't be resent. Type /reconnect."
+	case "closure_unconfirmed":
+		return "Work and child processes may not have stopped, so their folders may still be in use. Check the next host's recovery report."
+	case "stale_revision":
+		check := "/timeline"
+		if turn {
+			check = "/status"
+		}
+		return fmt.Sprintf("The target changed after this command was prepared. Read %s @%d before a new command.", check, n)
+	case "command_mismatch":
+		return fmt.Sprintf("This command ID was used for different work, so the new request was refused. Check /cause @%d for the original request.", n)
+	case "invalid_binding":
+		return "That agent and context don't go together. Nothing went to another context. See /help for choices."
+	case "invalid_command":
+		return "This operation or its arguments aren't supported. See /help."
+	case "not_ready":
+		return "The host isn't ready for this operation. Wait for it to be ready."
+	case "in_progress":
+		return fmt.Sprintf("The original command is still running. Check /cause @%d; don't submit it again.", n)
+	case "recovery_pending":
+		return fmt.Sprintf("This result is still unknown during recovery. Keep the original request and check /cause @%d before new work.", n)
+	case "held":
+		return "The owner's work decision holds this work. " + holdAdvice
+	case "unavailable":
+		return "This host operation isn't available. Check host readiness before trying again."
+	case "too_large":
+		return "The request or result exceeds its limit. Use a smaller page or input."
+	case "closed":
+		return "This connection is closed. Type /reconnect before checking the original request."
+	case "stale_page":
+		return "The list changed while it was being read, so it's incomplete. Ask for it again."
+	case "startup_failed":
+		return "Host startup failed. Fix the reported problem before starting again."
+	case "no_startup_result":
+		return "The host gave no startup result. Check executable access before starting again."
+	case "endpoint_failed":
+		return "The host couldn't secure its private connection. Check the owner's access without loosening permissions."
+	case "discovery_failed":
+		return "The host couldn't safely tell other windows how to connect. Check the owner's access to its private run folder." + folderAdvice
+	case "spawn_failed":
+		return "The host couldn't start. Check executable access before starting again."
+	case "validation_disabled":
+		return "Landing checks are disabled. Configure validation_capacity through startup set, or legacy settings, before landing."
+	case "unsupported_platform":
+		return "This platform can't run the checks; no check passed. Use a supported platform."
+	case "validation_interrupted":
+		return fmt.Sprintf("The previous host exit interrupted the checks; they didn't pass. Check /timeline @%d before running them again.", n)
+	case "validation_recovery_pending":
+		return "Check processes may not have stopped. Restart the host for recovery before new work."
+	case "file_scratch_required":
+		return "This context can't create the task's working copy. Let the task's own context make an allowed file call first."
+	case "file_git_unavailable":
+		return "Git is missing. Restore it, then run the doctor command with the host stopped."
+	case "file_inputs_unavailable":
+		return "Pinned workspace inputs are missing. Restore their saved copies or review inputs with the host stopped."
+	case "file_inputs_stale":
+		return "Git or workspace inputs changed. Review and apply inputs with the host stopped."
+	case "file_workspace_unverified":
+		return "The repository or main can't be verified. Repair workspace registration or inputs, keep main present and not checked out, then run the doctor command offline."
+	case "file_scratch_failed":
+		return "The working copy couldn't be created. Check access and free space, then run the doctor command offline and restart for recovery."
+	case "checks_disabled":
+		return "In-turn checks are disabled. Configure mid_turn_checks.max_runs_per_turn, total_ms and stop_grace_ms before new work."
+	case "checks_invalid_names":
+		return "These check names aren't valid. Use exact declared qualified names from one allowed workspace."
+	case "checks_undeclared":
+		return "A check isn't declared. Use only declared check names."
+	case "checks_read_scope":
+		return "This check can't read the whole workspace root. Ask the owner to review its workspace grant."
+	case "checks_run_bound":
+		return "This turn used its check-run limit. Don't run more checks in this turn."
+	case "checks_time_bound":
+		return "This turn used its check time or reached its deadline. Don't run more checks in this turn."
+	case "checks_result_bound":
+		return "Check results exceed their limit. Choose fewer checks or review turn_policy.max_result_bytes."
+	case "checks_input_bound":
+		return "Check inputs exceed a limit. Reduce them or review that limit."
+	case "checks_queue_full":
+		return "The check queue or this context's capacity is full. Wait for space before trying again."
+	case "checks_native_capacity":
+		return "There's not enough free process capacity for checks. Wait or review validation capacity."
+	case "checks_priority_waiting":
+		return "Landing checks went first, so the remaining checks didn't run. Try them later if still wanted; don't count on a retry or refund."
+	case "checks_policy_changed":
+		return "The check policy changed during this run. Review the new settings before new work."
+	case "checks_inputs_invalid":
+		return "A check input or environment can't be used. Repair it; for the environment, review its toolchain and validation_capacity.per_job."
+	case "checks_failed":
+		return fmt.Sprintf("A check failed. Fix the change or environment; for output: /diagnostic on, then /output @%d.", n)
+	case "checks_refused_before_admission":
+		return "The checks were refused before they started. Review the check settings."
+	case "checks_finished":
+		return "Checks ended; their individual results decide whether they passed. This didn't land the change."
+	case "checks_cancelled":
+		return "Checks were cancelled; they didn't pass. Start new work only if still wanted."
+	case "checks_content_invalid":
+		return "The guard withheld check content. Remove sensitive or invalid output at its source; don't bypass the guard."
+	case "checks_stopping":
+		return "Checks are stopping. Wait until they stop; no model call or retry follows."
+	case "checks_recovery_pending":
+		return "Check recovery isn't finished. Restart the host to finish recovery before new work."
+	case "checks_capture_busy":
+		return "Another context is writing this working copy. Let it finish before saving the change for checking."
+	case "checks_native_quarantined_live":
+		return "A check folder is quarantined (set aside because its process may still be running). Keep it, stop affected work and restart the host; the folder may stay quarantined." + folderAdvice
+	case "checks_interrupted":
+		return "The last host exit interrupted these checks. Check their history before sending that work again."
+	case "checks_host_recovery_pending":
+		return "A check's host process may still be running. Keep its folder until no check process runs, for example after restarting Windows, then remove it and restart the host." + folderAdvice
+	case "checks_native_quarantined":
+		return "This check folder is quarantined (set aside because its process may still be running) and won't be reused. Remove it only after no check process runs, for example after restarting Windows." + folderAdvice
+	case "checks_cleanup_failed":
+		return "Check processes have stopped but cleanup failed. Check the old folder and restart the host to try cleanup." + folderAdvice
+	case "checks_recording_failed":
+		return "The check result couldn't be saved; its processes and folders are still in use. Stop affected checks and repair storage before restarting."
+	default:
+		return "This build can't read the cause. Type /reconnect to check the current state."
+	}
+}

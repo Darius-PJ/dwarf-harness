@@ -26,7 +26,7 @@ func TestServiceTerminal(t *testing.T) {
 		}
 		requireDisplay(t, output.String(), agent.String(), cause.String(), outage.String(), "state=service_loss", "retained=1", "credential_denied", "through=42", "process_unconfirmed")
 		output.Reset()
-		r := runner{cfg: Config{Output: &output}}
+		r := runner{cfg: Config{Format: Log, Output: &output}}
 		r.result(job{}, session.CommandResult{Data: v}, nil)
 		r.result(job{}, session.CommandResult{Data: outageListing{page: session.ServiceOutagePage{Rows: []session.ServiceOutageRow{row}, ThroughSequence: 42}}}, nil)
 		requireDisplay(t, output.String(), agent.String(), cause.String(), outage.String(), "state=service_loss", "retained=1", "active=true")

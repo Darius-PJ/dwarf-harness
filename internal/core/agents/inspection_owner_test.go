@@ -293,7 +293,7 @@ func TestInspectionQuantumPaidRefusalTerminal(t *testing.T) {
 	}
 	inspector := &inspectionTestTerminal{service: f.service}
 	var output bytes.Buffer
-	err := terminal.Run(context.Background(), terminal.Config{Connection: terminal.Connection{Inspector: inspector}, Input: strings.NewReader(`/cause {"turn":"` + turn.String() + `"}` + "\n"), Output: &output})
+	err := terminal.Run(context.Background(), terminal.Config{Format: terminal.Log, Connection: terminal.Connection{Inspector: inspector}, Input: strings.NewReader(`/cause {"turn":"` + turn.String() + `"}` + "\n"), Output: &output})
 	if inspector.query != nil {
 		defer inspector.query.Close()
 	}

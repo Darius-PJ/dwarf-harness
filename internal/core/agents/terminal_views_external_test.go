@@ -530,7 +530,7 @@ func openTerminalView(t *testing.T, ctx context.Context, fixture agents.Terminal
 		return terminal.Connection{HostID: next.Welcome.HostID, Agents: []terminal.Agent{a}, Code: terminalCode, Done: next.Done(), Err: next.Err, Close: next.Close}, nil
 	}
 	go func() {
-		h.err = terminal.Run(ctx, terminal.Config{Connection: terminal.Connection{HostID: client.Welcome.HostID, Agents: []terminal.Agent{a}, Code: terminalCode, Done: client.Done(), Err: client.Err, Close: client.Close}, Reconnect: reconnect, Input: inR, Output: outW, Interrupts: h.interrupts, Describe: describeTerminal})
+		h.err = terminal.Run(ctx, terminal.Config{Format: terminal.Log, Connection: terminal.Connection{HostID: client.Welcome.HostID, Agents: []terminal.Agent{a}, Code: terminalCode, Done: client.Done(), Err: client.Err, Close: client.Close}, Reconnect: reconnect, Input: inR, Output: outW, Interrupts: h.interrupts, Describe: describeTerminal})
 		_ = outW.Close()
 		_ = inR.Close()
 		<-scanned

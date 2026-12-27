@@ -182,7 +182,7 @@ func midTurnTerminalHostChild(t *testing.T, encoded string) {
 		}
 	}()
 	fmt.Fprintln(os.Stdout, "terminal-host-ready")
-	config := terminal.Config{Input: os.Stdin, Output: writer, Interrupts: make(chan os.Signal, 1), Describe: terminalCode, Connection: terminal.Connection{Agents: []terminal.Agent{{AgentID: setting.AgentID, Session: view, Contexts: []terminal.Context{{ContextID: setting.ContextID, Title: setting.DisplayTitle}}}}}}
+	config := terminal.Config{Format: terminal.Log, Input: os.Stdin, Output: writer, Interrupts: make(chan os.Signal, 1), Describe: terminalCode, Connection: terminal.Connection{Agents: []terminal.Agent{{AgentID: setting.AgentID, Session: view, Contexts: []terminal.Context{{ContextID: setting.ContextID, Title: setting.DisplayTitle}}}}}}
 	if err := terminal.Run(t.Context(), config); err != nil {
 		t.Fatal(err)
 	}

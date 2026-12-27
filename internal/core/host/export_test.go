@@ -192,7 +192,7 @@ func TestExportRealOwnerTerminalPrivacyAndExclusivity(t *testing.T) {
 			at := int64(1793000824000000000)
 			input := "/diagnostic on\n" + command(map[string]any{"kind": "agent", "agent_id": "0199c000-0000-7000-8000-0000000000a1", "from": time.Unix(0, at).UTC().Format(time.RFC3339Nano), "until": time.Unix(0, at+1).UTC().Format(time.RFC3339Nano)}, ordinary, false) + command(map[string]any{"kind": "landing", "id": landing}, diagnostic, true) + command(map[string]any{"kind": "landing", "id": landing}, diagnostic, true)
 			var output bytes.Buffer
-			err = terminal.Run(ctx, terminal.Config{ColonyRoot: root, Connection: terminal.Connection{Inspector: client, HostID: client.Welcome.HostID, Done: client.Done(), Err: client.Err}, Input: strings.NewReader(input), Output: &output})
+			err = terminal.Run(ctx, terminal.Config{Format: terminal.Log, ColonyRoot: root, Connection: terminal.Connection{Inspector: client, HostID: client.Welcome.HostID, Done: client.Done(), Err: client.Err}, Input: strings.NewReader(input), Output: &output})
 			if err != nil {
 				t.Fatal(err)
 			}

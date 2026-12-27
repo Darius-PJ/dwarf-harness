@@ -123,6 +123,31 @@ func (r *runner) resolveContext(command, rest string, fields []string) selectorR
 }
 
 func (r *runner) selection(command string, result selectorResult) (lineIDs, bool) {
+	if r.cfg.Format == Plain && (result.malformed || len(result.matches) != 1) {
+		if result.malformed && command != "/context" && command != "/service" && len(result.choices) == 0 {
+			r.window("That turn selection isn't valid; nothing was sent. Use /help for accepted forms.")
+			return lineIDs{}, false
+		}
+		kind := "context"
+		if command == "/service" {
+			kind = "agent"
+		}
+		r.window("That selection doesn't match one enabled " + kind + "; nothing was sent. Choose:")
+		if command == "/service" {
+			for _, a := range r.connection.Agents {
+				ids := lineIDs{agent: a.AgentID}
+				if len(result.matches) > 0 && !slices.Contains(result.matches, ids) {
+					continue
+				}
+				m := message{ids: ids}
+				command := r.serviceCommand(&m)
+				r.report(m, command)
+			}
+		} else {
+			r.choices(result.choices)
+		}
+		return lineIDs{}, false
+	}
 	if result.malformed {
 		text := command + " needs one turn UUID"
 		switch command {
@@ -143,8 +168,7 @@ func (r *runner) selection(command string, result selectorResult) (lineIDs, bool
 	}
 	r.say(lineIDs{}, "refused:", command+reason)
 	for _, ids := range result.choices {
-		title := strings.ReplaceAll(r.displayTitle(ids), "\n", `\n`)
-		r.say(ids, "choice", r.agents[ids.agent].Name+"/"+title)
+		r.say(ids, "choice", r.agents[ids.agent].Name+"/"+r.displayTitle(ids))
 	}
 	return lineIDs{}, false
 }
@@ -172,12 +196,16 @@ func (r *runner) observeView(ids lineIDs, view session.TurnView) {
 	if view.Result != nil {
 		r.rememberEnding(ids, uint64(view.Result.EndingSequence))
 	}
-	if t := r.turns[ids.turn]; t != nil && view.OwnerVersion >= t.ownerVersion {
-		t.ownerVersion = view.OwnerVersion
-		if view.State == "recovery_pending" {
-			delete(r.turns, ids.turn)
-			r.resumeInput()
+	if t := r.turns[ids.turn]; t != nil && view.State == "recovery_pending" {
+		if r.cfg.Format == Plain {
+			r.speak(t, true)
+			r.flushTools(t)
+			if len(t.display.displayed) != 0 {
+				r.report(turnMessage(t.ids), "The live text isn't a recorded answer.")
+			}
 		}
+		delete(r.turns, ids.turn)
+		r.resumeInput()
 	}
 }
 
@@ -200,7 +228,17 @@ func (r *runner) activeTurn(contextID uuid.UUID) (*turnState, bool) {
 func (r *runner) turnCommand(name, rest string, fields []string) {
 	ids := r.selected
 	turn, explicit := parseFieldID(fields, 0, 1)
-	if explicit {
+	if len(fields) == 1 && strings.HasPrefix(fields[0], "@") && !strings.Contains(fields[0], "/") {
+		m, ok := r.reference(fields[0])
+		if !ok {
+			return
+		}
+		if m.subject.Kind != "turn" || m.ids.turn == (uuid.UUID{}) {
+			r.wrongKind(m, "turn to inspect or cancel")
+			return
+		}
+		ids, explicit = m.ids, true
+	} else if explicit {
 		if origin, known := r.origins[turn]; known {
 			ids = origin
 		}
@@ -219,6 +257,10 @@ func (r *runner) turnCommand(name, rest string, fields []string) {
 		active, consistent := r.activeTurn(ids.context)
 		switch {
 		case !consistent:
+			if r.cfg.Format == Plain {
+				r.report(message{ids: ids}, "This window can't identify the current turn; no stop was sent. Type /reconnect.")
+				return
+			}
 			r.say(ids, "refused:", name+" multiple running turns observed; use a turn UUID")
 			return
 		case active != nil:
@@ -227,6 +269,16 @@ func (r *runner) turnCommand(name, rest string, fields []string) {
 			next := "/status"
 			if len(fields) != 0 {
 				next += " " + strings.TrimLeftFunc(rest, unicode.IsSpace)
+			}
+			if r.cfg.Format == Plain {
+				suggestion := "/status"
+				if token := r.choice(ids); token != "" {
+					suggestion += " " + token
+				} else {
+					suggestion = fmt.Sprintf("/context @%d, then /status", r.messages.count+1)
+				}
+				r.report(message{ids: ids}, "No running turn to cancel; nothing was sent. Type "+suggestion+".")
+				return
 			}
 			r.say(ids, "refused:", "/cancel no running turn observed; next: "+next)
 			return
@@ -259,6 +311,10 @@ func (r *runner) refreshedTurn(j job, snapshot session.Snapshot) {
 				continue
 			}
 			if ids.turn != (uuid.UUID{}) {
+				if r.cfg.Format == Plain {
+					r.report(message{ids: j.ids}, "This window can't identify the current turn. Type /reconnect.")
+					return
+				}
 				r.say(ids, "refused:", "multiple running turns observed; use a turn UUID")
 				return
 			}
@@ -273,6 +329,10 @@ func (r *runner) refreshedTurn(j job, snapshot session.Snapshot) {
 		state := ""
 		if ids.turn == (uuid.UUID{}) {
 			if pending.TurnID == (uuid.UUID{}) {
+				if r.cfg.Format == Plain {
+					r.report(message{ids: ids, record: snapshot.ThroughSequence}, "No turn is visible to this window in this context.")
+					return
+				}
 				r.say(ids, "status", "no turn observed")
 				return
 			}
@@ -282,6 +342,15 @@ func (r *runner) refreshedTurn(j job, snapshot session.Snapshot) {
 		next := "/status"
 		if j.final {
 			next = "/final"
+		}
+		if r.cfg.Format == Plain {
+			m := turnMessage(ids)
+			m.record = snapshot.ThroughSequence
+			if state != "" {
+				state = " was cut off and can't resume; recovery isn't finished"
+			}
+			r.report(m, fmt.Sprintf("Turn @%d%s. Type %s @%d.", r.messages.first(m.subject), state, next, r.messages.count+1))
+			return
 		}
 		r.say(ids, "status", fmt.Sprintf("%sturn=%s; next: %s %s", state, ids.turn, next, ids.turn))
 		return

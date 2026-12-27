@@ -59,7 +59,7 @@ func terminalDescribe(err error) string {
 
 func runTerminal(t *testing.T, views []terminal.Agent, interactive bool) *terminalHarness {
 	t.Helper()
-	return runTerminalConfig(t, terminal.Config{Connection: terminal.Connection{Agents: views}, Interactive: interactive})
+	return runTerminalConfig(t, terminal.Config{Format: terminal.Log, Connection: terminal.Connection{Agents: views}, Interactive: interactive})
 }
 
 func runTerminalConfig(t *testing.T, config terminal.Config) *terminalHarness {
@@ -171,7 +171,7 @@ func TestTerminalTaskScratchCause(t *testing.T) {
 	arguments = fmt.Sprintf(`{"schema":1,"workspace_id":%q,"path":"seed.txt","max_bytes":1024}`, registered.ID)
 	f.enable(t, setting)
 	inspector := &inspectionTestTerminal{service: f.service}
-	h := runTerminalConfig(t, terminal.Config{Connection: terminal.Connection{Inspector: inspector, Agents: []terminal.Agent{
+	h := runTerminalConfig(t, terminal.Config{Format: terminal.Log, Connection: terminal.Connection{Inspector: inspector, Agents: []terminal.Agent{
 		{AgentID: setting.Binding.AgentID, Session: f.terminalView(t, setting.Binding), Contexts: []terminal.Context{{ContextID: setting.Binding.ContextID, Title: setting.DisplayTitle}}},
 	}}})
 	h.wait(t, 0, "ready")
@@ -542,7 +542,7 @@ func TestTerminalInputBoundaries(t *testing.T) {
 			return nil
 		}
 	}, Code: func(error) string { return "host_connection_lost" }}
-	h := runTerminalConfig(t, terminal.Config{Connection: connection})
+	h := runTerminalConfig(t, terminal.Config{Format: terminal.Log, Connection: connection})
 	from := h.wait(t, 0, "ready")
 	readRequest := func(quotedText string) {
 		t.Helper()

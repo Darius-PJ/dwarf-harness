@@ -19,7 +19,7 @@ func TestTerminalNameSelection(t *testing.T) {
 	}}
 	var output bytes.Buffer
 	r := runner{
-		cfg:        Config{Output: &output},
+		cfg:        Config{Format: Log, Output: &output},
 		connection: &connectionState{Connection: Connection{Agents: []Agent{a}}},
 		agents:     map[uuid.UUID]*Agent{a.AgentID: &a},
 		owners:     map[uuid.UUID]uuid.UUID{},

@@ -30,8 +30,11 @@ type Agent struct {
 
 // Context is an enabled context and its public display title.
 type Context struct {
-	ContextID uuid.UUID
-	Title     string
+	ContextID         uuid.UUID
+	Title             string
+	UnknownHolds      int64
+	UnknownHeldMicros string
+	QuarantinedChecks int64
 }
 
 // Connection owns all views on one host transport. Run closes it on replacement,
@@ -48,10 +51,23 @@ type Connection struct {
 	Code func(error) string
 	// HostLines is the executable's rendered host state and startup summary.
 	HostLines string
+	// Plain uses typed facts, never the text of HostLines.
+	HostStatus *launcher.HostStatusResult
+	Health     launcher.SessionHealth
+	ThroughSeq int64
 }
+
+// Format is a window's presentation choice, not a host or session setting.
+type Format uint8
+
+const (
+	Plain Format = iota + 1
+	Log
+)
 
 // Config wires Run to its owning host.
 type Config struct {
+	Format     Format
 	Connection Connection
 	// ColonyRoot is view-local and is used only to exclude export destinations.
 	// An absent root disables file exports, never the other owner reads.
@@ -69,11 +85,15 @@ type Config struct {
 	Describe func(error) string
 }
 
-// ErrConfig refuses missing I/O, duplicate identities, or a connection without
+// ErrConfig refuses an invalid format, missing I/O, duplicate identities, or a connection without
 // either enabled agents or an owner inspector.
 var ErrConfig = errors.New("terminal: invalid configuration")
 
 type runner struct {
+	messages             messageBook
+	names                map[uuid.UUID]string
+	missingNames         map[uuid.UUID]int
+	missingTitles        map[uuid.UUID]int
 	cfg                  Config
 	ctx                  context.Context
 	notes                chan posted
@@ -138,17 +158,17 @@ type reconnectAnswer struct {
 }
 
 type turnState struct {
-	ids          lineIDs
-	bound        uint64
-	ownerVersion int64
-	live         []byte
-	shown        int
-	liveDone     bool
-	ended        bool
-	outcome      string
-	finalAsked   bool
-	host         uuid.UUID
-	liveEpoch    uint64
+	display    turnDisplay
+	ids        lineIDs
+	bound      uint64
+	live       []byte
+	shown      int
+	liveDone   bool
+	ended      bool
+	outcome    string
+	finalAsked bool
+	host       uuid.UUID
+	liveEpoch  uint64
 }
 
 type promotionTracking struct {
@@ -185,6 +205,9 @@ type outageListing struct {
 }
 
 type job struct {
+	details          *message
+	raw              bool
+	passive          bool
 	inspection       *inspectionCommand
 	session          session.Session
 	command          session.Command
@@ -217,7 +240,7 @@ func Run(ctx context.Context, cfg Config) error {
 		cfg: cfg, notes: make(chan posted), jobs: make(chan *job), resume: make(chan struct{}, 1),
 		turns: map[uuid.UUID]*turnState{}, origins: map[uuid.UUID]lineIDs{}, cursors: map[cursorKey]eventCursor{},
 	}
-	if cfg.Input == nil || cfg.Output == nil || !r.bind(cfg.Connection) {
+	if (cfg.Format != Plain && cfg.Format != Log) || cfg.Input == nil || cfg.Output == nil || !r.bind(cfg.Connection) {
 		closeConnection(cfg.Connection)
 		return ErrConfig
 	}
@@ -228,15 +251,21 @@ func Run(ctx context.Context, cfg Config) error {
 	go r.read(lines)
 	r.wg.Add(1)
 	go r.worker()
-	r.writeService(cfg.Connection.HostLines)
-	for i := range cfg.Connection.Agents {
-		r.start(&cfg.Connection.Agents[i])
-	}
 	if len(cfg.Connection.Agents) != 0 {
 		first := cfg.Connection.Agents[0]
 		r.selected = lineIDs{agent: first.AgentID, context: first.Contexts[0].ContextID}
 	}
-	r.say(lineIDs{}, "ready", "selected "+r.selected.label()+" "+r.titles[r.selected.context]+"; commands: /context <agent> <context>, /status <turn>, /final <turn>, /cancel <turn>, /send <command JSON>, /timeline, /output, /cause, /spend, /tasks, /storage, /export, /more, /diagnostic, /help inspect, /reconnect, /shutdown, /quit")
+	if cfg.Format == Plain {
+		r.opening(uuid.UUID{})
+	} else {
+		r.writeService(cfg.Connection.HostLines)
+	}
+	for i := range cfg.Connection.Agents {
+		r.start(&cfg.Connection.Agents[i])
+	}
+	if cfg.Format == Log {
+		r.logMessage(message{ids: r.selected}, lineIDs{}, "ready", "selected "+r.selected.label()+" "+r.titles[r.selected.context]+"; commands: /context <agent> <context>, /status <turn>, /final <turn>, /cancel <turn>, /send <command JSON>, /timeline, /output, /cause, /spend, /tasks, /storage, /export, /more, /diagnostic, /help inspect, /reconnect, /shutdown, /quit")
+	}
 	// Finish already-read commands and final answers unless another interrupt
 	// forces detachment. Connection loss retires their epoch without waiting.
 	for !r.exit || !r.forced && (r.finals > 0 || r.inflight > 0 || len(r.pending) > 0) {
@@ -244,6 +273,11 @@ func Run(ctx context.Context, cfg Config) error {
 		var next *job
 		if len(r.pending) > 0 && r.running == nil {
 			j := r.pending[0]
+			if j.details != nil && (r.disconnected || r.agents[j.ids.agent] == nil || r.owners[j.ids.context] != j.ids.agent) {
+				r.pending = r.pending[1:]
+				r.showDetails(*j.details, true, true)
+				continue
+			}
 			if !j.reconnect && j.inspection == nil && j.command.Operation != "host.shutdown" && !r.enabled(j.ids) {
 				r.pending = r.pending[1:]
 				continue
@@ -273,7 +307,11 @@ func Run(ctx context.Context, cfg Config) error {
 			if err != nil {
 				r.lost(err)
 			} else if !r.shutting {
-				r.say(lineIDs{}, "host", "stopped")
+				if cfg.Format == Plain {
+					r.window("Host stopped; leaving this window.")
+				} else {
+					r.say(lineIDs{}, "host", "stopped")
+				}
 				r.exit, r.forced = true, true
 			}
 		case <-inner.Done():
@@ -298,7 +336,18 @@ func Run(ctx context.Context, cfg Config) error {
 		case <-cfg.Interrupts:
 			if r.exit {
 				r.forced = true
-				r.say(lineIDs{}, "interrupt", "leaving without waiting for pending commands")
+				if cfg.Format == Plain {
+					m := message{}
+					if r.running != nil {
+						m.id("command", r.running.command.CommandID)
+					}
+					for _, j := range r.pending {
+						m.id("command", j.command.CommandID)
+					}
+					r.report(m, "Leaving before the replies to your last commands arrived, so it is unknown whether they took effect. Open a window again and read /timeline before sending them again.")
+				} else {
+					r.say(lineIDs{}, "interrupt", "leaving without waiting for pending commands")
+				}
 			} else {
 				r.interrupt()
 			}
@@ -333,6 +382,20 @@ func (r *runner) bind(connection Connection) bool {
 	}
 	if len(agents) == 0 && connection.Inspector == nil {
 		return false
+	}
+	// Selections use only enabled bindings; names for earlier messages survive.
+	if r.names == nil {
+		r.names = make(map[uuid.UUID]string)
+	}
+	for id, a := range agents {
+		if a.Name != "" {
+			r.names[id] = a.Name
+		}
+	}
+	for id, old := range r.titles {
+		if _, enabled := titles[id]; !enabled {
+			titles[id] = old
+		}
 	}
 	r.agents, r.owners, r.titles = agents, owners, titles
 	for _, a := range agents {
@@ -373,10 +436,33 @@ func (r *runner) leave() {
 func (r *runner) cause(ids lineIDs, code, prefix string) {
 	cause := HostCauseFor(code)
 	r.lastRefusal = &launcher.TimelineRow{Kind: "cause", AgentID: ids.agent, ContextID: ids.context, TurnID: ids.turn, Cause: &launcher.InspectionCause{Class: "refused", Code: code, Evidence: "live"}}
+	if r.cfg.Format == Plain {
+		if _, inspection := inspectionCauses[code]; !inspection {
+			m := turnMessage(ids)
+			text := r.advice(&m, code)
+			if prefix == "/reconnect " {
+				text = "Couldn't reconnect: " + text
+			}
+			r.report(m, text)
+			return
+		}
+	}
 	r.say(ids, code+":", prefix+cause.Cause+"; next: "+cause.Next)
 }
 
 func (r *runner) unsent(j job, code string) {
+	if j.details != nil {
+		r.showDetails(*j.details, true, true)
+		return
+	}
+	if r.cfg.Format == Plain {
+		m := j.metadata(session.CommandResult{})
+		if j.ids.turn != (uuid.UUID{}) {
+			m.subject = turnMessage(j.ids).subject
+		}
+		r.report(m, r.advice(&m, code))
+		return
+	}
 	operation := j.command.Operation
 	if j.final {
 		operation = "/final"
@@ -391,7 +477,7 @@ func (r *runner) unsent(j job, code string) {
 }
 
 func (j job) mutation() bool {
-	if j.final || j.reconnect || j.inspection != nil {
+	if j.final || j.reconnect || j.inspection != nil || j.details != nil {
 		return false
 	}
 	switch j.command.Operation {
@@ -412,8 +498,10 @@ func (r *runner) lost(err error) {
 	}
 	r.pending = nil
 	if j := r.running; j != nil && !j.reconnect {
-		if j.mutation() {
+		if j.mutation() || j.details != nil {
 			r.unsent(*j, "outcome_unknown")
+		} else if r.cfg.Format == Plain {
+			r.report(turnMessage(j.ids), "The connection ended before this read finished. Type /reconnect to try again.")
 		} else {
 			r.say(j.ids, "refused:", j.command.Operation+" "+r.describe(err))
 		}
@@ -425,8 +513,18 @@ func (r *runner) lost(err error) {
 	r.shutting = false
 	r.finals = 0
 	for _, t := range r.turns {
-		if len(t.live) > 0 {
-			r.say(t.ids, "live (provisional):", string(t.live))
+		if r.cfg.Format == Plain {
+			r.speak(t, true)
+			r.flushTools(t)
+			if !t.ended {
+				t.display.pause()
+				t.display.incomplete = true
+			}
+			if len(t.display.displayed) != 0 {
+				r.report(turnMessage(t.ids), "Live text is incomplete here; it isn't a recorded answer.")
+			}
+		} else if len(t.live) > 0 {
+			r.logSpeech(t, t.live)
 			t.live = nil
 		}
 		t.liveDone, t.finalAsked = true, false
@@ -451,24 +549,48 @@ func (r *runner) start(a *Agent) {
 
 func (r *runner) snapshot(a *Agent, snapshot session.Snapshot) {
 	listed := make(map[uuid.UUID]bool)
+	serviceShown := false
 	for _, row := range snapshot.Contexts {
 		ids := lineIDs{agent: row.AgentID, context: row.ContextID}
-		r.say(ids, "context", row.Title)
+		if r.cfg.Format == Log {
+			r.logMessage(message{ids: ids, record: snapshot.ThroughSequence}, ids, "context", row.Title)
+		}
 		r.eligibilityView(ids, row.View.Eligibility)
-		if row.View.Service != nil {
+		if r.cfg.Format == Plain {
+			if !serviceShown && row.View.Service != nil {
+				r.service(*row.View.Service, false)
+				serviceShown = true
+			}
+		} else if row.View.Service != nil {
 			r.writeService(renderServiceView(*row.View.Service) + renderServiceRecovery(row.View.Service.Recovery))
+			r.remember(message{ids: lineIDs{agent: row.AgentID}, record: row.View.Service.ThroughSequence})
 		}
 		for _, turn := range row.View.Turns {
 			listed[turn.TurnID] = true
 			turnIDs := lineIDs{agent: row.AgentID, context: row.ContextID, turn: turn.TurnID}
-			r.turnView(turnIDs, turn)
+			if r.cfg.Format == Plain && turn.Result != nil && r.turns[turn.TurnID] == nil {
+				seq := uint64(turn.Result.EndingSequence)
+				r.rememberEnding(turnIDs, seq)
+				r.historical(turnIDs, &session.SnapshotTurn{Sequence: seq, TurnID: turn.TurnID, Result: *turn.Result})
+				continue
+			}
+			if r.cfg.Format == Plain {
+				r.observeView(turnIDs, turn)
+				r.plainTurn(turnIDs, turn, false, false)
+			} else {
+				r.turnView(turnIDs, turn)
+			}
 			if turn.State == "recovery_pending" {
 				r.origins[turn.TurnID] = turnIDs
 			} else {
-				r.track(turnIDs, turn.BoundSequence, turn.OwnerVersion)
-				if t := r.turns[turn.TurnID]; t != nil && turn.Result != nil {
-					t.ended, t.outcome = true, turn.Result.Outcome
-					r.settle(t)
+				r.track(turnIDs, turn.BoundSequence)
+				if t := r.turns[turn.TurnID]; t != nil {
+					if turn.Result != nil {
+						r.finishTurn(t, *turn.Result, uint64(turn.Result.EndingSequence))
+					} else if r.cfg.Format == Plain && t.display.start.IsZero() {
+						t.display.incomplete = true
+						t.display.resume()
+					}
 				}
 			}
 		}
@@ -477,17 +599,28 @@ func (r *runner) snapshot(a *Agent, snapshot session.Snapshot) {
 			turnIDs := lineIDs{agent: row.AgentID, context: row.ContextID, turn: last.TurnID}
 			r.rememberEnding(turnIDs, last.Sequence)
 			v := last.Result
-			r.say(turnIDs, "last-result", fmt.Sprintf("turn=%s sequence=%d outcome=%s reason=%s model_calls=%d tool_dispatches=%d; next: /final %s", last.TurnID, last.Sequence, v.Outcome, v.Reason, v.ModelCalls, v.ToolDispatches, last.TurnID))
+			if r.cfg.Format == Log {
+				m := turnMessage(turnIDs)
+				m.record = last.Sequence
+				r.logMessage(m, turnIDs, "last-result", fmt.Sprintf("turn=%s sequence=%d outcome=%s reason=%s model_calls=%d tool_dispatches=%d; next: /final %s", last.TurnID, last.Sequence, v.Outcome, v.Reason, v.ModelCalls, v.ToolDispatches, last.TurnID))
+			}
 			if t := r.turns[last.TurnID]; t != nil {
-				t.ended, t.outcome = true, v.Outcome
-				r.settle(t)
+				r.finishTurn(t, v, last.Sequence)
+			} else if r.cfg.Format == Plain {
+				r.historical(turnIDs, last)
 			}
 		}
 		for _, validation := range row.Validations {
 			r.writeService(renderValidationView(ids, validation))
 		}
 	}
-	r.say(lineIDs{agent: a.AgentID}, "snapshot", fmt.Sprintf("through_seq=%d", snapshot.ThroughSequence))
+	ids := lineIDs{agent: a.AgentID}
+	m := message{ids: ids, record: snapshot.ThroughSequence}
+	if r.cfg.Format == Log {
+		r.logMessage(m, ids, "snapshot", fmt.Sprintf("through_seq=%d", snapshot.ThroughSequence))
+	} else if !serviceShown {
+		r.report(m, "Service availability is unknown. Check /outages before new work.")
+	}
 	r.cursors[cursorKey{a.AgentID, a.SessionID}] = eventCursor{through: snapshot.ThroughSequence, have: true}
 	r.attachPromotions(a)
 	for turn, t := range r.turns {
@@ -515,6 +648,11 @@ func (r *runner) snapshotFailed(a *Agent, err error) {
 	failure := "snapshot_failed"
 	if code == "invalid_command" {
 		failure = "recovery_unavailable"
+	}
+	if r.cfg.Format == Plain {
+		m := message{ids: lineIDs{agent: a.AgentID}, record: r.cursors[cursorKey{a.AgentID, a.SessionID}].through}
+		r.report(m, r.advice(&m, failure))
+		return
 	}
 	if code == "" {
 		code = r.describe(err)
@@ -546,6 +684,14 @@ func (r *runner) code(err error) string {
 }
 
 func (r *runner) say(ids lineIDs, kind, text string) {
+	if r.cfg.Format == Log {
+		r.logMessage(turnMessage(ids), ids, kind, text)
+		return
+	}
+	r.logLine(ids, kind, text)
+}
+
+func (r *runner) logLine(ids lineIDs, kind, text string) {
 	label := "[terminal]"
 	if ids.agent != (uuid.UUID{}) {
 		label = ids.label()
@@ -682,12 +828,29 @@ func readLine(br *bufio.Reader) (string, error) {
 func (r *runner) input(in input) {
 	switch {
 	case in.tooLarge:
+		if r.cfg.Format == Plain {
+			r.window("Input exceeds 2 MiB; nothing was sent. Send a shorter message.")
+			return
+		}
 		r.say(lineIDs{}, "refused:", "input line exceeds 2 MiB")
 	case in.eof && !r.disconnected && r.cfg.Interactive && r.activeSelected():
 		r.paused = true
+		if r.cfg.Format == Plain {
+			if t, ok := r.activeTurn(r.selected.context); ok && t != nil {
+				m := turnMessage(t.ids)
+				r.report(m, fmt.Sprintf("Input ended while turn @%d runs; reading resumes when it ends. /quit leaves this view.", r.messages.first(m.subject)))
+			} else {
+				r.report(message{ids: r.selected}, "Input ended while work is running; reading resumes when it ends.")
+			}
+			return
+		}
 		r.say(lineIDs{}, "input", "ended while the selected turn is active; reading resumes when it ends (/quit leaves)")
 	case in.eof:
-		r.say(lineIDs{}, "input", "ended; detaching")
+		if r.cfg.Format == Plain {
+			r.window("Input ended; leaving without stopping the host.")
+		} else {
+			r.say(lineIDs{}, "input", "ended; detaching")
+		}
 		r.exit = true
 		r.forced = r.disconnected
 	default:
@@ -700,12 +863,20 @@ func (r *runner) line(line string) {
 		return
 	}
 	name, rest, _ := strings.Cut(line, " ")
+	if name == "/details" {
+		r.detailsLine(strings.TrimSpace(rest))
+		return
+	}
 	if r.disconnected && name != "/reconnect" && name != "/context" && name != "/quit" {
 		r.cause(lineIDs{}, "disconnected", "")
 		return
 	}
 	if !strings.HasPrefix(line, "/") {
 		if !utf8.ValidString(line) {
+			if r.cfg.Format == Plain {
+				r.window("Input isn't valid UTF-8; nothing was sent. Send UTF-8 text.")
+				return
+			}
 			r.say(lineIDs{}, "refused:", "input is not valid UTF-8")
 			return
 		}
@@ -715,10 +886,35 @@ func (r *runner) line(line string) {
 		return
 	}
 	fields := strings.Fields(rest)
+	if len(fields) == 1 && strings.HasPrefix(fields[0], "@") && !strings.Contains(fields[0], "/") {
+		switch name {
+		case "/cause", "/timeline":
+			r.inspectReference(name, fields[0])
+			return
+		case "/context":
+			m, ok := r.reference(fields[0])
+			if !ok {
+				return
+			}
+			if m.ids.context == (uuid.UUID{}) {
+				m.ids.context = m.selection
+			}
+			if m.ids.context == (uuid.UUID{}) {
+				r.wrongKind(m, "context to select")
+				return
+			}
+			r.selectContext(m.ids)
+			return
+		}
+	}
 	switch name {
 	case "/timeline", "/output", "/cause", "/spend", "/tasks", "/storage", "/export", "/more", "/diagnostic":
 		r.inspectionLine(name, rest)
 	case "/help":
+		if r.cfg.Format == Plain && len(fields) == 0 {
+			r.help()
+			return
+		}
 		if strings.TrimSpace(rest) == "inspect" || strings.TrimSpace(rest) == "" {
 			r.inspectHelp()
 		} else {
@@ -729,12 +925,20 @@ func (r *runner) line(line string) {
 		r.forced = r.disconnected
 	case "/reconnect":
 		if len(fields) != 0 || r.cfg.Reconnect == nil {
+			if r.cfg.Format == Plain {
+				r.window("This connection can't do that; nothing was sent. Reopen the terminal executable.")
+				return
+			}
 			r.cause(lineIDs{}, "unavailable", "/reconnect ")
 			return
 		}
 		r.pending = append(r.pending, job{reconnect: true})
 	case "/shutdown":
 		if len(fields) != 0 || r.connection.Shutdown == nil {
+			if r.cfg.Format == Plain {
+				r.window("This connection can't do that; nothing was sent. Reopen the terminal executable.")
+				return
+			}
 			cause := HostCauseFor("unavailable")
 			r.say(lineIDs{}, "refused:", "host.shutdown unavailable: "+cause.Cause+"; next: "+cause.Next)
 			return
@@ -746,8 +950,7 @@ func (r *runner) line(line string) {
 		if !ok {
 			return
 		}
-		r.selected = ids
-		r.say(ids, "selected", r.titles[ids.context])
+		r.selectContext(ids)
 	case "/status", "/cancel", "/final":
 		r.turnCommand(name, rest, fields)
 	case "/service":
@@ -762,6 +965,10 @@ func (r *runner) line(line string) {
 		r.queue(r.selected, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: r.selected.context, Operation: "service.status", Arguments: q})
 	case "/outages":
 		if len(fields) != 0 {
+			if r.cfg.Format == Plain {
+				r.window("/outages takes no arguments.")
+				return
+			}
 			r.say(lineIDs{}, "refused:", "/outages takes no arguments")
 			return
 		}
@@ -769,11 +976,23 @@ func (r *runner) line(line string) {
 	case "/send":
 		command, err := DecodeCommand([]byte(rest))
 		if err != nil {
+			if r.cfg.Format == Plain {
+				text := plainCause("invalid_command", "", 0, false)
+				if refusal, ok := errors.AsType[*RefusalError](err); ok {
+					text = escape(refusal.Error())
+				}
+				r.window("Command refused: " + text)
+				return
+			}
 			r.say(lineIDs{}, "refused:", r.describe(err))
 			return
 		}
 		agent, ok := r.owners[command.ContextID]
 		if !ok {
+			if r.cfg.Format == Plain {
+				r.window("/send names a context that isn't enabled. Type /help for choices.")
+				return
+			}
 			r.say(lineIDs{}, "refused:", "/send names a context that is not enabled")
 			return
 		}
@@ -786,8 +1005,14 @@ func (r *runner) line(line string) {
 		case session.TurnStatus:
 			ids.turn = v.TurnID
 		}
-		r.queue(ids, command)
+		if j := r.queue(ids, command); j != nil {
+			j.raw = true
+		}
 	default:
+		if r.cfg.Format == Plain {
+			r.window("Unknown command; nothing was sent. Type /help.")
+			return
+		}
 		r.say(lineIDs{}, "refused:", "unknown command; use /context, /status, /final, /cancel, /service, /outages, /send, /timeline, /output, /cause, /spend, /tasks, /storage, /export, /more, /diagnostic, /help inspect, /reconnect, /shutdown or /quit")
 	}
 }
@@ -811,6 +1036,10 @@ func (r *runner) prepare(ids lineIDs, command session.Command) {
 	}
 	result, err := r.agents[ids.agent].Session.Do(r.connection.ctx, read)
 	if err != nil {
+		if r.cfg.Format == Plain {
+			r.refused(job{ids: ids, command: command}, result, err)
+			return
+		}
 		r.say(ids, "refused:", command.Operation+" "+r.describe(err))
 		return
 	}
@@ -824,19 +1053,25 @@ func (r *runner) prepare(ids lineIDs, command session.Command) {
 		r.observeView(ids, view)
 		command.Expected = &session.ExpectedEntity{Kind: "continuation", ID: ids.turn, Revision: view.OwnerVersion}
 	default:
+		if r.cfg.Format == Plain {
+			r.refused(job{ids: ids, command: command}, result, ErrConfig)
+			return
+		}
 		r.say(ids, "refused:", command.Operation+" "+r.describe(ErrConfig))
 		return
 	}
 	r.queue(ids, command)
 }
 
-func (r *runner) queue(ids lineIDs, command session.Command) {
+func (r *runner) queue(ids lineIDs, command session.Command) *job {
 	if r.enabled(ids) {
 		if strings.HasPrefix(command.Operation, "promotion.") {
 			r.promotionTracking(ids).stopped = false
 		}
 		r.pending = append(r.pending, job{command: command, ids: ids})
+		return &r.pending[len(r.pending)-1]
 	}
+	return nil
 }
 
 func (r *runner) enabled(ids lineIDs) bool {
@@ -977,9 +1212,31 @@ func (r *runner) worker() {
 			} else if j.inspection != nil {
 				result.Data, err = r.inspect(j)
 			} else if j.command.Operation == "host.shutdown" {
-				err = j.connection.Shutdown(ctx, func(state string) { r.post(j.connection, func() { r.say(lineIDs{}, "host", state) }) })
+				err = j.connection.Shutdown(ctx, func(state string) {
+					r.post(j.connection, func() {
+						if r.cfg.Format == Log {
+							r.say(lineIDs{}, "host", state)
+							return
+						}
+						switch state {
+						case "booting":
+							r.window("Starting the host.")
+						case "recovering":
+							r.window("Recovering the colony; interrupted work won't restart.")
+						case "ready":
+						case "quiescing":
+							r.window("Stopping the host; waiting for work and child processes to stop.")
+						case "stopped":
+							r.window("Host stopped.")
+						default:
+							r.window("This build can't read the host's state. Use matching builds before new work.")
+						}
+					})
+				})
 			} else if j.session == nil {
 				err = ErrConfig
+			} else if j.details != nil {
+				result.Data, err = currentDetails(ctx, j)
 			} else if j.refreshTurn {
 				result.Data, err = j.session.Snapshot(ctx)
 			} else if _, ok := j.command.Arguments.(session.ServiceOutages); ok {
@@ -1039,22 +1296,40 @@ func (r *runner) reconnected(answer reconnectAnswer, err error) {
 	r.leave()
 	r.finals = 0
 	r.install(answer.connection)
-	r.say(lineIDs{}, "host", answer.connection.HostID.String()+" reconnected")
-	if oldHost != answer.connection.HostID {
-		r.writeService(answer.connection.HostLines)
-	}
-	if r.agents[r.selected.agent] == nil || r.owners[r.selected.context] != r.selected.agent {
+	selectionLost := r.agents[r.selected.agent] == nil || r.owners[r.selected.context] != r.selected.agent
+	if selectionLost {
 		r.selected = lineIDs{}
+	}
+	if r.cfg.Format == Plain {
+		r.opening(oldHost)
+	} else {
+		r.say(lineIDs{}, "host", answer.connection.HostID.String()+" reconnected")
+		if oldHost != answer.connection.HostID {
+			r.writeService(answer.connection.HostLines)
+		}
+	}
+	if selectionLost {
 		r.cause(lineIDs{}, "selection_unavailable", "")
 	}
 	for turn, t := range r.turns {
+		if r.cfg.Format == Plain {
+			r.speak(t, true)
+			if !t.ended {
+				t.display.pause()
+				t.display.incomplete = true
+			}
+		}
 		if t.host != answer.connection.HostID {
-			if t.shown != 0 {
+			if t.shown != 0 && r.cfg.Format == Plain {
+				m := turnMessage(t.ids)
+				m.id("old_host_id", t.host)
+				r.report(m, r.advice(&m, "live_stream_lost"))
+			} else if t.shown != 0 {
 				r.cause(t.ids, "live_stream_lost", "")
 			}
 			t.live, t.shown = nil, 0
 		} else if len(t.live) > 0 {
-			r.say(t.ids, "live (provisional):", string(t.live))
+			r.logSpeech(t, t.live)
 			t.live = nil
 		}
 		t.liveDone, t.finalAsked = true, false
@@ -1066,7 +1341,9 @@ func (r *runner) reconnected(answer reconnectAnswer, err error) {
 		a := &answer.connection.Agents[i]
 		key := cursorKey{a.AgentID, a.SessionID}
 		if cursor := r.cursors[key]; cursor.have {
-			r.say(lineIDs{agent: a.AgentID}, "resumed", fmt.Sprintf("after_seq=%d", cursor.through))
+			if r.cfg.Format == Log {
+				r.say(lineIDs{agent: a.AgentID}, "resumed", fmt.Sprintf("after_seq=%d", cursor.through))
+			}
 			r.attachPromotions(a)
 		} else {
 			snapshot := answer.snapshots[key]
@@ -1125,8 +1402,30 @@ func collectServiceOutages(ctx context.Context, s session.Session, command sessi
 	}
 }
 
+func mutationWitness(view session.MutationView) string {
+	text := fmt.Sprintf("id=%s state=%s binding_sequence=%d", view.RequestID, view.State, view.BindingSequence)
+	if view.TurnID != (uuid.UUID{}) {
+		text += " turn=" + view.TurnID.String()
+	}
+	if view.NativeReceiptSequence != 0 {
+		text += fmt.Sprintf(" native_receipt_sequence=%d", view.NativeReceiptSequence)
+	}
+	if view.NativeEffectSequence != 0 {
+		text += fmt.Sprintf(" native_effect_sequence=%d", view.NativeEffectSequence)
+	}
+	return text
+}
+
 func (r *runner) result(j job, result session.CommandResult, err error) {
 	r.inflight--
+	if j.details != nil {
+		m, ok := result.Data.(message)
+		if !ok {
+			m = *j.details
+		}
+		r.showDetails(m, true, err != nil)
+		return
+	}
 	if j.inspection != nil {
 		r.inspectionResult(result.Data, err)
 		return
@@ -1155,22 +1454,20 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 			state.stopped = true
 			r.pending = slices.DeleteFunc(r.pending, func(p job) bool { return p.promotionSweep && p.ids == j.ids })
 		}
-		r.say(j.ids, "refused:", operation+" "+r.describe(err))
+		if r.cfg.Format == Plain && !j.promotionSweep {
+			r.refused(j, result, err)
+			return
+		}
+		if j.promotionSweep {
+			r.say(j.ids, "refused:", operation+" "+r.describe(err))
+		} else {
+			r.reply(j.metadata(result), "refused:", operation+" "+r.describe(err))
+		}
 		if view, ok := result.Data.(session.EligibilityView); ok {
 			r.eligibilityView(j.ids, &view)
 		}
 		if view, ok := result.Data.(session.MutationView); ok && view.State != "" {
-			text := fmt.Sprintf("id=%s state=%s binding_sequence=%d", view.RequestID, view.State, view.BindingSequence)
-			if view.TurnID != (uuid.UUID{}) {
-				text += " turn=" + view.TurnID.String()
-			}
-			if view.NativeReceiptSequence != 0 {
-				text += fmt.Sprintf(" native_receipt_sequence=%d", view.NativeReceiptSequence)
-			}
-			if view.NativeEffectSequence != 0 {
-				text += fmt.Sprintf(" native_effect_sequence=%d", view.NativeEffectSequence)
-			}
-			r.say(j.ids, "request", text)
+			r.reply(j.metadata(result), "request", mutationWitness(view))
 		}
 		return
 	}
@@ -1187,7 +1484,10 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 			}
 		}
 		if request != (uuid.UUID{}) {
-			r.say(j.ids, "command", fmt.Sprintf("promotion.request admitted request=%s receipt=%d effect=%d", request, result.ReceiptSequence, result.EffectSequence))
+			m := j.metadata(result)
+			m.subject = launcher.InspectCause{Kind: "landing", ID: request}
+			m.id("landing", request)
+			r.reply(m, "command", fmt.Sprintf("promotion.request admitted request=%s receipt=%d effect=%d", request, result.ReceiptSequence, result.EffectSequence))
 			r.queuePromotionStatus(j.ids, request, false)
 			return
 		}
@@ -1196,13 +1496,23 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 	case []session.PromotionView:
 		r.promotionStatus(j, v)
 	case session.PromotionResult:
-		r.say(j.ids, "command", fmt.Sprintf("promotion.cancel %s request=%s", v.Outcome, v.RequestID))
+		m := j.metadata(result)
+		m.subject = launcher.InspectCause{Kind: "landing", ID: v.RequestID}
+		r.reply(m, "command", fmt.Sprintf("promotion.cancel %s request=%s", v.Outcome, v.RequestID))
 		r.showPromotion(j.ids, v.View, false)
 	case session.Snapshot:
 		r.refreshedTurn(j, v)
 	case finalAnswer:
 		r.observeView(j.ids, v.view)
-		if v.view.Result != nil && v.view.Result.Outcome == "finished" {
+		if r.cfg.Format == Plain {
+			if v.view.Result != nil && v.view.Result.Outcome == "finished" {
+				m := turnMessage(j.ids)
+				m.turnRevision, m.record = v.view.OwnerVersion, uint64(v.view.Result.EndingSequence)
+				r.recordedAnswer(m, v.text, false, nil)
+			} else {
+				r.plainTurn(j.ids, v.view, true, true)
+			}
+		} else if v.view.Result != nil && v.view.Result.Outcome == "finished" {
 			r.say(j.ids, "final (durable):", v.text)
 		} else {
 			r.say(j.ids, "final (durable)", "none: state="+v.view.State)
@@ -1210,8 +1520,17 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 	case session.ValidationView:
 		r.writeService(renderValidationView(j.ids, v))
 	case session.ServiceView:
+		if r.cfg.Format == Plain {
+			r.service(v, !j.passive)
+			return
+		}
 		r.writeService(renderServiceView(v) + renderServiceRecovery(v.Recovery))
+		r.remember(message{ids: lineIDs{agent: v.AgentID}, record: v.ThroughSequence})
 	case outageListing:
+		if r.cfg.Format == Plain {
+			r.outages(j, v)
+			return
+		}
 		switch notice := j.notice.Data.(type) {
 		case ledger.RuntimeServiceOutageNotice:
 			r.say(lineIDs{}, "event", fmt.Sprintf("%s notice=%s outage=%s", j.notice.Type, notice.NoticeID, notice.OutageID))
@@ -1219,27 +1538,68 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 			r.say(lineIDs{}, "event", fmt.Sprintf("outage.updated outage=%s agent=%s generation=%d", notice.OutageID, notice.AgentID, notice.Generation))
 		}
 		r.writeService(renderServiceOutages(v.page.Rows, v.page.ThroughSequence))
+		for _, row := range v.page.Rows {
+			m := message{ids: lineIDs{agent: row.AgentID}, record: v.page.ThroughSequence}
+			m.id("outage_id", row.OutageID)
+			m.id("cause_id", row.CauseID)
+			r.remember(m)
+		}
 		if v.changed {
 			r.say(lineIDs{}, "outages", "list changed; partial results, run /outages again")
 		} else if len(v.page.Rows) == 0 {
 			r.say(lineIDs{}, "outages", "none")
 		}
 	case session.TurnView:
-		r.turnView(j.ids, v)
-		if t := r.turns[j.ids.turn]; t != nil && v.Result != nil {
-			t.ended, t.outcome = true, v.Result.Outcome
-			r.settle(t)
+		if r.cfg.Format == Plain && !j.raw {
+			r.observeView(j.ids, v)
+			r.eligibilityView(j.ids, v.Eligibility)
+			r.plainTurn(j.ids, v, !j.sweep, false)
+		} else {
+			r.turnView(j.ids, v)
+		}
+		if t := r.turns[j.ids.turn]; t != nil {
+			if v.Result != nil {
+				r.finishTurn(t, *v.Result, uint64(v.Result.EndingSequence))
+			} else if r.cfg.Format == Plain && !t.ended {
+				t.display.resume()
+			}
 		}
 	case session.ContextView:
-		r.say(j.ids, "context", fmt.Sprintf("revision=%d turns=%d", v.Revision, len(v.Turns)))
+		r.reply(message{ids: j.ids, contextRevision: int64(v.Revision), record: v.ThroughSequence}, "context", fmt.Sprintf("revision=%d turns=%d", v.Revision, len(v.Turns)))
 		r.eligibilityView(j.ids, v.Eligibility)
 		if v.Service != nil {
-			r.writeService(renderServiceView(*v.Service) + renderServiceRecovery(v.Service.Recovery))
+			if r.cfg.Format == Plain {
+				r.service(*v.Service, true)
+			} else {
+				r.writeService(renderServiceView(*v.Service) + renderServiceRecovery(v.Service.Recovery))
+				r.remember(message{ids: lineIDs{agent: v.Service.AgentID}, record: v.Service.ThroughSequence})
+			}
 		}
 		for _, turn := range v.Turns {
 			r.turnView(lineIDs{agent: j.ids.agent, context: j.ids.context, turn: turn.TurnID}, turn)
 		}
 	default:
+		m := j.metadata(result)
+		if r.cfg.Format == Plain && !j.raw {
+			if operation == "message.send" && (result.Outcome == "applied" || result.Outcome == "accepted") {
+				r.acceptedMessage(m)
+				return
+			}
+			if operation == "turn.cancel" {
+				m.subject = turnMessage(j.ids).subject
+				n := r.messages.first(m.subject)
+				switch result.Outcome {
+				case "accepted", "applied":
+					r.report(m, fmt.Sprintf("Stop requested for turn @%d; it hasn't ended yet.", n))
+					return
+				case "too_late":
+					r.report(m, fmt.Sprintf("Turn @%d already ended; no later turn was cancelled. See /status @%d.", n, r.messages.count+1))
+					return
+				}
+			}
+			r.report(m, fmt.Sprintf("This reply doesn't confirm success. Check /cause @%d before new work.", r.messages.count+1))
+			return
+		}
 		text := operation + " " + result.Outcome
 		if result.TurnID != (uuid.UUID{}) {
 			text += " turn " + result.TurnID.String()
@@ -1255,24 +1615,33 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 				text += "; native ending already committed"
 			}
 		}
-		r.say(j.ids, "command", text)
+		r.reply(m, "command", text)
 	}
 }
 
 func (r *runner) turnView(ids lineIDs, v session.TurnView) {
 	r.observeView(ids, v)
 	r.eligibilityView(ids, v.Eligibility)
+	m := turnMessage(ids)
+	m.record, m.turnRevision = v.BoundSequence, v.OwnerVersion
+	if v.Result != nil {
+		m.record = uint64(v.Result.EndingSequence)
+	}
 	if v.State == "recovery_pending" {
-		r.say(ids, "unresumable", fmt.Sprintf("recovery pending; saved_phase=%s wait_reason=%s owner_version=%d generation=%d; no resume is offered", v.SavedPhase, v.WaitReason, v.OwnerVersion, v.Generation))
+		r.reply(m, "unresumable", fmt.Sprintf("recovery pending; saved_phase=%s wait_reason=%s owner_version=%d generation=%d; no resume is offered", v.SavedPhase, v.WaitReason, v.OwnerVersion, v.Generation))
 		return
 	}
-	r.say(ids, "status", fmt.Sprintf("state=%s reason=%s model_calls=%d tool_dispatches=%d", v.State, v.Reason, v.ModelCalls, v.ToolDispatches))
+	r.reply(m, "status", fmt.Sprintf("state=%s reason=%s model_calls=%d tool_dispatches=%d", v.State, v.Reason, v.ModelCalls, v.ToolDispatches))
 	if v.OwnerVersion != 0 {
-		r.say(ids, "owner", fmt.Sprintf("phase=%s wait_reason=%s version=%d generation=%d", v.SavedPhase, v.WaitReason, v.OwnerVersion, v.Generation))
+		r.reply(m, "owner", fmt.Sprintf("phase=%s wait_reason=%s version=%d generation=%d", v.SavedPhase, v.WaitReason, v.OwnerVersion, v.Generation))
 	}
 }
 
 func (r *runner) eligibilityView(ids lineIDs, v *session.EligibilityView) {
+	if r.cfg.Format == Plain {
+		r.eligibility(ids, v, false)
+		return
+	}
 	if v == nil {
 		return
 	}
@@ -1311,21 +1680,35 @@ func (r *runner) activeSelected() bool {
 
 func (r *runner) interrupt() {
 	if r.disconnected {
-		r.say(lineIDs{}, "interrupt", "disconnected; detaching")
+		if r.cfg.Format == Plain {
+			r.window("Leaving this disconnected view; no cancellation was sent.")
+		} else {
+			r.say(lineIDs{}, "interrupt", "disconnected; detaching")
+		}
 		r.exit, r.forced = true, true
 		return
 	}
 	t, consistent := r.activeTurn(r.selected.context)
 	if !consistent {
+		if r.cfg.Format == Plain {
+			r.report(message{ids: r.selected}, "This window can't identify the current turn; no stop was sent. Type /reconnect.")
+			return
+		}
 		r.say(r.selected, "refused:", "multiple running turns observed; use a turn UUID")
 		return
 	}
 	if t != nil {
-		r.say(t.ids, "interrupt", "cancellation requested")
+		if r.cfg.Format == Log {
+			r.say(t.ids, "interrupt", "cancellation requested")
+		}
 		r.prepare(t.ids, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: t.ids.context, Operation: "turn.cancel", Arguments: session.TurnCancel{TurnID: t.ids.turn}})
 		return
 	}
-	r.say(lineIDs{}, "interrupt", "idle prompt; detaching")
+	if r.cfg.Format == Plain {
+		r.window("Leaving this view; the host stays running.")
+	} else {
+		r.say(lineIDs{}, "interrupt", "idle prompt; detaching")
+	}
 	r.exit = true
 }
 
@@ -1359,7 +1742,12 @@ func (r *runner) pump(connection *connectionState, a *Agent) {
 		if errors.Is(err, session.ErrCursorGap) {
 			second := recovered
 			if !r.post(connection, func() {
-				if second {
+				if r.cfg.Format == Plain {
+					r.gap(a.AgentID)
+				}
+				if second && r.cfg.Format == Plain {
+					r.report(message{ids: lineIDs{agent: a.AgentID}, record: cursor.through}, "Updates stopped after another gap; this view is incomplete. Type /reconnect.")
+				} else if second {
 					r.say(lineIDs{agent: a.AgentID}, "cursor_gap:", "event stream stopped after another gap; next: /reconnect")
 				} else {
 					r.cause(lineIDs{agent: a.AgentID}, "cursor_gap", "")
@@ -1381,6 +1769,11 @@ func (r *runner) pump(connection *connectionState, a *Agent) {
 		if err != nil {
 			if connection.ctx.Err() == nil {
 				r.post(connection, func() {
+					if r.cfg.Format == Plain {
+						r.gap(a.AgentID)
+						r.report(message{ids: lineIDs{agent: a.AgentID}, record: cursor.through}, "Updates stopped; this view is incomplete. Type /reconnect before new work.")
+						return
+					}
 					r.say(lineIDs{agent: a.AgentID}, "refused:", "event stream stopped: "+r.describe(err)+"; next: /reconnect")
 				})
 			}
@@ -1412,6 +1805,9 @@ func (r *runner) pump(connection *connectionState, a *Agent) {
 
 func (r *runner) event(e session.Event) {
 	ids := lineIDs{agent: e.AgentID, context: e.ContextID, turn: e.TurnID}
+	m := turnMessage(ids)
+	m.record, m.session = e.Sequence, e.ExecutionSessionID
+	m.id("operation_id", e.OperationID)
 	switch v := e.Data.(type) {
 	case session.ChecksNotice:
 		r.writeService(renderChecksCause(ids, v.Cause, v.Outcome, v.ResourceState))
@@ -1428,7 +1824,9 @@ func (r *runner) event(e session.Event) {
 		if e.Type == "service.changed" {
 			a := r.agents[v.AgentID]
 			ids := lineIDs{agent: a.AgentID, context: a.Contexts[0].ContextID}
-			r.queue(ids, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "service.status", Arguments: session.ServiceStatus{}})
+			if j := r.queue(ids, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "service.status", Arguments: session.ServiceStatus{}}); j != nil {
+				j.passive = true
+			}
 			return
 		}
 		key := outageJoin{v.OutageID, v.AgentID, v.Generation}
@@ -1450,42 +1848,90 @@ func (r *runner) event(e session.Event) {
 		r.notices[v.NoticeID] = true
 		r.queueOutage(e, v.OutageID)
 	case session.EligibilityView:
-		r.say(ids, "event", e.Type)
+		if r.cfg.Format == Plain {
+			r.eligibility(ids, &v, true)
+			return
+		}
+		r.logMessage(m, ids, "event", e.Type)
 		r.eligibilityView(ids, &v)
 	case ledger.RuntimeTurnBound:
-		r.track(ids, e.Sequence, 0)
-		r.say(ids, "event", e.Type+" "+e.TurnID.String())
+		if r.cfg.Format == Plain && r.finalPrinted[ids.turn] {
+			return
+		}
+		r.track(ids, e.Sequence)
+		m.sequence("admission", uint64(v.AdmissionSequence))
+		if r.cfg.Format == Plain {
+			if t := r.turns[ids.turn]; t != nil {
+				t.display.incomplete = r.epoch > 1 && e.Sequence <= uint64(r.connection.ThroughSeq)
+				t.display.resume()
+			}
+			r.report(m, "started")
+			return
+		}
+		r.logMessage(m, ids, "event", e.Type+" "+e.TurnID.String())
 	case ledger.RuntimeToolStarted:
-		r.say(ids, "event", e.Type+" "+v.ToolName+" "+v.Operation)
+		if r.cfg.Format == Plain {
+			if t := r.turns[ids.turn]; t != nil && t.ids == ids {
+				r.speak(t, true)
+				t.display.speech = 0
+				if t.display.tools == nil {
+					t.display.tools = make(map[uuid.UUID]ledger.RuntimeToolStarted)
+				}
+				t.display.tools[v.ToolID] = v
+			}
+			return
+		}
+		if t := r.turns[ids.turn]; t != nil {
+			t.display.speech = 0
+		}
+		r.logMessage(toolMessage(m, v, v.ToolID), ids, "event", e.Type+" "+v.ToolName+" "+v.Operation)
 	case ledger.RuntimeToolResult:
+		if r.cfg.Format == Plain {
+			r.toolResult(m, v)
+			return
+		}
 		text := e.Type + " " + v.Outcome + " tool=" + v.ToolID.String()
 		if v.Outcome != "ok" {
 			text += fmt.Sprintf(" /cause {\"tool\":%q}", v.ToolID.String())
 		}
-		r.say(ids, "event", text)
+		r.logMessage(toolMessage(m, ledger.RuntimeToolStarted{}, v.ToolID), ids, "event", text)
 	case ledger.ObjectRef:
-		r.say(ids, "event", fmt.Sprintf("%s %d bytes", e.Type, v.Bytes))
+		if r.cfg.Format == Log {
+			r.logMessage(message{ids: ids, record: e.Sequence}, ids, "event", fmt.Sprintf("%s %d bytes", e.Type, v.Bytes))
+		}
 	case ledger.RuntimePaidResult:
+		if r.cfg.Format == Plain {
+			r.paid(m, v)
+			return
+		}
 		text := e.Type + " " + v.Kind
 		if v.CostMicros != nil {
 			text += fmt.Sprintf(" cost_micros=%d", *v.CostMicros)
 		}
-		r.say(ids, "event", text)
+		m.subject = launcher.InspectCause{Kind: "paid", ID: v.AttemptID}
+		m.id("paid", v.AttemptID)
+		r.logMessage(m, ids, "event", text)
 	case ledger.RuntimeTurnResult:
 		r.rememberEnding(ids, e.Sequence)
-		r.say(ids, "event", fmt.Sprintf("%s outcome=%s reason=%s model_calls=%d tool_dispatches=%d", e.Type, v.Outcome, v.Reason, v.ModelCalls, v.ToolDispatches))
+		if r.cfg.Format == Log {
+			r.logMessage(m, ids, "event", fmt.Sprintf("%s outcome=%s reason=%s model_calls=%d tool_dispatches=%d", e.Type, v.Outcome, v.Reason, v.ModelCalls, v.ToolDispatches))
+		}
 		t := r.turns[ids.turn]
 		if t == nil && r.finalPrinted[ids.turn] {
 			return
 		}
 		if t == nil {
 			t = &turnState{ids: ids, liveDone: true}
+			t.display.incomplete = true
 			r.turns[ids.turn] = t
 		}
-		t.ended, t.outcome = true, v.Outcome
-		r.settle(t)
+		r.finishTurn(t, v, e.Sequence)
 	default:
-		r.say(ids, "event", e.Type)
+		if r.cfg.Format == Plain {
+			r.report(m, fmt.Sprintf("This build can't show a work update; its effect is unknown here. See /timeline @%d before sending that work again.", r.messages.count+1))
+			return
+		}
+		r.logMessage(m, ids, "event", e.Type)
 	}
 }
 
@@ -1496,7 +1942,7 @@ func (r *runner) queueOutage(event session.Event, outage uuid.UUID) {
 }
 
 // track attaches live text once per turn; the turn keeps its bound IDs.
-func (r *runner) track(ids lineIDs, bound uint64, ownerVersion int64) {
+func (r *runner) track(ids lineIDs, bound uint64) {
 	r.origins[ids.turn] = ids
 	if r.agents[ids.agent] == nil || r.owners[ids.context] != ids.agent {
 		return
@@ -1504,7 +1950,7 @@ func (r *runner) track(ids lineIDs, bound uint64, ownerVersion int64) {
 	if r.turns[ids.turn] != nil {
 		return
 	}
-	t := &turnState{ids: ids, bound: bound, ownerVersion: ownerVersion}
+	t := &turnState{ids: ids, bound: bound}
 	r.turns[ids.turn] = t
 	r.attachLive(t)
 }
@@ -1571,8 +2017,13 @@ func (r *runner) liveSnapshot(ids lineIDs, text, state string) {
 		if state != "provisional" {
 			return
 		}
-		cause := HostCauseFor("live_reset")
-		r.say(ids, "live_reset:", cause.Cause+"; next: "+cause.Next)
+		if r.cfg.Format == Plain {
+			r.report(turnMessage(ids), plainCause("live_reset", "", 0, true))
+			t.display.speech = 0
+		} else {
+			cause := HostCauseFor("live_reset")
+			r.say(ids, "live_reset:", cause.Cause+"; next: "+cause.Next)
+		}
 		t.live, t.shown = nil, 0
 	}
 	r.liveText(ids, text[t.shown:])
@@ -1585,6 +2036,10 @@ func (r *runner) liveText(ids lineIDs, text string) {
 	}
 	t.shown += len(text)
 	t.live = append(t.live, text...)
+	if r.cfg.Format == Plain {
+		r.speak(t, false)
+		return
+	}
 	for {
 		end := bytes.IndexByte(t.live, '\n')
 		if end < 0 && len(t.live) > liveLineBytes {
@@ -1597,7 +2052,7 @@ func (r *runner) liveText(ids lineIDs, text string) {
 		if end < 0 {
 			return
 		}
-		r.say(ids, "live (provisional):", string(t.live[:end]))
+		r.logSpeech(t, t.live[:end])
 		if end < len(t.live) && t.live[end] == '\n' {
 			end++
 		}
@@ -1610,15 +2065,27 @@ func (r *runner) liveDone(ids lineIDs, err error) {
 	if t == nil {
 		return
 	}
-	if len(t.live) > 0 {
-		r.say(ids, "live (provisional):", string(t.live))
+	if r.cfg.Format == Plain {
+		r.speak(t, true)
+	} else if len(t.live) > 0 {
+		r.logSpeech(t, t.live)
 		t.live = nil
 	}
 	var checks *session.ChecksError
 	if errors.As(err, &checks) {
 		r.writeService(renderChecksCause(ids, checks.Cause, "", ""))
 	} else if err != nil && !errors.Is(err, session.ErrFinished) && !errors.Is(err, session.ErrClosed) {
-		r.say(ids, "live (provisional)", "stopped: "+r.describe(err))
+		if r.cfg.Format == Plain {
+			m := turnMessage(ids)
+			code := r.code(err)
+			text := "Live text stopped before an answer was confirmed."
+			if code != "" {
+				text += " " + r.advice(&m, code)
+			}
+			r.report(m, text+fmt.Sprintf(" See /status @%d.", r.messages.count+1))
+		} else {
+			r.say(ids, "live (provisional)", "stopped: "+r.describe(err))
+		}
 	}
 	t.liveDone = true
 	r.settle(t)
@@ -1635,7 +2102,11 @@ func (r *runner) settle(t *turnState) {
 		r.finalPrinted = make(map[uuid.UUID]bool)
 	}
 	if t.outcome != "finished" {
-		r.say(t.ids, "final (durable)", "none: the turn ended "+t.outcome)
+		if r.cfg.Format == Plain {
+			r.ending(t)
+		} else {
+			r.say(t.ids, "final (durable)", "none: the turn ended "+t.outcome)
+		}
 		r.finalPrinted[t.ids.turn] = true
 		delete(r.turns, t.ids.turn)
 		r.resumeInput()
@@ -1648,7 +2119,9 @@ func (r *runner) settle(t *turnState) {
 		defer r.wg.Done()
 		text, err := s.FinalText(connection.ctx, ids.turn)
 		r.post(connection, func() {
-			if err != nil {
+			if r.cfg.Format == Plain {
+				r.finalRead(t, text, err)
+			} else if err != nil {
 				r.say(ids, "final (durable)", "unavailable: "+r.describe(err))
 			} else {
 				r.say(ids, "final (durable):", text)

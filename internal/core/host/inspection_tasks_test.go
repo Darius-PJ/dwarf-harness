@@ -112,7 +112,7 @@ func TestInspectionTasksTerminal(t *testing.T) {
 			}}
 		}
 		var output bytes.Buffer
-		err = terminal.Run(ctx, terminal.Config{Connection: terminal.Connection{Inspector: inspector, HostID: client.Welcome.HostID, Agents: []terminal.Agent{{AgentID: binding.AgentID, SessionID: rows[0].SessionID, Session: stoppedInspectionPump{client.Open(rows)}, Contexts: []terminal.Context{{ContextID: binding.ContextID, Title: terminal.GeneralTitle}}}}, Done: client.Done(), Err: client.Err, Close: client.Close}, Input: strings.NewReader(script), Output: &output})
+		err = terminal.Run(ctx, terminal.Config{Format: terminal.Log, Connection: terminal.Connection{Inspector: inspector, HostID: client.Welcome.HostID, Agents: []terminal.Agent{{AgentID: binding.AgentID, SessionID: rows[0].SessionID, Session: stoppedInspectionPump{client.Open(rows)}, Contexts: []terminal.Context{{ContextID: binding.ContextID, Title: terminal.GeneralTitle}}}}, Done: client.Done(), Err: client.Err, Close: client.Close}, Input: strings.NewReader(script), Output: &output})
 		if err != nil {
 			t.Fatal(err)
 		}

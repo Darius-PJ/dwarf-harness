@@ -93,7 +93,7 @@ func TestTerminalCancelAtSelection(t *testing.T) {
 	h.wait(t, 0, viewLabel(second.AgentID, second.ContextID, uuid.UUID{}), "selected")
 	h.wait(t, 0, viewLabel(first.AgentID, first.ContextID, turn), "event turn.cancelled")
 	reads := h.transport.count("turn.status")
-	h.send(t, "/cancel")
+	h.send(t, "/cancel Ada-a1/"+first.DisplayTitle)
 	h.stop(t)
 	if cancels := h.transport.count("turn.cancel"); cancels != 1 || h.transport.count("turn.status") != reads {
 		t.Fatalf("idle cancellation sent a request: %d cancels, %d extra status reads", cancels, h.transport.count("turn.status")-reads)

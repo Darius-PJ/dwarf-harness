@@ -1,0 +1,317 @@
+package terminal
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"uuid"
+
+	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
+)
+
+// A message holds coordinates only. The primary subject, not the mere presence
+// of a related turn, determines which actions may use this reference.
+type message struct {
+	number                        uint64
+	ids                           lineIDs
+	subject                       launcher.InspectCause
+	session                       uuid.UUID
+	selection                     uuid.UUID // optional enabled context for an agent-wide /service pointer
+	contextRevision, turnRevision int64
+	record                        uint64
+	extra                         string
+}
+
+func turnMessage(ids lineIDs) message {
+	m := message{ids: ids}
+	if ids.turn != (uuid.UUID{}) {
+		m.subject = launcher.InspectCause{Kind: "turn", ID: ids.turn}
+	}
+	return m
+}
+
+func (m *message) id(key string, id uuid.UUID) {
+	if id != (uuid.UUID{}) {
+		m.extra += " " + key + "=" + id.String()
+	}
+}
+
+func (m *message) sequence(key string, n uint64) {
+	if n != 0 {
+		m.extra += fmt.Sprintf(" %s=%d", key, n)
+	}
+}
+
+func (j job) metadata(result session.CommandResult) message {
+	m := turnMessage(j.ids)
+	if j.mutation() && j.command.CommandID != (uuid.UUID{}) {
+		m.subject = launcher.InspectCause{Kind: "command", ID: j.command.CommandID}
+		m.id("command", j.command.CommandID)
+	}
+	switch a := j.command.Arguments.(type) {
+	case session.PromotionRequest:
+		m.id("workspace_id", a.WorkspaceID)
+		m.id("head", a.Head)
+		m.id("restart_from", a.RestartFrom)
+	case session.PromotionCancel:
+		m.id("landing", a.RequestID)
+	case session.PromotionStatus:
+		m.id("landing", a.RequestID)
+	}
+	if e := j.command.Expected; e != nil {
+		m.id("expected_id", e.ID)
+		m.sequence("expected_revision", uint64(e.Revision))
+	}
+	m.sequence("receipt", result.ReceiptSequence)
+	m.sequence("effect", result.EffectSequence)
+	if v, ok := result.Data.(session.MutationView); ok {
+		m.id("request", v.RequestID)
+		m.sequence("binding", v.BindingSequence)
+		if result.ReceiptSequence == 0 {
+			m.sequence("receipt", v.NativeReceiptSequence)
+		}
+		if result.EffectSequence == 0 {
+			m.sequence("effect", v.NativeEffectSequence)
+		}
+		if v.TurnID != m.ids.turn {
+			m.id("request_turn", v.TurnID)
+		}
+	}
+	return m
+}
+
+type messageBook struct {
+	count, last uint64
+	recent      [256]message
+	accepted    []message // successful shorthand awaiting its turn's first report
+	verbose     bool
+}
+
+func (b *messageBook) lookup(n uint64) (message, bool) {
+	m := b.recent[n%uint64(len(b.recent))]
+	return m, n != 0 && m.number == n
+}
+
+// The first still-available report of this subject, or the one about to print.
+func (b *messageBook) first(subject launcher.InspectCause) uint64 {
+	first := b.count + 1
+	for i := range b.recent {
+		m := &b.recent[i]
+		if m.subject == subject && m.number != 0 && m.number < first && b.count+1-m.number < uint64(len(b.recent)) {
+			first = m.number
+		}
+	}
+	return first
+}
+
+// The command reply and turn event can arrive in either order. Associate a
+// successful send with its first report without printing an acknowledgement.
+func (r *runner) acceptedMessage(m message) {
+	b := &r.messages
+	n := b.first(turnMessage(m.ids).subject)
+	if n <= b.count {
+		item := &b.recent[n%uint64(len(b.recent))]
+		item.extra += m.extra
+		if b.verbose {
+			r.detailLine(item.ids, fmt.Sprintf("More details for @%d:%s", n, m.extra))
+		}
+		return
+	}
+	if len(b.accepted) == len(b.recent) {
+		b.accepted = b.accepted[1:]
+	}
+	b.accepted = append(b.accepted, m)
+}
+
+func (r *runner) remember(m message) uint64 {
+	b := &r.messages
+	if m.subject.Kind == "turn" {
+		for i, ack := range b.accepted {
+			if ack.ids == m.ids {
+				m.extra += ack.extra
+				b.accepted = append(b.accepted[:i], b.accepted[i+1:]...)
+				break
+			}
+		}
+	}
+	if a := r.agents[m.ids.agent]; a != nil && m.session == (uuid.UUID{}) {
+		m.session = a.SessionID
+	}
+	if r.connection != nil && m.number == 0 {
+		m.id("host_id", r.connection.HostID)
+		if status := r.connection.HostStatus; status != nil {
+			m.id("colony_id", status.ColonyID)
+		}
+	}
+	b.count++
+	m.number = b.count
+	b.last = m.number
+	b.recent[m.number%uint64(len(b.recent))] = m
+	if b.verbose {
+		r.showDetails(m, false, false)
+	}
+	return m.number
+}
+
+func (b *messageBook) resolve(s string) (message, string) {
+	n, err := strconv.ParseUint(strings.TrimPrefix(s, "@"), 10, 64)
+	if err != nil || s != fmt.Sprintf("@%d", n) {
+		return message{}, "That message isn't available in this window; nothing was sent. Use /help or /timeline."
+	}
+	if m, ok := b.lookup(n); ok {
+		return m, ""
+	}
+	return message{}, fmt.Sprintf("Message @%d isn't available in this window; nothing was sent. Use /help or /timeline.", n)
+}
+
+func (r *runner) reference(s string) (message, bool) {
+	m, problem := r.messages.resolve(s)
+	if problem != "" {
+		r.window(problem)
+		return message{}, false
+	}
+	return m, true
+}
+
+func (r *runner) wrongKind(m message, subject string) {
+	r.report(message{ids: m.ids}, "That message has no "+subject+". Nothing was sent. Use /help for accepted forms.")
+}
+
+func (r *runner) inspectReference(name, ref string) {
+	m, ok := r.reference(ref)
+	if !ok {
+		return
+	}
+	q := &inspectionCommand{kind: name}
+	if name == "/cause" {
+		if m.subject.ID == (uuid.UUID{}) {
+			r.wrongKind(m, "cause to inspect")
+			return
+		}
+		q.cause = m.subject
+	} else {
+		q.selection.AgentID = m.ids.agent
+	}
+	if r.connection.Inspector == nil {
+		r.cause(lineIDs{}, "inspection_unsupported_host", "")
+		return
+	}
+	if name == "/timeline" {
+		what := m.subject.Kind
+		switch what {
+		case "":
+			what = "message"
+		case "paid":
+			what = "model call"
+		case "tool":
+			what = "tool call"
+		}
+		scope := "this agent's history"
+		if m.ids.agent == (uuid.UUID{}) {
+			scope = "the whole colony's history"
+		}
+		if r.cfg.Format == Log {
+			text := fmt.Sprintf("@%d agent=%s", m.number, m.ids.agent)
+			if m.subject.Kind != "" {
+				text += " " + m.subject.Kind + "=" + m.subject.ID.String()
+			}
+			r.logMessage(m, m.ids, "timeline", text)
+		} else {
+			r.report(m, fmt.Sprintf("Showing %s, not just %s @%d.", scope, what, m.number))
+		}
+	}
+	r.pending = append(r.pending, job{ids: m.ids, inspection: q})
+}
+
+func (r *runner) detailsLine(arg string) {
+	switch arg {
+	case "on", "off":
+		r.messages.verbose = arg == "on"
+		r.detailLine(lineIDs{}, "Details are "+arg+".")
+		return
+	case "":
+		arg = fmt.Sprintf("@%d", r.messages.last)
+	}
+	m, problem := r.messages.resolve(arg)
+	if problem != "" {
+		r.detailLine(lineIDs{}, problem)
+		return
+	}
+	if m.ids.context == (uuid.UUID{}) || r.disconnected || r.agents[m.ids.agent] == nil || r.owners[m.ids.context] != m.ids.agent {
+		r.showDetails(m, true, m.ids.context != (uuid.UUID{}))
+		return
+	}
+	// Copy at acceptance; neither a new selection nor ring eviction can
+	// change which context this worker read addresses.
+	r.pending = append(r.pending, job{ids: m.ids, details: &m})
+}
+
+func currentDetails(ctx context.Context, j *job) (message, error) {
+	m := *j.details
+	m.contextRevision = 0
+	read := session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: m.ids.context, Operation: "context.status", Arguments: session.ContextStatus{}}
+	result, err := j.session.Do(ctx, read)
+	if err != nil {
+		return m, err
+	}
+	v, ok := result.Data.(session.ContextView)
+	if !ok || v.ContextID != m.ids.context {
+		return m, ErrConfig
+	}
+	m.contextRevision = int64(v.Revision)
+	for _, t := range v.Turns {
+		if t.TurnID == m.ids.turn {
+			m.turnRevision = t.OwnerVersion
+		}
+	}
+	if m.ids.turn != (uuid.UUID{}) && m.turnRevision == 0 {
+		read.CommandID, read.Operation, read.Arguments = uuid.NewV7(), "turn.status", session.TurnStatus{TurnID: m.ids.turn}
+		result, err = j.session.Do(ctx, read)
+		if err != nil {
+			return m, err
+		}
+		t, ok := result.Data.(session.TurnView)
+		if !ok || t.TurnID != m.ids.turn {
+			return m, ErrConfig
+		}
+		m.turnRevision = t.OwnerVersion
+	}
+	return m, nil
+}
+
+func (r *runner) detailLine(ids lineIDs, text string) {
+	if r.cfg.Format == Log {
+		r.logLine(ids, "details", text)
+		return
+	}
+	r.writeService("DwarfHarness: " + text + "\n")
+}
+
+func (r *runner) showDetails(m message, explicit, unknown bool) {
+	last := ""
+	if m.number == r.messages.last {
+		last = ", the last message"
+	}
+	r.detailLine(m.ids, fmt.Sprintf("Details for @%d%s (%s):", m.number, last, r.label(m.ids)))
+	fields := message{}
+	fields.id("agent_id", m.ids.agent)
+	fields.id("session_id", m.session)
+	fields.id("context_id", m.ids.context)
+	fields.id("selection_context_id", m.selection)
+	fields.id("turn", m.ids.turn)
+	fields.extra += m.extra
+	fields.sequence("context_revision", uint64(m.contextRevision))
+	fields.sequence("turn_revision", uint64(m.turnRevision))
+	fields.sequence("record", m.record)
+	if fields.extra != "" {
+		r.detailLine(m.ids, strings.TrimSpace(fields.extra))
+	}
+	if unknown {
+		r.detailLine(m.ids, "Current command numbers couldn't be read; they're unknown. Reconnect before sending a new command.")
+	}
+	if explicit {
+		r.detailLine(m.ids, "new command_id for /send (not sent, not recorded): "+uuid.NewV7().String())
+	}
+}

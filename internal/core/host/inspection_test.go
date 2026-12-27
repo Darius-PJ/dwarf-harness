@@ -257,7 +257,7 @@ func TestInspectionConnectionIsolationAndTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	sessionView := reconnected.Open(sessions.Rows)
-	err = terminal.Run(ctx, terminal.Config{Connection: terminal.Connection{Inspector: reconnected, HostID: reconnected.Welcome.HostID, Agents: []terminal.Agent{{AgentID: views[0].AgentID, SessionID: views[0].SessionID, Session: stoppedInspectionPump{sessionView}, Contexts: []terminal.Context{{ContextID: binding.ContextID, Title: terminal.GeneralTitle}}}}, Done: reconnected.Done(), Err: reconnected.Err, Close: reconnected.Close}, Input: input, Output: &output})
+	err = terminal.Run(ctx, terminal.Config{Format: terminal.Log, Connection: terminal.Connection{Inspector: reconnected, HostID: reconnected.Welcome.HostID, Agents: []terminal.Agent{{AgentID: views[0].AgentID, SessionID: views[0].SessionID, Session: stoppedInspectionPump{sessionView}, Contexts: []terminal.Context{{ContextID: binding.ContextID, Title: terminal.GeneralTitle}}}}, Done: reconnected.Done(), Err: reconnected.Err, Close: reconnected.Close}, Input: input, Output: &output})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +333,7 @@ func TestInspectionSavedTerminalPages(t *testing.T) {
 	before := inspectionTree(t, root)
 	client := inspectionClient(t, h, root)
 	var output bytes.Buffer
-	err = terminal.Run(ctx, terminal.Config{Connection: terminal.Connection{Inspector: client, HostID: client.Welcome.HostID, Done: client.Done(), Err: client.Err, Close: client.Close}, Input: strings.NewReader("/timeline\n" + strings.Repeat("/more\n", 20)), Output: &output})
+	err = terminal.Run(ctx, terminal.Config{Format: terminal.Log, Connection: terminal.Connection{Inspector: client, HostID: client.Welcome.HostID, Done: client.Done(), Err: client.Err, Close: client.Close}, Input: strings.NewReader("/timeline\n" + strings.Repeat("/more\n", 20)), Output: &output})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +367,7 @@ func TestInspectionSavedTerminalPages(t *testing.T) {
 	corruptBefore := inspectionTree(t, root)
 	client = inspectionClient(t, h, root)
 	output.Reset()
-	err = terminal.Run(ctx, terminal.Config{Connection: terminal.Connection{Inspector: client, HostID: client.Welcome.HostID, Done: client.Done(), Err: client.Err, Close: client.Close}, Input: strings.NewReader("/timeline\n" + strings.Repeat("/more\n", 20) + "/diagnostic status\n"), Output: &output})
+	err = terminal.Run(ctx, terminal.Config{Format: terminal.Log, Connection: terminal.Connection{Inspector: client, HostID: client.Welcome.HostID, Done: client.Done(), Err: client.Err, Close: client.Close}, Input: strings.NewReader("/timeline\n" + strings.Repeat("/more\n", 20) + "/diagnostic status\n"), Output: &output})
 	if err != nil {
 		t.Fatal(err)
 	}

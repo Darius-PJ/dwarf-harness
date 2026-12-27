@@ -101,7 +101,7 @@ func runView(inv invocation, stdin *os.File, output io.Writer, interrupts <-chan
 	}
 	info, statErr := stdin.Stat()
 	interactive := statErr == nil && info.Mode()&os.ModeCharDevice != 0
-	err = terminal.Run(ctx, terminal.Config{Connection: connection, ColonyRoot: inv.colony, Input: stdin, Output: output, Interactive: interactive, Interrupts: interrupts, Describe: describe, Reconnect: func(ctx context.Context) (terminal.Connection, error) {
+	err = terminal.Run(ctx, terminal.Config{Format: terminal.Log, Connection: connection, ColonyRoot: inv.colony, Input: stdin, Output: output, Interactive: interactive, Interrupts: interrupts, Describe: describe, Reconnect: func(ctx context.Context) (terminal.Connection, error) {
 		client, err := connectView(inv.colony)
 		if err != nil {
 			return terminal.Connection{}, err
@@ -145,13 +145,16 @@ func viewConnection(ctx context.Context, client *launcherclient.Client) (connect
 			indices[row.AgentID] = i
 			views = append(views, terminal.Agent{AgentID: row.AgentID, Name: row.AgentName, SessionID: row.SessionID})
 		}
-		views[i].Contexts = append(views[i].Contexts, terminal.Context{ContextID: row.ContextID, Title: row.Title})
+		views[i].Contexts = append(views[i].Contexts, terminal.Context{
+			ContextID: row.ContextID, Title: row.Title, UnknownHolds: row.UnknownHolds,
+			UnknownHeldMicros: row.UnknownHeldMicros, QuarantinedChecks: row.QuarantinedChecks,
+		})
 		grouped[row.AgentID] = append(grouped[row.AgentID], row)
 	}
 	for i := range views {
 		views[i].Session = client.Open(grouped[views[i].AgentID])
 	}
-	return terminal.Connection{Inspector: client, HostID: client.Welcome.HostID, Agents: views, Done: client.Done(), Err: client.Err, Shutdown: client.Shutdown, Close: client.Close, Code: viewCode, HostLines: lines.String()}, nil
+	return terminal.Connection{Inspector: client, HostID: client.Welcome.HostID, Agents: views, Done: client.Done(), Err: client.Err, Shutdown: client.Shutdown, Close: client.Close, Code: viewCode, HostLines: lines.String(), HostStatus: &status, Health: list.Health, ThroughSeq: list.ThroughSeq}, nil
 }
 
 func viewCode(err error) string {

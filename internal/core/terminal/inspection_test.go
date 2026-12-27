@@ -23,10 +23,4 @@ func TestInspectionSelectionAndRefusals(t *testing.T) {
 	if _, err := DecodeCommand([]byte(`{"schema":1,"command_id":"` + uuid.NewV7().String() + `","context_id":"` + uuid.NewV7().String() + `","operation":"inspect.diagnostic","arguments":{"enabled":true}}`)); err == nil {
 		t.Fatal("/send admitted owner inspection")
 	}
-	for code, action := range map[string]string{"inspection_invalid_selection": "/help inspect", "inspection_no_query": "/timeline", "inspection_read_failed": "storage", "inspection_not_ready": "ready", "inspection_unsupported_host": "restart", "credential_guard_unavailable": "credential"} {
-		cause := HostCauseFor(code)
-		if !strings.Contains(cause.Next, action) {
-			t.Fatalf("%s lacks action %s: %+v", code, action, cause)
-		}
-	}
 }

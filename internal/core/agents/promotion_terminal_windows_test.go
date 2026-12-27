@@ -78,7 +78,7 @@ func openPromotionTerminal(t *testing.T, ctx context.Context, f agents.TerminalH
 		return detail + ": " + cause.Cause + "; next: " + cause.Next
 	}
 	go func() {
-		h.err = terminal.Run(ctx, terminal.Config{Connection: terminal.Connection{HostID: client.Welcome.HostID, Agents: []terminal.Agent{a}, Code: terminalCode, Done: client.Done(), Err: client.Err, Close: client.Close}, Input: inR, Output: outW, Describe: describe})
+		h.err = terminal.Run(ctx, terminal.Config{Format: terminal.Log, Connection: terminal.Connection{HostID: client.Welcome.HostID, Agents: []terminal.Agent{a}, Code: terminalCode, Done: client.Done(), Err: client.Err, Close: client.Close}, Input: inR, Output: outW, Describe: describe})
 		_ = outW.Close()
 		_ = inR.Close()
 		<-scanned

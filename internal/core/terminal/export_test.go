@@ -181,7 +181,7 @@ func TestExportRejectsDisclosureBeforeWritingPartialLine(t *testing.T) {
 				t.Fatal(err)
 			}
 			destination := filepath.Join(filepath.Dir(root), "rejected.jsonl")
-			r := &runner{cfg: Config{ColonyRoot: root}}
+			r := &runner{cfg: Config{Format: Log, ColonyRoot: root}}
 			_, err := r.exportFile(context.Background(), exportPeer(t, pages), &inspectionCommand{export: launcher.InspectExport{Selector: launcher.ExportSelector{Kind: h.Selector.Kind, ID: h.Selector.ID}}, destination: destination}, nil)
 			var failure interface{ InspectionCause() string }
 			if !errors.As(err, &failure) || failure.InspectionCause() != "export_incomplete" {
@@ -227,7 +227,7 @@ func TestExportDestinationRefusesColonyAndPreservesExistingFile(t *testing.T) {
 	if err := os.WriteFile(destination, []byte(retained), 0600); err != nil {
 		t.Fatal(err)
 	}
-	r := &runner{cfg: Config{ColonyRoot: root}}
+	r := &runner{cfg: Config{Format: Log, ColonyRoot: root}}
 	_, err := r.exportFile(context.Background(), nil, &inspectionCommand{destination: destination}, nil)
 	var failure interface{ InspectionCause() string }
 	if !errors.As(err, &failure) || failure.InspectionCause() != "export_exists" {
