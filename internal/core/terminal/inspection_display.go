@@ -59,12 +59,12 @@ func (r *runner) inspectionAdvice(code string, n uint64, m message) string {
 	case "artifact_corrupt":
 		return "The output body failed verification. Restore history and body backups, not an agent's working directory."
 	case "sealed", "withheld_local_content":
-		text := "Local detail and output are withheld."
+		text := "Output isn't shown in ordinary mode."
 		if code == "sealed" {
 			text = "This result is sealed. Diagnostic mode allows a guarded read here; it doesn't release the seal."
 		}
 		if m.canReadOutput() {
-			return text + " For a guarded read: " + r.outputCommand(n) + "."
+			return text + " To read what can be shown: " + r.outputCommand(n) + "."
 		}
 		return text + " See /help inspect."
 	case "cause_not_recorded":
@@ -214,7 +214,7 @@ func (r *runner) inspectionRow(row launcher.TimelineRow, page launcher.Inspectio
 	} else {
 		body := row.Text
 		row.Text = ""
-		text = escape(strings.TrimSpace(timelineFields(row, func(code string) string { return r.inspectionAdvice(code, n, m) })))
+		text = escape(strings.TrimSpace(timelineFields(row, Plain, func(code string) string { return r.inspectionAdvice(code, n, m) })))
 		if row.Storage != nil && row.Withheld != "" {
 			text += "; " + r.inspectionAdvice(row.Withheld, n, m)
 		}

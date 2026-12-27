@@ -150,6 +150,87 @@ func startupFailure(err error, target setup.Target, path string) *setup.Failure 
 	return commandFailure(code, path, fix, target)
 }
 
+// startupStage also bounds the set of stages accepted from the child.
+func startupStage(stage string) string {
+	switch stage {
+	case "settings":
+		return "reading settings"
+	case "colony":
+		return "opening the colony"
+	case "core", "host spawn":
+		return "starting the host"
+	case "workspace":
+		return "opening the workspace"
+	case "turn recovery":
+		return "recovering turns"
+	case "mid-turn recovery", "validation recovery":
+		return "recovering checks"
+	case "promotion recovery":
+		return "recovering landings"
+	case "credential binding":
+		return "binding credentials"
+	case "turn loop":
+		return "starting work"
+	case "session":
+		return "opening a session"
+	case "host endpoint":
+		return "securing the host's connection"
+	case "host discovery":
+		return "publishing the host's connection"
+	default:
+		return ""
+	}
+}
+
+// A refused start leaves no prompt. Give a repair without copying paths,
+// credential sources or free text from the setup report.
+func startupAction(failure *host.Failure) string {
+	if failure.Code != "startup_failed" {
+		return terminal.HostProblem(failure.Code)
+	}
+	if failure.Class == "process_unconfirmed" {
+		return terminal.HostProblem("process_unconfirmed")
+	}
+	if f := failure.Refusal; f != nil {
+		switch f.Code {
+		case "settings_required":
+			return "This colony needs a settings file. Start it with --settings and the file's path."
+		case "mixed_configuration":
+			return "This colony stores its own settings. Start it without --settings."
+		case "creation_incomplete":
+			return "Colony creation didn't finish. Apply the original colony create review again."
+		case "setup_required":
+			return "This colony has no context yet. Use the agent create setup command before starting it."
+		case "review_invalid":
+			switch f.FixCommand {
+			case "--settings":
+				return "Check that --settings names a readable, valid settings file."
+			case "context configure --input --review-out":
+				return "Review the context with the context configure setup command."
+			}
+			return "Review the host settings with the startup set setup command."
+		case "credential_invalid", "credential_missing", "credential_revoked", "credential_unsupported":
+			return "The credential isn't usable. Check its source and bind it with the credential bind setup command."
+		case "route_missing", "route_revision", "profile_invalid", "profile_expired":
+			return "The model route or its pricing isn't usable. Review it with the route set setup command."
+		case "spend_ceiling_missing", "spend_period_mismatch", "spend_disabled":
+			return "Check your money limits with the spend set setup command."
+		case "stale_revision":
+			return "The context changed. Review it again with the context configure setup command."
+		case "colony_in_use":
+			return terminal.HostProblem("non_host_holder")
+		case "process_recovery_required":
+			return terminal.HostProblem("process_unconfirmed")
+		case "private_integrity", "service_recovery_pending":
+			return terminal.HostProblem(f.Code)
+		}
+	}
+	if failure.Stage == "colony" {
+		return "Check that --colony-dir names an existing colony you can open."
+	}
+	return "Check the colony's files and run the doctor command with the host stopped before trying again."
+}
+
 func describeSetupFailure(f *setup.Failure) string {
 	line := fmt.Sprintf("code=%s target=%s/%s member=%s fix=%q", f.Code, f.Target.Kind, f.Target.ID, f.Path, f.FixCommand)
 	if f.Code == "check_adapter_unsupported" {

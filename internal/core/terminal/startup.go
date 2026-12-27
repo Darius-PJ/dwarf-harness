@@ -10,6 +10,67 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
 )
 
+func hostState(state string) string {
+	switch state {
+	case "booting":
+		return "Starting the host."
+	case "recovering":
+		return "Recovering the colony; interrupted work won't restart."
+	case "ready":
+		return "Host ready."
+	case "quiescing":
+		return "Stopping the host; waiting for work and child processes to stop."
+	case "stopped":
+		return "Host stopped."
+	default:
+		return "This build can't read the host's state. Use matching builds before new work."
+	}
+}
+
+// HostStateObserver reports lifecycle changes to a start or shutdown command.
+func HostStateObserver(w io.Writer, format Format) func(launcher.HostStatusResult) {
+	var revision int64
+	var code launcher.Code
+	return func(status launcher.HostStatusResult) {
+		if status.LifecycleRevision > revision || status.Code != "" && status.Code != code {
+			if format == Log {
+				fmt.Fprintf(w, "[terminal] host %s %s\n", status.HostID, status.State)
+			} else {
+				fmt.Fprintln(w, "DwarfHarness:", hostState(status.State))
+			}
+			revision, code = status.LifecycleRevision, status.Code
+		}
+	}
+}
+
+// HostProblem gives a next step that works even when no prompt survives.
+func HostProblem(code string) string {
+	switch code {
+	case "host_connection_lost", "closed", "disconnected", "outcome_unknown":
+		return "The connection ended. The host's state is unknown. Use --attach with the same --colony-dir to check it."
+	case "stale_revision", "command_mismatch":
+		return "The host refused the command because its state or the request changed. Use --attach to check the host before trying again."
+	case "previous_host_unclean":
+		return "The last host didn't shut down cleanly. Work that was running then was cut off and won't restart. Open a window and check /spend for any money still reserved."
+	case "unauthorized", "incompatible", "wrong_colony", "busy", "protocol_error", "no_host",
+		"non_host_holder", "host_timeout", "host_stopping", "closure_unconfirmed", "not_ready",
+		"unavailable", "stale_page", "no_startup_result", "endpoint_failed", "discovery_failed",
+		"spawn_failed", "private_integrity", "process_unconfirmed", "service_recovery_pending":
+		return plainCause(code, "", 0, false)
+	default:
+		return "This build can't explain the host's refusal. Check the colony directory and use matching builds before trying again."
+	}
+}
+
+// WriteConnectionFailure reports a failed start, attach or shutdown outside Run.
+func WriteConnectionFailure(w io.Writer, format Format, code string) error {
+	if format == Log {
+		return WriteHostCause(w, code)
+	}
+	_, err := fmt.Fprintln(w, "DwarfHarness:", HostProblem(code))
+	return err
+}
+
 func (r *runner) opening(oldHost uuid.UUID) {
 	var out strings.Builder
 	if oldHost != (uuid.UUID{}) {
@@ -54,7 +115,7 @@ func (r *runner) opening(oldHost uuid.UUID) {
 	if status == nil || status.Startup == nil {
 		r.window("The host's start-up report couldn't be read, so problems found at start-up are unknown. Type /reconnect.")
 	} else {
-		r.startupFindings(*status.Startup)
+		startupFindings(*status.Startup, &r.messages, r.report)
 	}
 	r.listFindings()
 }
@@ -66,15 +127,40 @@ func quantity(n int64, one, many string) string {
 	return fmt.Sprintf("%d %s", n, many)
 }
 
-func (r *runner) startupFindings(summary launcher.StartupSummary) {
+// WriteStartupReport shows a plain --host --no-terminal report. There is no
+// session list here, only the counts recorded when this host started.
+func WriteStartupReport(w io.Writer, summary *launcher.StartupSummary) {
+	if summary == nil {
+		fmt.Fprintln(w, "DwarfHarness: The host's start-up report couldn't be read, so problems found at start-up are unknown. Use --attach to check again.")
+		return
+	}
+	startupFindings(*summary, nil, func(_ message, text string) {
+		fmt.Fprintln(w, "DwarfHarness:", text)
+	})
+}
+
+// Only an open window has message references and a prompt for inspection.
+func startupFindings(summary launcher.StartupSummary, refs *messageBook, report func(message, string)) {
+	window := func(text string) { report(message{}, text) }
 	for _, code := range summary.Conditions {
-		r.window(plainCause(code, "", 0, false))
+		if refs == nil {
+			window(HostProblem(code))
+		} else {
+			window(plainCause(code, "", 0, false))
+		}
+	}
+	if n := summary.PendingPaid; refs == nil && n != 0 {
+		window(quantity(n, "model-call reservation needs", "model-call reservations need") + " recovery; the amount still reserved isn't known here. Open a window and read /spend.")
 	}
 	if n := summary.UnresumableTurns; n != 0 {
-		r.window(quantity(n, "turn was", "turns were") + " cut off and can't resume. Check /timeline before sending that work again.")
+		action := "Check /timeline"
+		if refs == nil {
+			action = "Open a window and check /timeline"
+		}
+		window(quantity(n, "turn was", "turns were") + " cut off and can't resume. " + action + " before sending that work again.")
 	}
 	if n := summary.IntegrityIssues; n != 0 {
-		r.window(quantity(n, "problem was", "problems were") + " found in the colony's records when this host started. Stop new work and run the doctor command with the host stopped.")
+		window(quantity(n, "problem was", "problems were") + " found in the colony's records when this host started. Stop new work and run the doctor command with the host stopped.")
 	}
 	for _, c := range summary.Credentials {
 		if c.OtherVersions == 0 {
@@ -87,7 +173,11 @@ func (r *runner) startupFindings(summary launcher.StartupSummary) {
 		if c.Provider == "anthropic" || c.Provider == "openai" {
 			name = "An " + providerName(c.Provider) + " credential"
 		}
-		r.report(m, name+" has "+quantity(c.OtherVersions, "other active version", "other active versions")+" besides the one this host uses. With the host stopped, use the credential revoke setup command to revoke any version you don't need. "+fmt.Sprintf("See /details @%d for the credential IDs.", r.messages.count+1))
+		action := "Open a window to identify the credential before stopping the host."
+		if refs != nil {
+			action = fmt.Sprintf("See /details @%d for the credential IDs.", refs.count+1)
+		}
+		report(m, name+" has "+quantity(c.OtherVersions, "other active version", "other active versions")+" besides the one this host uses. "+action+" With the host stopped, use the credential revoke setup command to revoke any version you don't need.")
 	}
 	// Startup rows have no authorized origin. Group them by problem, never
 	// borrowing a context or revealing a private recovery directory.
@@ -95,7 +185,7 @@ func (r *runner) startupFindings(summary launcher.StartupSummary) {
 	var more int64
 	if v := summary.Validation; v != nil {
 		if v.Disabled != "" {
-			r.window(plainCause(v.Disabled, "", 0, false))
+			window(plainCause(v.Disabled, "", 0, false))
 		}
 		for _, request := range v.Requests {
 			state := "interrupted"
@@ -108,7 +198,7 @@ func (r *runner) startupFindings(summary launcher.StartupSummary) {
 	}
 	if v := summary.MidTurn; v != nil {
 		if v.Disabled != "" && (summary.Validation == nil || summary.Validation.Disabled == "") {
-			r.window(plainCause(v.Disabled, "", 0, false))
+			window(plainCause(v.Disabled, "", 0, false))
 		}
 		for _, run := range v.Runs {
 			switch run.State {
@@ -117,7 +207,7 @@ func (r *runner) startupFindings(summary launcher.StartupSummary) {
 			default:
 				m := message{}
 				m.id("validation", run.RunID)
-				r.report(m, "A check run's recovery state is unknown. Restart the host before new work.")
+				report(m, "A check run's recovery state is unknown. Restart the host before new work.")
 			}
 		}
 		more += v.More
@@ -143,17 +233,31 @@ func (r *runner) startupFindings(summary launcher.StartupSummary) {
 				"check runs still need recovery: their processes aren't confirmed stopped.") + " Restart the host to try again; restarting Windows stops any such process."
 		case "quarantined":
 			text = quantity(n,
-				"old check folder was set aside (quarantined) when this host started, because its process wasn't confirmed stopped. It won't be reused. Delete it only when no check process can be running, for example after restarting Windows."+folderAdvice,
-				"old check folders were set aside (quarantined) when this host started, because their processes weren't confirmed stopped. They won't be reused. Delete them only when no check process can be running, for example after restarting Windows. /diagnostic on, then /storage shows where they are.")
+				"old check folder was set aside (quarantined) when this host started, because its process wasn't confirmed stopped. It won't be reused. Delete it only when no check process can be running, for example after restarting Windows.",
+				"old check folders were set aside (quarantined) when this host started, because their processes weren't confirmed stopped. They won't be reused. Delete them only when no check process can be running, for example after restarting Windows.")
 		case "cleanup_pending":
 			text = quantity(n,
-				"old check folder couldn't be cleaned up; its process is stopped. Restart the host to try again."+folderAdvice,
-				"old check folders couldn't be cleaned up; their processes are stopped. Restart the host to try again. /diagnostic on, then /storage shows where they are.")
+				"old check folder couldn't be cleaned up; its process is stopped.",
+				"old check folders couldn't be cleaned up; their processes are stopped.") + " Restart the host to try again."
 		}
-		r.report(m, text)
+		if state == "quarantined" || state == "cleanup_pending" {
+			if refs == nil {
+				text += " Open a window."
+			}
+			if n == 1 {
+				text += folderAdvice
+			} else {
+				text += " /diagnostic on, then /storage shows where they are."
+			}
+		}
+		report(m, text)
 	}
 	if more != 0 {
-		r.window(quantity(more, "more check run had problems at start-up and isn't", "more check runs had problems at start-up and aren't") + " counted above. See /storage.")
+		action := "See /storage."
+		if refs == nil {
+			action = "Open a window and read /storage."
+		}
+		window(quantity(more, "more check run had problems at start-up and isn't", "more check runs had problems at start-up and aren't") + " counted above. " + action)
 	}
 }
 

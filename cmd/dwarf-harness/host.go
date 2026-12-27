@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
@@ -24,7 +25,15 @@ import (
 type invocation struct {
 	role, colony, settings, startupHandle string
 	settingsSupplied                      bool
+	format                                terminal.Format
 	command                               []string
+}
+
+var errTerminalFormat = errors.New("invalid terminal format option")
+
+func isFormatOption(arg string) bool {
+	name, _, _ := strings.Cut(arg, "=")
+	return name == "--terminal-format" || name == "-terminal-format"
 }
 
 func chooseRole(args []string) (invocation, error) {
@@ -38,11 +47,41 @@ func chooseRole(args []string) (invocation, error) {
 	attach := flags.Bool("attach", false, "attach a terminal without starting a host")
 	child := flags.Bool("host-child", false, "internal detached host")
 	startupHandle := flags.String("startup-handle", "", "internal startup channel")
-	if flags.Parse(args) != nil || *colony == "" {
+	format := terminal.Plain
+	flags.Func("terminal-format", "plain or log", func(value string) error {
+		switch value {
+		case "plain":
+			format = terminal.Plain
+		case "log":
+			format = terminal.Log
+		default:
+			format = 0
+			return errTerminalFormat
+		}
+		return nil
+	})
+	err := flags.Parse(args)
+	// A missing argument fails before flag.Func gets the value.
+	if format == 0 || err != nil && len(args) > 0 && (args[len(args)-1] == "--terminal-format" || args[len(args)-1] == "-terminal-format") {
+		return invocation{}, errTerminalFormat
+	}
+	var settingsSupplied, formatSupplied bool
+	flags.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "settings":
+			settingsSupplied = true
+		case "terminal-format":
+			formatSupplied = true
+		}
+	})
+	// The top-level parser stops at the setup verb. Reject the option on
+	// either side of it before handing control to setup.
+	if formatSupplied && (*child || flags.NArg() != 0) || slices.ContainsFunc(flags.Args(), isFormatOption) {
+		return invocation{}, errTerminalFormat
+	}
+	if err != nil || *colony == "" {
 		return invocation{}, errors.New("usage")
 	}
-	settingsSupplied := false
-	flags.Visit(func(f *flag.Flag) { settingsSupplied = settingsSupplied || f.Name == "settings" })
 	count := 0
 	for _, enabled := range []bool{*start, *shutdown, *child, *attach} {
 		if enabled {
@@ -65,7 +104,7 @@ func chooseRole(args []string) (invocation, error) {
 	if *attach {
 		role = "attach"
 	}
-	return invocation{role: role, colony: *colony, settings: *settings, startupHandle: *startupHandle, settingsSupplied: settingsSupplied, command: flags.Args()}, nil
+	return invocation{role: role, colony: *colony, settings: *settings, startupHandle: *startupHandle, settingsSupplied: settingsSupplied, format: format, command: flags.Args()}, nil
 }
 
 type startupResult struct {
@@ -136,7 +175,7 @@ func readStartup(reader io.Reader) startupResult {
 		}
 	}
 	if result.Outcome == "failed" || result.Outcome == "locked" {
-		if !slices.Contains([]string{"settings", "colony", "core", "workspace", "turn recovery", "credential binding", "turn loop", "session", "host endpoint", "host discovery", "host spawn"}, result.Stage) || !host.KnownClass(result.Code) || result.Refusal == nil || result.Refusal.Code == "" || result.Refusal.Target.Kind == "" || result.Refusal.FixCommand == "" {
+		if startupStage(result.Stage) == "" || !host.KnownClass(result.Code) || result.Refusal == nil || result.Refusal.Code == "" || result.Refusal.Target.Kind == "" || result.Refusal.FixCommand == "" {
 			return startupResult{}
 		}
 	} else if result.Stage != "" || result.Code != "" || result.Refusal != nil {
@@ -144,7 +183,41 @@ func readStartup(reader io.Reader) startupResult {
 	}
 	return result
 }
-func printStartupFailure(output io.Writer, failure *host.Failure) {
+func (result startupResult) failure(format terminal.Format) *host.Failure {
+	// Older readers discarded these recovery reports. Preserve their script
+	// output while allowing the ordinary view to explain the actual failure.
+	recovery := result.Stage == "mid-turn recovery" || result.Stage == "validation recovery" || result.Stage == "promotion recovery"
+	if result.Version == 0 || format == terminal.Log && recovery {
+		return &host.Failure{Stage: "host spawn", Class: "no startup result", Code: "no_startup_result"}
+	}
+	if result.Outcome != "failed" {
+		return nil
+	}
+	code := "startup_failed"
+	switch result.Stage {
+	case "host endpoint":
+		code = "endpoint_failed"
+	case "host discovery":
+		code = "discovery_failed"
+	}
+	return &host.Failure{Stage: result.Stage, Class: result.Code, Code: code, Conditions: result.Conditions, Refusal: result.Refusal}
+}
+
+func printStartupFailure(output io.Writer, format terminal.Format, failure *host.Failure) {
+	if format == terminal.Plain {
+		stage := startupStage(failure.Stage)
+		if stage == "" {
+			stage = "starting the host"
+		}
+		action := startupAction(failure)
+		for _, condition := range failure.Conditions {
+			if text := terminal.HostProblem(condition); text != action {
+				fmt.Fprintln(output, "DwarfHarness:", text)
+			}
+		}
+		fmt.Fprintf(output, "DwarfHarness: Couldn't finish %s. %s\n", stage, action)
+		return
+	}
 	if failure.Stage == "host endpoint" || failure.Stage == "host discovery" || failure.Stage == "host spawn" {
 		fmt.Fprintf(output, "[terminal] startup refused: %s: %s\n", failure.Stage, failure.Class)
 		_ = terminal.WriteHostCause(output, failure.Code)
@@ -164,18 +237,8 @@ func printStartupFailure(output io.Writer, failure *host.Failure) {
 	fmt.Fprintf(output, "[terminal] startup refused: %s: %s\n", failure.Stage, describeSetupFailure(refusal))
 	_ = terminal.WriteHostCause(output, failure.Code)
 }
-func stateObserver(output io.Writer) func(launcher.HostStatusResult) {
-	var revision int64
-	var code launcher.Code
-	return func(status launcher.HostStatusResult) {
-		if status.LifecycleRevision > revision || status.Code != "" && status.Code != code {
-			fmt.Fprintf(output, "[terminal] host %s %s\n", status.HostID, status.State)
-			revision = status.LifecycleRevision
-			code = status.Code
-		}
-	}
-}
-func printSummary(output io.Writer, summary *launcher.StartupSummary) {
+
+func printLogSummary(output io.Writer, summary *launcher.StartupSummary) {
 	if summary == nil {
 		return
 	}
@@ -217,7 +280,7 @@ func connectionCode(err error) string {
 	return "host_connection_lost"
 }
 func bootstrapHost(inv invocation, output io.Writer) int {
-	observe := stateObserver(output)
+	observe := terminal.HostStateObserver(output, inv.format)
 	if inv.role == "view" {
 		base := observe
 		observe = func(status launcher.HostStatusResult) {
@@ -233,7 +296,11 @@ func bootstrapHost(inv invocation, output io.Writer) int {
 			return &host.ConnectionFailure{Code: "host_stopping"}
 		}
 		if err == nil && inv.role != "view" {
-			printSummary(output, status.Startup)
+			if inv.format == terminal.Log {
+				printLogSummary(output, status.Startup)
+			} else {
+				terminal.WriteStartupReport(output, status.Startup)
+			}
 		}
 		return err
 	}
@@ -241,10 +308,10 @@ func bootstrapHost(inv invocation, output io.Writer) int {
 		if err = ready(control); err == nil {
 			return 0
 		}
-		_ = terminal.WriteHostCause(output, connectionCode(err))
+		_ = terminal.WriteConnectionFailure(output, inv.format, connectionCode(err))
 		return 1
 	} else if code := connectionCode(err); code != "no_host" && code != "host_connection_lost" && code != "host_timeout" {
-		_ = terminal.WriteHostCause(output, code)
+		_ = terminal.WriteConnectionFailure(output, inv.format, code)
 		return 1
 	}
 	if !inv.settingsSupplied {
@@ -255,7 +322,7 @@ func bootstrapHost(inv invocation, output io.Writer) int {
 				state, loadErr := setup.Load(context.Background(), inspection)
 				closeErr := inspection.Close()
 				if loadErr == nil && closeErr == nil && !state.Managed {
-					printStartupFailure(output, &host.Failure{Stage: "settings", Class: "settings required", Code: "startup_failed", Refusal: commandFailure("settings_required", "settings", "--settings", setup.Target{Kind: "colony"})})
+					printStartupFailure(output, inv.format, &host.Failure{Stage: "settings", Class: "settings required", Code: "startup_failed", Refusal: commandFailure("settings_required", "settings", "--settings", setup.Target{Kind: "colony"})})
 					return 1
 				}
 			}
@@ -269,12 +336,16 @@ func bootstrapHost(inv invocation, output io.Writer) int {
 start:
 	reader, jobBound, err := localipc.Spawn(childArgs)
 	if err != nil {
-		printStartupFailure(output, &host.Failure{Stage: "host spawn", Class: "operation failed", Code: "spawn_failed"})
+		printStartupFailure(output, inv.format, &host.Failure{Stage: "host spawn", Class: "operation failed", Code: "spawn_failed"})
 		return 1
 	}
 	defer reader.Close()
 	if jobBound {
-		fmt.Fprintln(output, "[terminal] host job-bound")
+		if inv.format == terminal.Log {
+			fmt.Fprintln(output, "[terminal] host job-bound")
+		} else {
+			fmt.Fprintln(output, "DwarfHarness: This host may stop when the program that started it closes. Keep that program open while work runs.")
+		}
 	}
 	results := make(chan startupResult, 1)
 	go func() { results <- readStartup(reader) }()
@@ -286,19 +357,8 @@ start:
 		select {
 		case result = <-results:
 			results = nil
-			if result.Version == 0 {
-				printStartupFailure(output, &host.Failure{Stage: "host spawn", Class: "no startup result", Code: "no_startup_result"})
-				return 1
-			}
-			if result.Outcome == "failed" {
-				code := "startup_failed"
-				if result.Stage == "host endpoint" {
-					code = "endpoint_failed"
-				}
-				if result.Stage == "host discovery" {
-					code = "discovery_failed"
-				}
-				printStartupFailure(output, &host.Failure{Stage: result.Stage, Class: result.Code, Code: code, Conditions: result.Conditions, Refusal: result.Refusal})
+			if failure := result.failure(inv.format); failure != nil {
+				printStartupFailure(output, inv.format, failure)
 				return 1
 			}
 			deadline = time.Now().Add(localipc.Guard())
@@ -308,7 +368,7 @@ start:
 			if err := ready(control); err == nil {
 				return 0
 			} else if connectionCode(err) == "host_stopping" {
-				_ = terminal.WriteHostCause(output, "host_stopping")
+				_ = terminal.WriteConnectionFailure(output, inv.format, "host_stopping")
 				return 1
 			}
 			// A startup refusal closes the lifecycle endpoint; its bounded result is
@@ -317,23 +377,14 @@ start:
 				result = <-results
 				results = nil
 			}
-			if result.Version == 0 {
-				printStartupFailure(output, &host.Failure{Stage: "host spawn", Class: "no startup result", Code: "no_startup_result"})
-			} else if result.Outcome == "failed" {
-				code := "startup_failed"
-				if result.Stage == "host endpoint" {
-					code = "endpoint_failed"
-				}
-				if result.Stage == "host discovery" {
-					code = "discovery_failed"
-				}
-				printStartupFailure(output, &host.Failure{Stage: result.Stage, Class: result.Code, Code: code, Conditions: result.Conditions, Refusal: result.Refusal})
+			if failure := result.failure(inv.format); failure != nil {
+				printStartupFailure(output, inv.format, failure)
 			} else {
-				_ = terminal.WriteHostCause(output, "host_connection_lost")
+				_ = terminal.WriteConnectionFailure(output, inv.format, "host_connection_lost")
 			}
 			return 1
 		} else if code := connectionCode(err); code != "no_host" && code != "host_connection_lost" && code != "host_timeout" {
-			_ = terminal.WriteHostCause(output, code)
+			_ = terminal.WriteConnectionFailure(output, inv.format, code)
 			return 1
 		}
 		if !deadline.IsZero() && !time.Now().Before(deadline) {
@@ -353,7 +404,7 @@ start:
 				}
 				code = "non_host_holder"
 			}
-			_ = terminal.WriteHostCause(output, code)
+			_ = terminal.WriteConnectionFailure(output, inv.format, code)
 			return 1
 		}
 	}

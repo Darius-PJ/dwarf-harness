@@ -77,7 +77,7 @@ func compositionRun(inv invocation, input io.Reader, output io.Writer) int {
 	core := host.NewComposition(inv.colony, startupConfiguration(inv), output)
 	defer core.Close()
 	if failure := core.Compose(ctx, nil); failure != nil {
-		printStartupFailure(output, failure)
+		printStartupFailure(output, terminal.Log, failure)
 		return 1
 	}
 	var views []terminal.Agent
@@ -97,7 +97,7 @@ func compositionRun(inv invocation, input io.Reader, output io.Writer) int {
 			for _, opened := range views[:i] {
 				opened.Session.Close()
 			}
-			printStartupFailure(output, &host.Failure{Stage: "session", Class: host.Describe(err), Code: "startup_failed", Refusal: startupFailure(err, setup.Target{Kind: "context", ID: views[i].Contexts[0].ContextID}, "session")})
+			printStartupFailure(output, terminal.Log, &host.Failure{Stage: "session", Class: host.Describe(err), Code: "startup_failed", Refusal: startupFailure(err, setup.Target{Kind: "context", ID: views[i].Contexts[0].ContextID}, "session")})
 			return 1
 		}
 		views[i].Session = view

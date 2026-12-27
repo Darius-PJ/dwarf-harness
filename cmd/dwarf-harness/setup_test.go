@@ -144,7 +144,7 @@ func (h *setupCLI) start(t *testing.T, flags ...string) (int, string) {
 	}
 	defer input.Close()
 	var out bytes.Buffer
-	inv, err := chooseRole(append([]string{"--colony-dir", h.colony}, flags...))
+	inv, err := chooseRole(append([]string{"--terminal-format=log", "--colony-dir", h.colony}, flags...))
 	if err != nil {
 		t.Fatal(err)
 	}

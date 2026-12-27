@@ -212,6 +212,11 @@ func (l *hostLifeline) awaitEnd(t *testing.T, child testHostChild) {
 	}
 }
 
+func (l *hostLifeline) logCommand(t *testing.T, args ...string) *exec.Cmd {
+	t.Helper()
+	return l.command(t, append([]string{"--terminal-format=log"}, args...)...)
+}
+
 func (l *hostLifeline) command(t *testing.T, args ...string) *exec.Cmd {
 	t.Helper()
 	executable, err := os.Executable()
@@ -250,7 +255,7 @@ func connectHost(t *testing.T, root string) *host.Control {
 }
 func shutdownTestHost(t *testing.T, l *hostLifeline, root string, child testHostChild) string {
 	t.Helper()
-	output := requireCommand(t, l.command(t, "--shutdown", "--colony-dir", root))
+	output := requireCommand(t, l.logCommand(t, "--shutdown", "--colony-dir", root))
 	l.awaitEnd(t, child)
 	store, _, err := ledgerstore.Open(root, ledger.Defined())
 	if err != nil {
@@ -261,6 +266,58 @@ func shutdownTestHost(t *testing.T, l *hostLifeline, root string, child testHost
 	}
 	return output
 }
+
+func TestDefaultTerminalOpening(t *testing.T) {
+	t.Parallel()
+	h := newSetupCLI(t)
+	h.agent(t, "Scout")
+	setupWrite(t, filepath.Join(h.root, "host-settings.json"), []byte(terminalHostSettings))
+	h.apply(t, h.review(t, "startup set", map[string]any{"expected_revision": 0, "settings_file": "host-settings.json"}))
+
+	line := newHostLifeline(t, false)
+	cmd := line.command(t, "--colony-dir", h.colony)
+	cmd.Stdin = strings.NewReader("/quit\n")
+	output := requireCommand(t, cmd)
+	shutdownTestHost(t, line, h.colony, line.awaitChild(t, nil))
+	if !strings.Contains(output, "Scout") || !strings.Contains(output, "General work") {
+		t.Fatalf("missing agent or context: %s", output)
+	}
+	for i := 0; i+36 <= len(output); i++ {
+		if _, err := uuid.Parse(output[i : i+36]); err == nil {
+			t.Fatalf("default opening printed a UUID: %s", output)
+		}
+	}
+}
+
+func TestTerminalFormatRefusedBeforeWork(t *testing.T) {
+	t.Parallel()
+	h := newSetupCLI(t)
+	h.agent(t, "Scout")
+	review := h.review(t, "context create", map[string]any{"title": "Work", "max_output_tokens": 64}, "--agent", "Scout")
+	approval := setupDocument(t, review).ReviewSHA256.String()
+	before, _ := h.snapshot(t)
+	line := newHostLifeline(t, false)
+	for _, args := range [][]string{
+		{"--terminal-format=other", "--host", "--no-terminal"},
+		{"--terminal-format=plain", "context", "create", "--apply", review, "--approve", approval},
+	} {
+		output, err := line.command(t, append([]string{"--colony-dir", h.colony}, args...)...).CombinedOutput()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 || !bytes.Contains(output, []byte("--terminal-format")) || !bytes.Contains(output, []byte("plain")) || !bytes.Contains(output, []byte("log")) {
+			t.Fatalf("expected format refusal with both options: %v %s", err, output)
+		}
+		select {
+		case <-line.notices:
+			t.Fatal("format refusal started a host")
+		default:
+		}
+	}
+	after, _ := h.snapshot(t)
+	if after.ThroughSequence != before.ThroughSequence {
+		t.Fatal("format refusal changed the colony")
+	}
+}
+
 func TestHostConcurrentStart(t *testing.T) {
 	// Helpers own process lifetimes and the fixture uses a credential environment.
 	root, settings := hostFixture(t)
@@ -272,7 +329,7 @@ func TestHostConcurrentStart(t *testing.T) {
 	}
 	results := make(chan result, 2)
 	for range 2 {
-		cmd := line.command(t, "--host", "--no-terminal", "--colony-dir", root, "--settings", settings)
+		cmd := line.logCommand(t, "--host", "--no-terminal", "--colony-dir", root, "--settings", settings)
 		go func() { <-start; output, err := cmd.CombinedOutput(); results <- result{output, err} }()
 	}
 	close(start)
@@ -318,7 +375,7 @@ func TestDetachedHostLifecycle(t *testing.T) {
 		h.apply(t, h.review(t, "credential bind", map[string]any{"provider": "anthropic", "source_kind": "environment", "source_locator": name}, "--context", "Scout/General work"))
 		_, before := h.snapshot(t)
 		line := newHostLifeline(t, false)
-		output := requireCommand(t, line.command(t, "--host", "--no-terminal", "--colony-dir", h.colony))
+		output := requireCommand(t, line.logCommand(t, "--host", "--no-terminal", "--colony-dir", h.colony))
 		child := line.awaitChild(t, nil)
 		if !strings.Contains(output, child.HostID.String()+" ready") || strings.Contains(output, name) || strings.Contains(output, "synthetic-managed-host-credential") {
 			t.Fatal("managed host did not reach ready with sanitized output", output)
@@ -329,7 +386,7 @@ func TestDetachedHostLifecycle(t *testing.T) {
 			t.Fatal("detached managed startup did not rebind the selected credential once")
 		}
 		t.Setenv(name, "")
-		refused, err := line.command(t, "--host", "--no-terminal", "--colony-dir", h.colony).CombinedOutput()
+		refused, err := line.logCommand(t, "--host", "--no-terminal", "--colony-dir", h.colony).CombinedOutput()
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) {
 			t.Fatalf("missing managed credential did not refuse: %v %s", err, refused)
@@ -347,7 +404,7 @@ func TestDetachedHostLifecycle(t *testing.T) {
 	})
 	root, settings := hostFixture(t)
 	line := newHostLifeline(t, true)
-	cmd := line.command(t, "--host", "--no-terminal", "--colony-dir", root, "--settings", settings)
+	cmd := line.logCommand(t, "--host", "--no-terminal", "--colony-dir", root, "--settings", settings)
 	bootstrap := startTerminalProcess(t, line.ctx, cmd)
 	child := line.awaitChild(t, bootstrap)
 	watcher := connectHost(t, root)
@@ -408,7 +465,7 @@ func TestDetachedHostLifecycle(t *testing.T) {
 func TestHostDiscoveryIsAdvisory(t *testing.T) {
 	root, settings := hostFixture(t)
 	line := newHostLifeline(t, false)
-	bootstrap := line.command(t, "--host", "--no-terminal", "--colony-dir", root, "--settings", settings)
+	bootstrap := line.logCommand(t, "--host", "--no-terminal", "--colony-dir", root, "--settings", settings)
 	bootstrap.Env = append(bootstrap.Env, "DWARF_HOST_TEST_REAPER=1")
 	parent := startTerminalProcess(t, line.ctx, bootstrap)
 	first := line.awaitChild(t, parent)
@@ -429,7 +486,7 @@ func TestHostDiscoveryIsAdvisory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	missing, err := line.command(t, "--host", "--no-terminal", "--colony-dir", root).CombinedOutput()
+	missing, err := line.logCommand(t, "--host", "--no-terminal", "--colony-dir", root).CombinedOutput()
 	if err == nil || !bytes.Contains(missing, []byte("settings_required")) {
 		t.Fatalf("missing legacy settings: %v %s", err, missing)
 	}
@@ -442,7 +499,7 @@ func TestHostDiscoveryIsAdvisory(t *testing.T) {
 		t.Fatal("missing settings spawned a candidate")
 	default:
 	}
-	output := requireCommand(t, line.command(t, "--host", "--no-terminal", "--colony-dir", root, "--settings", settings))
+	output := requireCommand(t, line.logCommand(t, "--host", "--no-terminal", "--colony-dir", root, "--settings", settings))
 	second := line.awaitChild(t, nil)
 	if first.HostID == second.HostID || !strings.Contains(output, "previous_host_unclean") {
 		t.Fatal("unclean restart did not change incarnation and report recovery", output)
@@ -473,7 +530,7 @@ func TestHostDiscoveryIsAdvisory(t *testing.T) {
 	if err := os.WriteFile(path, altered, 0600); err != nil {
 		t.Fatal(err)
 	}
-	refused, err := line.command(t, "--host", "--no-terminal", "--colony-dir", root, "--settings", settings).CombinedOutput()
+	refused, err := line.logCommand(t, "--host", "--no-terminal", "--colony-dir", root, "--settings", settings).CombinedOutput()
 	if err == nil || !bytes.Contains(refused, []byte("non_host_holder")) {
 		t.Fatalf("forged discovery start: %v %s", err, refused)
 	}
@@ -495,7 +552,7 @@ func TestStartRefusalLines(t *testing.T) {
 		{"settings_unreadable", root, filepath.Join(t.TempDir(), "missing.json"), "startup refused: settings: code=review_invalid "},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			output, err := line.command(t, "--host", "--no-terminal", "--colony-dir", row.colony, "--settings", row.settings).CombinedOutput()
+			output, err := line.logCommand(t, "--host", "--no-terminal", "--colony-dir", row.colony, "--settings", row.settings).CombinedOutput()
 			var exit *exec.ExitError
 			if !errors.As(err, &exit) || exit.ExitCode() != 1 || !bytes.Contains(output, []byte(row.token)) {
 				t.Fatalf("startup refusal: %v %s", err, output)
@@ -505,7 +562,7 @@ func TestStartRefusalLines(t *testing.T) {
 			}
 		})
 	}
-	output, err := line.command(t, "--shutdown", "--colony-dir", root).CombinedOutput()
+	output, err := line.logCommand(t, "--shutdown", "--colony-dir", root).CombinedOutput()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !bytes.Contains(output, []byte("no_host")) {
 		t.Fatalf("absent shutdown: %v %s", err, output)
@@ -795,10 +852,10 @@ func TestTerminalIsAView(t *testing.T) {
 	sentinel := "synthetic-host-secret-not-a-provider-key"
 	t.Setenv("DWARF_INTEGRATED_SYNTHETIC_SOURCE", sentinel)
 	line := newHostLifeline(t, false)
-	first := startTerminalProcess(t, line.ctx, line.command(t, "--colony-dir", root, "--settings", settings))
+	first := startTerminalProcess(t, line.ctx, line.logCommand(t, "--colony-dir", root, "--settings", settings))
 	first.until(t, " ready ")
 	child := line.awaitChild(t, first)
-	second := startTerminalProcess(t, line.ctx, line.command(t, "--attach", "--colony-dir", root))
+	second := startTerminalProcess(t, line.ctx, line.logCommand(t, "--attach", "--colony-dir", root))
 	second.until(t, " snapshot through_seq=")
 	second.until(t, " ready ")
 	first.send(t, "/quit")
@@ -829,7 +886,7 @@ func TestTerminalIsAView(t *testing.T) {
 	if len(after) != len(before) {
 		t.Fatal("unknown operations appended native, launcher or provider effects")
 	}
-	third := startTerminalProcess(t, line.ctx, line.command(t, "--attach", "--colony-dir", root))
+	third := startTerminalProcess(t, line.ctx, line.logCommand(t, "--attach", "--colony-dir", root))
 	third.until(t, " snapshot through_seq=")
 	third.until(t, " ready ")
 	if !strings.Contains(third.output.String(), child.HostID.String()) || !strings.Contains(third.output.String(), "colony opened:") || !strings.Contains(third.output.String(), "credential scope=") {
@@ -866,7 +923,7 @@ func TestLauncherRetryAcrossRestart(t *testing.T) {
 	}}))
 	root := h.colony
 	line := newHostLifeline(t, false)
-	bootstrap := line.command(t, "--host", "--no-terminal", "--colony-dir", root)
+	bootstrap := line.logCommand(t, "--host", "--no-terminal", "--colony-dir", root)
 	bootstrap.Env = append(bootstrap.Env, "DWARF_HOST_TEST_REAPER=1")
 	parent := startTerminalProcess(t, line.ctx, bootstrap)
 	child := line.awaitChild(t, parent)
@@ -901,7 +958,7 @@ func TestLauncherRetryAcrossRestart(t *testing.T) {
 	line.awaitEnd(t, child)
 	_ = first.conn.Close()
 	_ = second.conn.Close()
-	requireCommand(t, line.command(t, "--host", "--no-terminal", "--colony-dir", root))
+	requireCommand(t, line.logCommand(t, "--host", "--no-terminal", "--colony-dir", root))
 	restarted := line.awaitChild(t, nil)
 	third := connectTerminalWire(t, root)
 	retry = third.call(t, request)
@@ -932,12 +989,12 @@ func TestLauncherRetryAcrossRestart(t *testing.T) {
 func TestViewRefusalLines(t *testing.T) {
 	root, settings := hostFixture(t)
 	line := newHostLifeline(t, false)
-	absent, err := line.command(t, "--attach", "--colony-dir", root).CombinedOutput()
+	absent, err := line.logCommand(t, "--attach", "--colony-dir", root).CombinedOutput()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !bytes.Contains(absent, []byte("no_host:")) {
 		t.Fatalf("absent attach: %v %s", err, absent)
 	}
-	bootstrap := line.command(t, "--host", "--no-terminal", "--colony-dir", root, "--settings", settings)
+	bootstrap := line.logCommand(t, "--host", "--no-terminal", "--colony-dir", root, "--settings", settings)
 	bootstrap.Env = append(bootstrap.Env, "DWARF_HOST_TEST_REAPER=1")
 	parent := startTerminalProcess(t, line.ctx, bootstrap)
 	child := line.awaitChild(t, parent)
@@ -953,7 +1010,7 @@ func TestViewRefusalLines(t *testing.T) {
 	}
 	client.Close()
 	row := list.Rows[0]
-	view := startTerminalProcess(t, line.ctx, line.command(t, "--attach", "--colony-dir", root, "--settings", settings))
+	view := startTerminalProcess(t, line.ctx, line.logCommand(t, "--attach", "--colony-dir", root, "--settings", settings))
 	view.until(t, " ready ")
 	if strings.Count(view.output.String(), "validation_disabled:") != 1 {
 		t.Fatal("validation-disabled startup notice missing or repeated", view.output.String())
@@ -986,7 +1043,7 @@ func TestViewRefusalLines(t *testing.T) {
 	view.until(t, "no_host:")
 	view.send(t, "not connected")
 	view.until(t, "disconnected:")
-	restart := line.command(t, "--host", "--no-terminal", "--colony-dir", root, "--settings", settings)
+	restart := line.logCommand(t, "--host", "--no-terminal", "--colony-dir", root, "--settings", settings)
 	restart.Env = append(restart.Env, "DWARF_HOST_TEST_REAPER=clean")
 	restarted := startTerminalProcess(t, line.ctx, restart)
 	next := line.awaitChild(t, restarted)

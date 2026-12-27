@@ -29,7 +29,8 @@ type turnDisplay struct {
 	settled, micros     int64
 	uncertain, omitCost bool
 	holdShown           bool
-	checksReported      uuid.UUID
+	checkResults        map[uuid.UUID]bool // by run
+	checksReported      map[uuid.UUID]bool // by tool
 	tools               map[uuid.UUID]ledger.RuntimeToolStarted
 }
 
@@ -254,7 +255,7 @@ func reasonText(reason string, n uint64) (string, string) {
 	case "request_too_large":
 		return "the model request exceeded its limit", "Send a smaller request."
 	case "cancelled":
-		return "stopped by the owner", "Start new work only if still wanted."
+		return "stopped by you", "Start new work only if still wanted."
 	case "shutdown":
 		return "stopped by the host", "Start new work only if still wanted."
 	case "loop_limit", "deadline", "live_limit":
@@ -329,8 +330,8 @@ func (r *runner) historical(ids lineIDs, last *session.SnapshotTurn, opening boo
 		r.report(m, "The last turn here was cut off and can't resume. It has no recorded answer. Send that work again if still wanted.")
 	default:
 		reason, next := reasonText(last.Result.Reason, r.messages.count+1)
-		if last.Result.Reason == "unresolved_result" {
-			for _, c := range r.agents[ids.agent].Contexts {
+		if a := r.agents[ids.agent]; a != nil && last.Result.Reason == "unresolved_result" {
+			for _, c := range a.Contexts {
 				if c.ContextID == ids.context && c.UnknownHolds > 0 {
 					next = ""
 					break
@@ -341,7 +342,17 @@ func (r *runner) historical(ids lineIDs, last *session.SnapshotTurn, opening boo
 	}
 }
 
-func (r *runner) plainTurn(ids lineIDs, v session.TurnView, requested, final bool) {
+type turnRead uint8
+
+const (
+	turnOpening turnRead = iota
+	turnUpdate
+	turnRequested
+	turnFinal
+)
+
+func (r *runner) plainTurn(ids lineIDs, v session.TurnView, source turnRead) {
+	requested := source == turnRequested || source == turnFinal
 	m := turnMessage(ids)
 	m.record, m.turnRevision = v.BoundSequence, v.OwnerVersion
 	m.id("operation_id", v.OperationID)
@@ -370,7 +381,7 @@ func (r *runner) plainTurn(ids lineIDs, v session.TurnView, requested, final boo
 		}
 		return
 	}
-	if final && v.State != "recovery_pending" {
+	if source == turnFinal && v.State != "recovery_pending" {
 		r.report(m, prefix+"has no recorded answer yet.")
 		return
 	}
@@ -396,7 +407,7 @@ func (r *runner) plainTurn(ids lineIDs, v session.TurnView, requested, final boo
 		r.report(m, fmt.Sprintf("%swork state unknown in this build. See /cause @%d.", prefix, r.messages.count+1))
 		return
 	}
-	if !requested && r.turns[ids.turn] == nil && (v.State == "admitted" || v.State == "ready" || v.State == "model_running" || v.State == "tool_running") {
+	if source == turnOpening && r.turns[ids.turn] == nil && (v.State == "admitted" || v.State == "ready" || v.State == "model_running" || v.State == "tool_running") {
 		state = "running since before this window opened"
 	}
 	if requested {
@@ -496,8 +507,8 @@ func (r *runner) toolResult(m message, v ledger.RuntimeToolResult) {
 	if t := r.turns[m.ids.turn]; t != nil && t.ids == m.ids {
 		start = t.display.tools[v.ToolID]
 		delete(t.display.tools, v.ToolID)
-		if t.display.checksReported == v.ToolID && v.ToolID != (uuid.UUID{}) {
-			t.display.checksReported = uuid.UUID{}
+		if t.display.checksReported[v.ToolID] {
+			delete(t.display.checksReported, v.ToolID)
 			return
 		}
 	}

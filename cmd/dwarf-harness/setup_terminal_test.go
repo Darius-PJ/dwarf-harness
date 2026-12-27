@@ -141,6 +141,19 @@ func terminalAuthority(t *testing.T, h *setupCLI, name, title string, settings l
 	}
 }
 
+const terminalHostSettings = `{
+  "schema": 1,
+  "validation_capacity": {
+    "lanes": 1, "queued_jobs": 4, "jobs_per_pair": 2,
+    "materialized_bytes": 2097152, "output_bytes": 131072,
+    "memory_bytes": 536870912, "processes": 4, "cpu_units": 2,
+    "per_job": {"materialized_bytes":1048576,"output_bytes":65536,"memory_bytes":268435456,"processes":2,"cpu_units":1},
+    "incident_executions": 12,
+    "mid_turn_checks": {"max_runs_per_turn": 1, "total_ms": 30000, "stop_grace_ms": 1000}
+  }
+}
+`
+
 func TestSetupTerminalOnly(t *testing.T) {
 	h := newSetupCLI(t)
 	if code, output := h.command(t, "doctor", "--json"); code != 1 {
@@ -157,17 +170,7 @@ func TestSetupTerminalOnly(t *testing.T) {
 		t.Fatalf("stray origin was not refused: %s; %v", output, err)
 	}
 
-	hostSettings := []byte(`{
-  "schema": 1,
-  "validation_capacity": {
-    "lanes": 1, "queued_jobs": 4, "jobs_per_pair": 2,
-    "materialized_bytes": 2097152, "output_bytes": 131072,
-    "memory_bytes": 536870912, "processes": 4, "cpu_units": 2,
-    "per_job": {"materialized_bytes":1048576,"output_bytes":65536,"memory_bytes":268435456,"processes":2,"cpu_units":1},
-    "incident_executions": 12
-  }
-}
-`)
+	hostSettings := []byte(terminalHostSettings)
 	settingsPath := filepath.Join(h.root, "host-settings.json")
 	setupWrite(t, settingsPath, hostSettings)
 	startupInput := map[string]any{"expected_revision": 0, "settings_file": "host-settings.json"}
@@ -303,7 +306,7 @@ func TestSetupTerminalOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out bytes.Buffer
-		inv, err := chooseRole([]string{"--colony-dir", h.colony})
+		inv, err := chooseRole([]string{"--terminal-format=log", "--colony-dir", h.colony})
 		if err != nil {
 			t.Fatal(err)
 		}

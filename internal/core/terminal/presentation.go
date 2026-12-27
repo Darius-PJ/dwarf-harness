@@ -203,7 +203,7 @@ func (r *runner) eligibility(ids lineIDs, v *session.EligibilityView, changed bo
 	}
 	text := "New work is held."
 	if v.State == "first_action_required" {
-		text = "Only the owner's first action can start. Other work is on hold."
+		text = "Only your first action can start. Other work is on hold."
 	}
 	if first := v.FirstAction; first != nil {
 		m.id("action_id", first.Declaration.ActionID)
@@ -229,13 +229,13 @@ func (r *runner) eligibility(ids lineIDs, v *session.EligibilityView, changed bo
 		switch first.Disposition {
 		case "":
 		case "not_admitted":
-			text = "The owner's first action hasn't been accepted yet. Other work is on hold."
+			text = "Your first action hasn't been accepted yet. Other work is on hold."
 		case "admission_refused":
-			text = "The owner's first action was refused. Other work is on hold. Review permissions and the owner's decision."
+			text = "Your first action was refused. Other work is on hold. Review permissions and your decision."
 		case "admitted_unbound", "bound":
-			text = "The owner's first action was accepted, but it may not have finished. Other work is on hold."
+			text = "Your first action was accepted, but it may not have finished. Other work is on hold."
 		case "terminal":
-			text = "The owner's first action ended. Other work is still on hold."
+			text = "Your first action ended. Other work is still on hold."
 		default:
 			text = "This build can't read first-action progress. Work is on hold. Use a supporting build."
 		}

@@ -36,9 +36,25 @@ func (r *runner) checks(m message, kind string, v session.ChecksNotice) {
 	}
 	// The aggregate notice precedes the generic tool result. Keep the
 	// individual finishes distinct, even when more than one check failed.
-	if kind == "checks.ended" || kind == "checks.refused" {
-		if t := r.turns[m.ids.turn]; t != nil && t.ids == m.ids {
-			t.display.checksReported = v.ToolID
+	resultShown := false
+	if t := r.turns[m.ids.turn]; t != nil && t.ids == m.ids {
+		switch kind {
+		case "checks.check_finished":
+			if c.RunID != (uuid.UUID{}) {
+				if t.display.checkResults == nil {
+					t.display.checkResults = make(map[uuid.UUID]bool)
+				}
+				t.display.checkResults[c.RunID] = true
+			}
+		case "checks.ended", "checks.refused":
+			resultShown = t.display.checkResults[c.RunID]
+			delete(t.display.checkResults, c.RunID)
+			if v.ToolID != (uuid.UUID{}) {
+				if t.display.checksReported == nil {
+					t.display.checksReported = make(map[uuid.UUID]bool)
+				}
+				t.display.checksReported[v.ToolID] = true
+			}
 			delete(t.display.tools, v.ToolID)
 		}
 	}
@@ -68,6 +84,8 @@ func (r *runner) checks(m message, kind string, v session.ChecksNotice) {
 		}
 	case kind == "checks.check_finished":
 		text = what + " " + checkOutcome(v.Outcome) + ". " + r.advice(&m, code)
+	case kind == "checks.ended" && code == "checks_finished" && resultShown:
+		// The result speaks for itself. Still report any resource problem below.
 	default:
 		text = r.advice(&m, code)
 	}
@@ -81,7 +99,9 @@ func (r *runner) checks(m message, kind string, v session.ChecksNotice) {
 			text += " " + r.advice(&m, "checks_cleanup_failed")
 		}
 	}
-	r.report(m, text)
+	if text != "" {
+		r.report(m, strings.TrimSpace(text))
+	}
 }
 
 func checkOutcome(outcome string) string {
@@ -141,7 +161,7 @@ func (r *runner) validation(m message, v session.ValidationView, opening bool) {
 	case "stopping":
 		text = "Checks are stopping. Wait until they stop before new work."
 	default:
-		text = "Checks haven't ended."
+		text = fmt.Sprintf("Checks haven't ended. See /timeline @%d.", n)
 	}
 	if v.Visibility != "released" {
 		switch v.State {
@@ -175,10 +195,16 @@ func (r *runner) validation(m message, v session.ValidationView, opening bool) {
 		text += "\nFailure grade: " + quoteValue(v.Incident.FailureGrade) + ". See /details for the incident."
 	}
 	for _, c := range v.Checks {
-		if c.Outcome == "not_launched" && (v.Gate == "pending" || slices.Contains(v.NotLaunched, c.CheckID)) {
-			continue
-		}
 		name := "Check " + quoteValue(c.CheckID)
+		if c.Outcome == "not_launched" {
+			if v.Gate == "pending" {
+				text += "\n" + name + " hasn't started."
+				continue
+			}
+			if slices.Contains(v.NotLaunched, c.CheckID) {
+				continue
+			}
+		}
 		text += "\n" + name + " " + checkOutcome(c.Outcome) + "."
 		if advice := r.checkAdvice(c.Reason, n, false); advice != "" {
 			text += " " + advice
@@ -214,6 +240,10 @@ func (r *runner) landingText(m message, v session.PromotionView, n uint64) strin
 		text = "LANDED: main now has this change."
 	case "no_change":
 		text = "Nothing new to land; main didn't move."
+		// A sealed view includes the workspace only when there was no run.
+		if v.Visibility == "sealed" && v.WorkspaceID != (uuid.UUID{}) {
+			return text
+		}
 	case "conflict":
 		text = "NOT LANDED: the change conflicts with an earlier change. Update it, then land it again."
 	case "cancelled":
@@ -249,14 +279,14 @@ func (r *runner) landingText(m message, v session.PromotionView, n uint64) strin
 		text += "\nA landing check is still stopping. Wait until it has stopped before landing again."
 	}
 	if v.Visibility != "released" && (v.Phase == "recovery_pending" || v.State != "pending" && v.State != "finalizing") {
-		text += "\nCheck details are withheld. For a guarded read: " + r.outputCommand(n) + "."
+		text += "\nCheck details are withheld. To read what can be shown: " + r.outputCommand(n) + "."
 	}
 	return text
 }
 
 func (r *runner) rejectedLanding(m message, v session.PromotionView, n uint64) string {
 	if v.Visibility != "released" {
-		return "NOT LANDED: the change was refused."
+		return "NOT LANDED: the host refused the change."
 	}
 	var tests, others []string
 	for _, c := range v.Checks {
@@ -300,6 +330,9 @@ func (r *runner) rejectedLanding(m message, v session.PromotionView, n uint64) s
 	}
 	for _, other := range others {
 		text += "\n" + other
+	}
+	if len(tests) == 0 {
+		return text + "\n" + r.landingAdvice(v.Reason, n, m)
 	}
 	return text + "\nFix the change and land it again. " + output + r.outputCommand(n)
 }

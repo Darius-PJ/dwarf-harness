@@ -90,23 +90,23 @@ func runView(inv invocation, stdin *os.File, output io.Writer, interrupts <-chan
 		client, err = connectView(inv.colony)
 	}
 	if err != nil {
-		_ = terminal.WriteHostCause(output, connectionCode(err))
+		_ = terminal.WriteConnectionFailure(output, inv.format, connectionCode(err))
 		return 1
 	}
 	ctx := context.Background()
-	connection, err := viewConnection(ctx, client)
+	connection, err := viewConnection(ctx, client, inv.format)
 	if err != nil {
-		_ = terminal.WriteHostCause(output, viewCode(err))
+		_ = terminal.WriteConnectionFailure(output, inv.format, viewCode(err))
 		return 1
 	}
 	info, statErr := stdin.Stat()
 	interactive := statErr == nil && info.Mode()&os.ModeCharDevice != 0
-	err = terminal.Run(ctx, terminal.Config{Format: terminal.Log, Connection: connection, ColonyRoot: inv.colony, Input: stdin, Output: output, Interactive: interactive, Interrupts: interrupts, Describe: describe, Reconnect: func(ctx context.Context) (terminal.Connection, error) {
+	err = terminal.Run(ctx, terminal.Config{Format: inv.format, Connection: connection, ColonyRoot: inv.colony, Input: stdin, Output: output, Interactive: interactive, Interrupts: interrupts, Describe: describe, Reconnect: func(ctx context.Context) (terminal.Connection, error) {
 		client, err := connectView(inv.colony)
 		if err != nil {
 			return terminal.Connection{}, err
 		}
-		return viewConnection(ctx, client)
+		return viewConnection(ctx, client, inv.format)
 	}})
 	if err != nil {
 		return 1
@@ -114,7 +114,7 @@ func runView(inv invocation, stdin *os.File, output io.Writer, interrupts <-chan
 	return 0
 }
 
-func viewConnection(ctx context.Context, client *launcherclient.Client) (connection terminal.Connection, err error) {
+func viewConnection(ctx context.Context, client *launcherclient.Client, format terminal.Format) (connection terminal.Connection, err error) {
 	defer func() {
 		if err != nil {
 			client.Close()
@@ -129,8 +129,10 @@ func viewConnection(ctx context.Context, client *launcherclient.Client) (connect
 		return terminal.Connection{}, &host.ConnectionFailure{Code: code}
 	}
 	var lines bytes.Buffer
-	stateObserver(&lines)(status)
-	printSummary(&lines, status.Startup)
+	if format == terminal.Log {
+		terminal.HostStateObserver(&lines, format)(status)
+		printLogSummary(&lines, status.Startup)
+	}
 	list, err := client.Sessions(ctx)
 	if err != nil {
 		return terminal.Connection{}, err

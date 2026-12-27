@@ -11,6 +11,8 @@
 // mutations and waits for accepted submissions before draining agents,
 // workspace and Store. An unconfirmed close is never reported as stopped.
 // Discovery and the Unix listener name are retired before the final linger.
+// The command's Plain or Log format changes only this invocation's output.
+// Success still requires the authenticated current host to report stopped.
 //
 // Session rows expose only Core's enabled bindings. Native peer authentication,
 // not JSON identity, supplies the owner principal. F7 bindings and native

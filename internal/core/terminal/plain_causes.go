@@ -55,7 +55,7 @@ func plainCause(code, service string, n uint64, turn bool) string {
 	case "unreachable":
 		return "The provider couldn't be reached; the message wasn't resent. Check the connection before sending it again."
 	case "owner_money_exhausted":
-		return "The owner's money limit stopped service. Review /spend before new work."
+		return "Your money limit stopped service. Review /spend before new work."
 	case "service_cause_unsupported":
 		return "This build can't read a service problem. Use a supporting build; don't assume it cleared."
 	case "private_integrity":
@@ -89,7 +89,7 @@ func plainCause(code, service string, n uint64, turn bool) string {
 	case "selection_unavailable":
 		return "This context isn't enabled in this window; nothing was sent. Type /help for choices or /reconnect to refresh them."
 	case "unauthorized":
-		return "This window isn't running in the colony owner's own sign-in session, or it has restricted rights. Open it from the owner's normal session; don't loosen any permission to make it work."
+		return "This window isn't running in your normal sign-in session for this colony, or it has restricted rights. Open it from your normal session; don't loosen any permission to make it work."
 	case "incompatible":
 		return "The host uses a different build. Stop it with that build, then use matching programs."
 	case "wrong_colony":
@@ -133,7 +133,7 @@ func plainCause(code, service string, n uint64, turn bool) string {
 	case "recovery_pending":
 		return fmt.Sprintf("This result is still unknown during recovery. Keep the original request and check /cause @%d before new work.", n)
 	case "held":
-		return "The owner's work decision holds this work. " + holdAdvice
+		return "You put this work on hold. " + holdAdvice
 	case "unavailable":
 		return "This host operation isn't available. Check host readiness before trying again."
 	case "too_large":
@@ -147,9 +147,9 @@ func plainCause(code, service string, n uint64, turn bool) string {
 	case "no_startup_result":
 		return "The host gave no startup result. Check executable access before starting again."
 	case "endpoint_failed":
-		return "The host couldn't secure its private connection. Check the owner's access without loosening permissions."
+		return "The host couldn't secure its private connection. Check your access without loosening permissions."
 	case "discovery_failed":
-		return "The host couldn't safely tell other windows how to connect. Check the owner's access to its private run folder."
+		return "The host couldn't safely tell other windows how to connect. Check your access to its private run folder."
 	case "spawn_failed":
 		return "The host couldn't start. Check executable access before starting again."
 	case "validation_disabled":
@@ -179,7 +179,7 @@ func plainCause(code, service string, n uint64, turn bool) string {
 	case "checks_undeclared":
 		return "A check isn't declared. Use only declared check names."
 	case "checks_read_scope":
-		return "This check can't read the whole workspace root. Ask the owner to review its workspace grant."
+		return "To run checks, an agent needs permission to read the whole workspace. Review its workspace grant."
 	case "checks_run_bound":
 		return "This turn used its check-run limit. Don't run more checks in this turn."
 	case "checks_time_bound":
@@ -339,7 +339,7 @@ func (r *runner) landingAdvice(reason string, n uint64, m message) string {
 	case "process_recovery_pending":
 		return "Check-process recovery isn't finished. Restart the host before new work."
 	case "request_in_flight":
-		return "This landing request is already running. Check " + inspect + " before cancelling; don't send it again."
+		return "This landing request is already running. Don't send it again. Check " + inspect + fmt.Sprintf(" before cancelling through /send. /details @%d shows the IDs /send needs.", n)
 	case "runner_unavailable":
 		return "The check runner is missing. Restore it before another request."
 	case "capacity_exceeded":

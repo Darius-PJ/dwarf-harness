@@ -125,14 +125,22 @@
 // a session binding. Every session row requires its binding. session.list is
 // computed from the host's current enabled set on each call, returning only
 // configured rows the principal is authorized to see. It creates no context.
-// Each row includes the registered agent basename, count and maximum held
-// micros for unknown outcomes, and quarantined checks. Live reservations
-// awaiting a result in this host are not unknown outcomes. Required health
-// gives the same totals for origins outside the enabled set, pending check
-// recovery count and checks_fault (empty, checks_recording_failed or
-// check_state_unknown). Counts are nonnegative; micros are canonical decimal
-// strings of at most 38 digits, "0" for no holds. Health covers the whole
-// list on each page and may change without a new ledger record.
+// Each row requires agent_name, the registered directory basename: 1 to 128
+// ASCII letters, digits, underscores or hyphens, starting with a letter or
+// digit. CON, PRN, AUX, NUL, COM1 through COM9 and LPT1 through LPT9 are
+// excluded without regard to case. Names never replace the ID binding.
+//
+// unknown_holds and unknown_held_micros count held attempts and sum their
+// maximum charges when the attempt has ended or its turn isn't running in
+// this host. A normal call awaiting a result is not counted. quarantined_checks
+// counts checks quarantined since this host started. Older folders and
+// disabled checks are described in the startup report. Required health gives
+// the same totals for origins outside the enabled set, pending check recovery
+// count and checks_fault (empty, checks_recording_failed or check_state_unknown).
+// Counts are nonnegative; micros are canonical decimal strings of at most
+// 38 digits, "0" for no holds. Health covers the whole list on every page;
+// use it once at the accepted head, never sum pages or retain a stale attempt.
+// Row figures and health can both change without a new ledger record.
 //
 // The following argument/result table uses the explicit structs in types.go.
 // With code=ok the listed result is required. Other refusal codes may omit the

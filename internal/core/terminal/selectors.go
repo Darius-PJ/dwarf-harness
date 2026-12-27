@@ -363,7 +363,7 @@ func (r *runner) refreshedTurn(j job, snapshot session.Snapshot) {
 		if r.cfg.Format == Plain {
 			m := turnMessage(ids)
 			m.record = snapshot.ThroughSequence
-			text := "I found a turn in this context."
+			text := "This context has a turn."
 			if state != "" {
 				text = "This turn was cut off and can't resume; recovery isn't finished."
 			}

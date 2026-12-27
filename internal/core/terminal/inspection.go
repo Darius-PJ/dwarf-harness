@@ -290,7 +290,12 @@ func (r *runner) inspectionLine(name, rest string) {
 		command.origin.ids.agent = selector.AgentID
 		command.origin.id(selector.Kind, selector.ID)
 	}
-	r.pending = append(r.pending, job{ids: command.origin.ids, inspection: command})
+	// Log keeps today's [terminal] label if the connection is lost first.
+	queued := job{inspection: command}
+	if r.cfg.Format == Plain {
+		queued.ids = command.origin.ids
+	}
+	r.pending = append(r.pending, queued)
 }
 
 // The serial command worker owns inspectionQuery, including resets on a new
@@ -380,7 +385,7 @@ func (r *runner) inspect(j *job) (inspectionReply, error) {
 		switch {
 		case page.Next:
 			reply.data = lookupPending{page.QueryID, page.ThroughSequence}
-		case len(lookup.choices) == 1:
+		case len(lookup.choices) == 1 && lookup.withheld == "":
 			choice := lookup.choices[0]
 			reply.origin = choice.message(reply.origin)
 			reply.cache = true
@@ -501,10 +506,10 @@ func (r *runner) inspectionResult(reply inspectionReply, err error) {
 }
 
 func renderTimelineRow(row launcher.TimelineRow) string {
-	return timelineFields(row, func(code string) string { return HostCauseFor(code).Next })
+	return timelineFields(row, Log, func(code string) string { return HostCauseFor(code).Next })
 }
 
-func timelineFields(row launcher.TimelineRow, advice func(string) string) string {
+func timelineFields(row launcher.TimelineRow, format Format, advice func(string) string) string {
 	if p := row.Storage; p != nil {
 		text := fmt.Sprintf("item=%d category=%s state=%s logical_bytes=%s complete=%t match=%s native_state=%s profile_state=%s", p.Item, p.Category, p.State, p.LogicalBytes, p.Complete, p.Match, p.NativeState, p.ProfileState)
 		if !p.Complete {
@@ -527,9 +532,17 @@ func timelineFields(row launcher.TimelineRow, advice func(string) string) string
 		}
 		switch p.Advice {
 		case "seed_delete_safe":
-			text += "; deleting a seed folder is always safe; next check rebuilds it if needed; owner deletes, inspection never does"
+			if format == Plain {
+				text += "; you can safely delete a seed folder; the next check rebuilds it if needed; inspection never deletes"
+			} else {
+				text += "; deleting a seed folder is always safe; next check rebuilds it if needed; owner deletes, inspection never does"
+			}
 		case "converter_stop_host":
-			text += "; stop the host before owner removal; inspection never deletes"
+			if format == Plain {
+				text += "; stop the host before you remove it; inspection never deletes"
+			} else {
+				text += "; stop the host before owner removal; inspection never deletes"
+			}
 		case "retain_run":
 			text += "; retained resources: do not delete while the host owns them; use documented cleanup"
 		}
@@ -621,8 +634,10 @@ func timelineFields(row launcher.TimelineRow, advice func(string) string) string
 
 func (r *runner) inspectHelp() {
 	help := r.window
+	output := "/output uses the latest selector this view printed"
 	if r.cfg.Format == Plain {
-		r.window("Bare /cause and /output use the last matching item shown here; @N selects an earlier message.")
+		output = "Bare /output uses the latest output selector from an inspection row"
+		r.window("Bare /cause repeats the last refusal or cause shown here. For a check or landing, use /output @N.")
 		r.window("/cause @N | /timeline @N | /output @N [diagnostic|events|stdout|stderr]")
 		r.window("For a landing, /output @N looks up failed checks. Type /more if the search isn't finished. Another inspection command replaces the search.")
 	} else {
@@ -632,7 +647,7 @@ func (r *runner) inspectHelp() {
 	help("bare /timeline selects the current agent, or all agents when none is selected; agent_id=all also includes owner-level records; dates are UTC YYYY-MM-DD or RFC3339 with an offset; range is [from,until), order is ledger sequence")
 	help("pages are fixed-height, at most 32 rows and 128 KiB; scans continue automatically up to 256 times, then /more continues; reads change no colony state")
 	help("ordinary pages withhold local paths and all output text; /diagnostic on is connection-local and resets on reconnect; a mode change discards the query")
-	help(`/output uses the latest selector this view printed; /output {"sequence":N,"artifact":"diagnostic|events|stderr|stdout","offset":N}; /more reads the next 16 KiB page`)
+	help(output + `; /output {"sequence":N,"artifact":"diagnostic|events|stderr|stdout","offset":N}; /more reads the next 16 KiB page`)
 	help(`/export {"selector":{"kind":"agent","agent_id":"UUID","from":"TIME","until":"TIME"},"out":"NEW_FILE"}; or selector {"kind":"turn|task|landing","id":"UUID"}; optional bodies [{"source_sequence":N,"artifact":"events|stdout|stderr"}]`)
 	help("export is ordinary regardless of view mode; diagnostic export needs diagnostic:true and /diagnostic on; private context objects are metadata only; direct supports and complete commit companions retain provenance")
 	help("ordinary export gives every coarse sealed record only its coarse row, with no descriptors and no payload-derived support; diagnostic export is an explicit owner audit; the credential veto applies to exported row payloads and chosen bodies")

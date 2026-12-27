@@ -2,7 +2,6 @@ package host
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"time"
 	"uuid"
@@ -98,14 +97,14 @@ linger:
 
 // Shutdown is the owner command entry, shared by the CLI and subprocess tests.
 // Exit success requires the authenticated current host to report stopped.
-func Shutdown(dir string, output io.Writer) int {
+func Shutdown(dir string, output io.Writer, format terminal.Format) int {
 	refuse := func(err error) int {
 		code := "host_connection_lost"
 		var failure *ConnectionFailure
 		if errors.As(err, &failure) {
 			code = failure.Code
 		}
-		_ = terminal.WriteHostCause(output, code)
+		_ = terminal.WriteConnectionFailure(output, format, code)
 		return 1
 	}
 	control, err := Connect(dir)
@@ -113,15 +112,7 @@ func Shutdown(dir string, output io.Writer) int {
 		return refuse(err)
 	}
 	defer control.Close()
-	var revision int64
-	var code launcher.Code
-	observe := func(status launcher.HostStatusResult) {
-		if status.LifecycleRevision > revision || status.Code != "" && status.Code != code {
-			fmt.Fprintf(output, "[terminal] host %s %s\n", status.HostID, status.State)
-			revision, code = status.LifecycleRevision, status.Code
-		}
-	}
-	if err := control.Shutdown(observe); err != nil {
+	if err := control.Shutdown(terminal.HostStateObserver(output, format)); err != nil {
 		return refuse(err)
 	}
 	return 0

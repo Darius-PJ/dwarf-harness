@@ -79,14 +79,14 @@ func (c checkSource) message(m message) message {
 }
 
 func (r *runner) outputChoices(m message, lookup landingLookup) {
-	if len(lookup.choices) == 0 {
-		if lookup.withheld != "" {
-			m.output.Artifact = lookup.artifact
-			r.report(m, r.inspectionAdvice(lookup.withheld, r.messages.count+1, m))
-		} else {
-			r.report(m, fmt.Sprintf("No check output was found for this message. See /timeline @%d.", r.messages.count+1))
-		}
-		return
+	if lookup.withheld != "" {
+		m.output.Artifact = lookup.artifact
+		r.report(m, r.inspectionAdvice(lookup.withheld, r.messages.count+1, m))
+	} else if len(lookup.choices) == 0 {
+		r.report(m, fmt.Sprintf("No check output was found for this message. See /timeline @%d.", r.messages.count+1))
+	}
+	if len(lookup.choices) > 1 {
+		r.report(m, "Several checks have output. Choose one:")
 	}
 	for _, choice := range lookup.choices {
 		text := fmt.Sprintf("Check %s: /output @%d", quoteValue(choice.name), r.messages.count+1)

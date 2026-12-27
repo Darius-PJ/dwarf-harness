@@ -184,8 +184,13 @@ type promotionTracking struct {
 }
 
 type promotionShown struct {
-	view    session.PromotionView
-	missing bool
+	view     session.PromotionView
+	admitted bool // the reply arrived, but not the first status
+	missing  bool
+}
+
+func (p promotionShown) live() bool {
+	return p.admitted || promotionLive(p.view)
 }
 
 type cursorKey struct{ agent, session uuid.UUID }
@@ -566,6 +571,10 @@ func (r *runner) start(a *Agent) {
 
 func (r *runner) snapshot(a *Agent, snapshot session.Snapshot) {
 	opening := r.epoch == 1 && !r.cursors[cursorKey{a.AgentID, a.SessionID}].have
+	source := turnUpdate
+	if opening {
+		source = turnOpening
+	}
 	listed := make(map[uuid.UUID]bool)
 	serviceShown := false
 	for _, row := range snapshot.Contexts {
@@ -594,7 +603,7 @@ func (r *runner) snapshot(a *Agent, snapshot session.Snapshot) {
 			}
 			if r.cfg.Format == Plain {
 				r.observeView(turnIDs, turn)
-				r.plainTurn(turnIDs, turn, false, false)
+				r.plainTurn(turnIDs, turn, source)
 			} else {
 				r.turnView(turnIDs, turn)
 			}
@@ -1145,7 +1154,7 @@ func (r *runner) wakePromotions(a *Agent) {
 			continue
 		}
 		for _, shown := range state.shown {
-			if promotionLive(shown.view) {
+			if shown.live() {
 				r.queuePromotionStatus(ids, uuid.UUID{}, true)
 				break
 			}
@@ -1185,13 +1194,13 @@ func (r *runner) showPromotion(j job, v session.PromotionView) {
 		// Compare both with the same reference number: a phase transition
 		// alone may not say anything new. Explicit reads always answer.
 		opening := j.promotionSweep && !j.promotionChanged && j.command.Arguments.(session.PromotionStatus).RequestID == (uuid.UUID{})
-		same := j.promotionSweep && !opening && old.RequestID == v.RequestID && r.landingText(landingMessage(j.ids, old), old, n) == text
-		quiet := opening && !promotionLive(old) && !v.CheckStopping && v.Visibility == "released" && v.Reason == "" && (v.State == "accepted" || v.State == "no_change")
+		same := j.promotionSweep && old.RequestID == v.RequestID && r.landingText(landingMessage(j.ids, old), old, n) == text
+		quiet := opening && !previous.admitted && old.RequestID == (uuid.UUID{}) && !v.CheckStopping && v.Visibility == "released" && v.Reason == "" && (v.State == "accepted" || v.State == "no_change")
 		if !same && !quiet {
 			r.report(m, text)
 		}
 	}
-	previous.view = v
+	previous.view, previous.admitted = v, false
 	state.shown[v.RequestID] = previous
 }
 
@@ -1209,7 +1218,7 @@ func (r *runner) promotionStatus(j job, views []session.PromotionView) {
 	}
 	if j.command.Arguments.(session.PromotionStatus).RequestID == (uuid.UUID{}) {
 		for id, shown := range state.shown {
-			if !listed[id] && promotionLive(shown.view) && !shown.missing {
+			if !listed[id] && shown.live() && !shown.missing {
 				shown.missing = true
 				state.shown[id] = shown
 				r.queuePromotionStatus(j.ids, id, false)
@@ -1252,18 +1261,8 @@ func (r *runner) worker() {
 							r.say(lineIDs{}, "host", state)
 							return
 						}
-						switch state {
-						case "booting":
-							r.window("Starting the host.")
-						case "recovering":
-							r.window("Recovering the colony; interrupted work won't restart.")
-						case "ready":
-						case "quiescing":
-							r.window("Stopping the host; waiting for work and child processes to stop.")
-						case "stopped":
-							r.window("Host stopped.")
-						default:
-							r.window("This build can't read the host's state. Use matching builds before new work.")
+						if state != "ready" {
+							r.window(hostState(state))
 						}
 					})
 				})
@@ -1525,6 +1524,12 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 			m.subject = launcher.InspectCause{Kind: "landing", ID: request}
 			m.id("landing", request)
 			r.reply(m, "command", fmt.Sprintf("promotion.request admitted request=%s receipt=%d effect=%d", request, result.ReceiptSequence, result.EffectSequence))
+			if r.cfg.Format == Plain {
+				shown := r.promotionTracking(j.ids).shown
+				if _, known := shown[request]; !known {
+					shown[request] = promotionShown{admitted: true}
+				}
+			}
 			r.queuePromotionStatus(j.ids, request, false)
 			return
 		}
@@ -1547,7 +1552,7 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 				m.turnRevision, m.record = v.view.OwnerVersion, uint64(v.view.Result.EndingSequence)
 				r.recordedAnswer(m, v.text, false, nil)
 			} else {
-				r.plainTurn(j.ids, v.view, true, true)
+				r.plainTurn(j.ids, v.view, turnFinal)
 			}
 		} else if v.view.Result != nil && v.view.Result.Outcome == "finished" {
 			r.say(j.ids, "final (durable):", v.text)
@@ -1590,7 +1595,11 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 		if r.cfg.Format == Plain && !j.raw {
 			r.observeView(j.ids, v)
 			r.eligibilityView(j.ids, v.Eligibility)
-			r.plainTurn(j.ids, v, !j.sweep, false)
+			source := turnRequested
+			if j.sweep {
+				source = turnUpdate
+			}
+			r.plainTurn(j.ids, v, source)
 		} else {
 			r.turnView(j.ids, v)
 		}

@@ -18,6 +18,86 @@ Setup and terminal turns are separate operations. Setup never starts a turn or s
 
 The first release needs only Windows. The code stays portable, and the check also runs on Linux and macOS.
 
+## Terminal conversation
+
+`dwarf-harness --colony-dir C` opens a window on a managed colony, starting
+its host if needed. Use `--attach` to connect without starting a host.
+For example, with two agents and two contexts each:
+
+```text
+DwarfHarness: Connected.
+  Scout: General work, Work
+  Builder: General work, Work
+  You're talking to Scout, General work. Type a message, or /help.
+  To switch: /context Scout/Work
+```
+
+`/help` lists the contexts enabled in your window:
+
+```text
+DwarfHarness: Help
+  Type a message to send it to the agent you're talking to.
+  /context Agent/Title   talk to another agent or context
+  /status                what the current turn is doing, or the last one
+  /final                 show the last recorded answer again
+  /cancel                stop the running turn
+  /service Agent         whether an agent's model service is available
+  /outages               current provider outages
+  /spend                 money spent and money still reserved
+  /details               IDs behind the last message; /details on shows them for every message
+  /timeline /cause /output /tasks /storage /export   history and saved output; see /help inspect
+  /send JSON             send a raw command, for example a landing request
+  /reconnect             connect again after the connection is lost
+  /shutdown              stop the host; running work is stopped
+  /quit                  leave this window; the host keeps running
+  Contexts: Scout/General work, Scout/Work, Builder/General work, Builder/Work
+```
+
+Agent names ignore case. Copy the title after the slash exactly, spaces
+included. Duplicate titles get numbers such as `Work (2)` for this window.
+If a name, number or ID could mean more than one thing, nothing is sent.
+Use a listed choice such as `/context @21`. Switching contexts changes where
+you send the next message, not who gets credit for earlier work.
+
+Bare `/service` checks the selected agent. `/status`, `/final` and `/cancel`
+also take `Agent/Title`, a turn UUID or a reference to a turn message (`@N`).
+Without a turn ID they use the running turn the window has seen in that
+context. With none running, `/cancel` does nothing; `/status` and `/final`
+look for the last ending. `/service` still accepts an agent UUID, and
+`/context` still accepts an agent UUID and a context UUID separated by a space.
+
+`/details` or `/details @N` shows the available IDs and revisions and gives
+you a fresh `command_id` for `/send`. It sends no work. `/details on` adds
+IDs automatically without making new command IDs; `/details off` stops it.
+References cover the last 256 messages in this window, not lines of text.
+They survive `/reconnect`, not closing the window. They grant no permission
+to read content.
+
+`Scout, Work says:` marks agent text. `Scout, Work:` marks a report about
+the work. A tool's path is what the agent requested, not proof of what
+changed. A long line can wrap in a narrow window. The wrapped part has no
+label; a new message begins only where a label starts a line. There is no
+color or separate screen. Live text is not a recorded answer. If it ends
+with the exact nonempty answer, the window doesn't repeat it. Otherwise
+it shows the whole recorded answer; `/final` asks for it again.
+
+Time and cost can be incomplete or unknown if you attach late, miss updates
+or lack a call's price. A reservation is not a charge. Check `/spend` for
+money still held. A broken connection doesn't cancel the host's work.
+Queued commands aren't resent. A command already sent may have taken effect:
+reconnect and check `/status` or `/timeline` before sending it again.
+
+The default is `--terminal-format=plain`, even through a pipe. A script that
+reads the technical lines with short IDs must request them explicitly:
+
+```text
+dwarf-harness --colony-dir C --attach --terminal-format=log
+```
+
+The choice applies to this invocation only. It also works with
+`--host --no-terminal` and `--shutdown`, not with setup commands. A script
+and a plain window can use the same host.
+
 ## Owner inspection
 
 After attaching to a ready host, use `/help inspect` for the owner-only controls:
@@ -38,6 +118,20 @@ After attaching to a ready host, use `/help inspect` for the owner-only controls
 /diagnostic off
 /diagnostic status
 ```
+
+You can inspect a message even after another agent speaks. `/cause @N` uses
+the original subject. `/timeline @N` shows that agent's history, not just the
+message (the whole colony's history if there's no agent). Detailed inspection
+and raw `/send` replies can include technical fields and IDs in either format.
+
+For a check or failed landing, type `/diagnostic on`, then `/output @N`.
+A check result points directly to its saved output. A landing looks up the
+failed or incomplete checks, including those of an earlier landing that
+blocked it. On a long history, use `/more` to continue the lookup; another
+inspection query replaces it. One match with nothing withheld opens the
+output; several matches give separate `/output @N` choices. To select an
+artifact, use `/output @N [diagnostic|events|stdout|stderr]`, for example
+`/output @N stderr`, even if another one is unavailable.
 
 `/timeline` uses the selected agent and a fixed durable ledger height. Its optional
 JSON accepts `agent_id` (a UUID or `"all"`), `from` and `until`; dates mean UTC midnight, timestamps
@@ -64,8 +158,9 @@ released and never-held secrets cannot be recognized; this is a veto, not a
 general secret scrubber. Earlier sealed rows are not retroactively rewritten
 when a later release is recorded.
 
-`/output` uses the latest output selector this view printed. An explicit selection
-is `/output {"sequence":N,"artifact":"diagnostic"}` (optional decoded-byte
+Bare `/output` uses the latest output selector from an inspection row, not
+from a check or landing message. An explicit selection is
+`/output {"sequence":N,"artifact":"diagnostic"}` (optional decoded-byte
 `offset`); `events`, `stderr` and `stdout` select individual artifacts. Text pages
 are at most 16 KiB. For a Go check that did not pass, `diagnostic` shows failed-test and
 package output, then `stderr`, then other events. For a Python check, `diagnostic`
@@ -76,8 +171,11 @@ and withheld bodies have distinct states. If `events` or
 `stderr` is withheld, collected, missing, corrupt or cannot be decoded, `diagnostic`
 shows neither and names that body. You can still select the other one directly.
 Private `argument`, `result` and `final` objects are not browsable through output.
+In plain format, saved text lines carry an `output:` label. CRLF displays
+as one line break even across pages; offsets still count the original decoded
+bytes and exports don't change.
 
-`/cause` repeats the last refusal this view printed. To read a recorded or live
+`/cause` repeats the last refusal or cause this view printed. To read a recorded or live
 condition, use `/cause {"turn":"UUID"}` (or `tool`, `paid`, `landing`, `command`).
 Evidence is labelled `recorded`, `live` or `not_recorded`; current grants or
 ceilings never establish a historical cause. In ordinary mode, `/cause` on a
@@ -172,9 +270,9 @@ durability acknowledgement.
 
 Build the program with `GOTOOLCHAIN=local CGO_ENABLED=0 go build ./cmd/dwarf-harness`.
 Always supply `--colony-dir` before the command. Setup is offline owner administration:
-finish the current terminal with `/quit` or stop its host with `--shutdown` before
-changing configuration. A held colony refuses `colony_in_use`; setup never takes
-over its owner.
+stop the host with `/shutdown` or `dwarf-harness --colony-dir C --shutdown` before
+changing configuration. `/quit` leaves it running. A held colony refuses
+`colony_in_use`; setup never takes over its owner.
 
 Workspace registration requires an existing Git repository with `main` not checked out anywhere: switch to a working branch or detach the checkout; Core alone advances `main` (D16, D48).
 A repository already registered with another colony refuses `workspace_other_colony`: register it with that colony or use another repository.
@@ -448,6 +546,9 @@ charge or release readiness. Otherwise the exit is nonzero. Doctor refuses
 ```text
 dwarf-harness --colony-dir C
 ```
+
+Start-up refusals explain the repair in plain format. The codes below are
+for scripts using log format and for setup output.
 
 The initial applied `colony.create` record selects managed mode. Context settings
 then come only from the ledger. Supplying `--settings`, even an empty file, refuses

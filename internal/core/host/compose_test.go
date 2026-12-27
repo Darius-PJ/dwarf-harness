@@ -27,7 +27,7 @@ import (
 func TestMain(m *testing.M) {
 	switch os.Getenv("DWARF_HOST_FAULT_HELPER") {
 	case "shutdown":
-		os.Exit(Shutdown(os.Args[1], os.Stdout))
+		os.Exit(Shutdown(os.Args[1], os.Stdout, terminal.Log))
 	case "serve":
 		// Only this helper has a parent lifeline, on its inherited stdin pipe.
 		go func() { _, _ = io.Copy(io.Discard, os.Stdin); os.Exit(2) }()
