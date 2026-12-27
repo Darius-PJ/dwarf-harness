@@ -117,8 +117,8 @@ you switch contexts.
 
 If the answer is lost, type `/reconnect`. This window checks the original
 request; it never resends it. Until the answer is known, `/land` and
-`/land cancel` for that context only check. Closing the window forgets the
-unanswered request.
+`/land cancel` for that context only check; `/land cancel @N` still cancels
+the landing it names. Closing the window forgets the unanswered request.
 
 ## Owner inspection
 
