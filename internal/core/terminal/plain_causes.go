@@ -13,6 +13,12 @@ func (r *runner) advice(m *message, code string) string {
 	case "credential_denied", "scoped_denied", "quota_exhausted", "rate_limited", "overloaded":
 		command = r.serviceCommand(m)
 	}
+	if code == "checks_failed" {
+		if m.output.Sequence == 0 {
+			return "A check failed. Fix the change or environment before running it again."
+		}
+		return "A check failed. Fix the change or environment; for output: " + r.outputCommand(r.messages.count+1) + "."
+	}
 	return plainCause(code, command, r.messages.count+1, m.subject.Kind == "turn")
 }
 
@@ -60,8 +66,6 @@ func plainCause(code, service string, n uint64, turn bool) string {
 		return "The last host didn't shut down cleanly. Work that was running then was cut off and won't restart. Check /spend for any money still reserved."
 	case "service_recovery_pending":
 		return "Service recovery isn't finished. Don't delete anything in the colony folder. Restart the host to try again."
-	case "checks_native_quarantined_unknown":
-		return "A check folder is quarantined (set aside because its process may still be running). Keep it until recovery confirms the process has stopped." + folderAdvice
 	case "cursor_gap":
 		return "Some updates were missed; reading this agent's current state again."
 	case "snapshot_failed":
@@ -109,7 +113,7 @@ func plainCause(code, service string, n uint64, turn bool) string {
 	case "host_connection_lost":
 		return "Connection lost; the host's work wasn't cancelled and queued commands won't be resent. Type /reconnect."
 	case "closure_unconfirmed":
-		return "Work and child processes may not have stopped, so their folders may still be in use. Check the next host's recovery report."
+		return "Work and child processes may not have stopped. Leave their folders alone and check the startup messages when you next open DwarfHarness."
 	case "stale_revision":
 		check := "/timeline"
 		if turn {
@@ -145,7 +149,7 @@ func plainCause(code, service string, n uint64, turn bool) string {
 	case "endpoint_failed":
 		return "The host couldn't secure its private connection. Check the owner's access without loosening permissions."
 	case "discovery_failed":
-		return "The host couldn't safely tell other windows how to connect. Check the owner's access to its private run folder." + folderAdvice
+		return "The host couldn't safely tell other windows how to connect. Check the owner's access to its private run folder."
 	case "spawn_failed":
 		return "The host couldn't start. Check executable access before starting again."
 	case "validation_disabled":
@@ -194,8 +198,6 @@ func plainCause(code, service string, n uint64, turn bool) string {
 		return "The check policy changed during this run. Review the new settings before new work."
 	case "checks_inputs_invalid":
 		return "A check input or environment can't be used. Repair it; for the environment, review its toolchain and validation_capacity.per_job."
-	case "checks_failed":
-		return fmt.Sprintf("A check failed. Fix the change or environment; for output: /diagnostic on, then /output @%d.", n)
 	case "checks_refused_before_admission":
 		return "The checks were refused before they started. Review the check settings."
 	case "checks_finished":
@@ -211,7 +213,9 @@ func plainCause(code, service string, n uint64, turn bool) string {
 	case "checks_capture_busy":
 		return "Another context is writing this working copy. Let it finish before saving the change for checking."
 	case "checks_native_quarantined_live":
-		return "A check folder is quarantined (set aside because its process may still be running). Keep it, stop affected work and restart the host; the folder may stay quarantined." + folderAdvice
+		return "A check folder is quarantined (set aside because its process may still be running). The host is still holding its reservation. Keep the folder, stop affected work and restart the host." + folderAdvice
+	case "checks_native_quarantined_unknown":
+		return "A check folder is quarantined (set aside because its process may still be running). This report doesn't say whether the host still holds its reservation. Keep the folder and check before removing it." + folderAdvice
 	case "checks_interrupted":
 		return "The last host exit interrupted these checks. Check their history before sending that work again."
 	case "checks_host_recovery_pending":
@@ -225,4 +229,124 @@ func plainCause(code, service string, n uint64, turn bool) string {
 	default:
 		return "This build can't read the cause. Type /reconnect to check the current state."
 	}
+}
+
+func (r *runner) outputCommand(n uint64) string {
+	command := fmt.Sprintf("/output @%d", n)
+	if !r.diagnosticOn {
+		command = "/diagnostic on, then " + command
+	}
+	return command
+}
+
+// These actions apply to an individual check as well as to a landing.
+// A validation ID alone isn't an output selector.
+func (r *runner) checkAdvice(reason string, n uint64, output bool) string {
+	switch reason {
+	case "lock_changed":
+		return "A declared lock file changed. Match the environment to it, or remove it from that list before new checks."
+	case "runtime_mismatch":
+		return "The interpreter doesn't match its declaration. Fix the declaration or restore the approved interpreter."
+	case "unittest_load_error":
+		return "Tests or an import couldn't load. Repair them; pytest-only suites aren't supported here."
+	case "unittest_fixture_error":
+		if output {
+			return "A test fixture failed. Repair it; for output: " + r.outputCommand(n) + "."
+		}
+		return fmt.Sprintf("A test fixture failed. Repair it. See /timeline @%d.", n)
+	case "unittest_runner_error":
+		return "The unittest runner failed. Read its output and report a harness defect if this is a supported suite."
+	case "output_truncated":
+		return "Check output was cut off at its limit. Reduce output or raise its limit within capacity before another run."
+	case "unsupported_adapter":
+		return "This check adapter isn't supported; only go-test-json and python-unittest are. Use a supporting build or check."
+	case "environment_unavailable":
+		return "A required environment is missing. Restore its toolchain and dependency seed."
+	}
+	return ""
+}
+
+func (r *runner) landingAdvice(reason string, n uint64, m message) string {
+	if text := r.checkAdvice(reason, n, m.canReadOutput()); text != "" {
+		return text
+	}
+	inspect := fmt.Sprintf("/timeline @%d", n)
+	if m.subject.Kind == "landing" || m.subject.Kind == "command" {
+		inspect = fmt.Sprintf("/cause @%d", n)
+	}
+	switch reason {
+	case "source_permissions", "eligibility_held":
+		return plainCause("request_unauthorized", "", n, false)
+	case "validation_disabled", "unsupported_platform":
+		return plainCause(reason, "", n, false)
+	case "no_validator":
+		return "No landing checker is attached. Configure validation_capacity and restart the host."
+	case "invalid_capacity":
+		return "Validation capacity isn't valid. Correct validation_capacity and restart the host."
+	case "queue_full", "pair_limit":
+		text := "The landing-check queue is full."
+		if reason == "pair_limit" {
+			text = "This context reached its landing-check limit."
+		}
+		return text + fmt.Sprintf(" Check /timeline @%d, then cancel unwanted requests through /send. /details @%d shows the IDs /send needs.", n, n)
+	case "capacity_reserved":
+		return "Other work is using the available check capacity. Wait for it to finish or increase capacity before trying again."
+	case "ledger_tail":
+		return fmt.Sprintf("History changed while the host was accepting the request. Check /timeline @%d before sending it again.", n)
+	case "no_active_policy":
+		return "No check policy is active. Review and activate one before landing."
+	case "definition_unavailable":
+		return "A required check definition is missing. Repair and activate it before landing."
+	case "policy_unavailable":
+		return "The check policy can't be used. Repair it before landing."
+	case "required_check_failed", "validation_nonpassing":
+		text := "Checks didn't pass. Read their results and fix the cause."
+		if reason == "required_check_failed" {
+			text = "A required check failed. Fix the change."
+		}
+		if m.canReadOutput() {
+			return text + " For output: " + r.outputCommand(n) + "."
+		}
+		return text + fmt.Sprintf(" See /timeline @%d.", n)
+	case "evidence_unavailable":
+		return "Required landing records are missing. Restore them before new work."
+	case "validation_cancelled":
+		return "Landing checks were cancelled. Land it again only if the change is still wanted."
+	case "requirements_changed":
+		return fmt.Sprintf("Required checks changed; this request can't be refreshed. Check /timeline @%d before cancelling it through /send. /details @%d shows the IDs /send needs.", n, n)
+	case "predecessor_not_current":
+		return fmt.Sprintf("The landing before this one is no longer current. Check /timeline @%d and use the latest one the host accepted.", n)
+	case "generation_not_current":
+		return fmt.Sprintf("The version that was checked was replaced. Check /timeline @%d before sending that work again.", n)
+	case "integration_unavailable":
+		return "The change can't be combined with main now. Check the workspace and required checks."
+	case "dependency_failed":
+		return "The landing before it didn't succeed. Repair the change before another request."
+	case "interrupted":
+		return "The landing was interrupted. Land it again if still wanted."
+	case "closure_unconfirmed":
+		return "Landing checks may still be running. Restart the host before another request."
+	case "writer_unfenced":
+		return "The process that was writing the change may still be running. Restart the host before another request."
+	case "finalization_pending":
+		return "The final landing decision is unknown. Restart the host before another request."
+	case "proof_unavailable":
+		return "Landing recovery records are missing. Restart the host before another request."
+	case "promotion_recovery_pending":
+		return "Landing recovery isn't finished. Restart the host before another request."
+	case "origin_unavailable":
+		return "The context that requested this landing isn't available. Choose an enabled context and review its permissions."
+	case "process_recovery_pending":
+		return "Check-process recovery isn't finished. Restart the host before new work."
+	case "request_in_flight":
+		return "This landing request is already running. Check " + inspect + " before cancelling; don't send it again."
+	case "runner_unavailable":
+		return "The check runner is missing. Restore it before another request."
+	case "capacity_exceeded":
+		return "This check exceeds validation capacity. Reduce its limits or configure enough capacity."
+	}
+	if _, known := PromotionCauseFor(reason); known {
+		return "The landing couldn't meet its requirements. Check " + inspect + " and fix the reported condition before another request."
+	}
+	return "This build can't explain why. Check " + inspect + " before landing it again."
 }

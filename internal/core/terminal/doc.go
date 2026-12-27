@@ -56,6 +56,15 @@
 // content, for 256 logical messages across reconnects. /context, /timeline
 // and /cause accept @N; /status, /final and /cancel require that the report
 // be about the turn itself, not just one of its tools or calls.
+// /output @N [diagnostic|events|stdout|stderr] reads the check's finish
+// record. For a landing, the command worker first reads its failed attempts
+// with Cause, using the failed request when one is supplied. /more continues
+// an unfinished lookup; another inspection command replaces it. A single
+// result selects its output, several give separate choices, and a sealed
+// result does not imply missing output. Neither a selection change nor a
+// newer report can retarget the read. Diagnostic mode is connection-local.
+// Plain prefixes each line of stored text with "output:" and treats CRLF
+// across pages as a line break without changing source offsets or exports.
 // Any other /command is refused locally.
 // /final verifies turn.status and reads FinalText in the same worker job,
 // using the turn's recorded origin when known, otherwise the selection. A
@@ -118,12 +127,15 @@
 // enabled context, showing live requests and the latest ended request. A page
 // advance or fired Wake queues at most one pending sweep per context that has
 // shown a live landing. No event type or timer is added. A formerly live request
-// absent from that sweep is read once by ID. Changes in state, phase, reason,
-// visibility or check_stopping print; these reads do not start model work.
+// absent from that sweep is read once by ID. In Log changes in state, phase,
+// reason, visibility or check_stopping print. Plain reports changes in the
+// rendered state, names failing tests, and distinguishes LANDED, NOT LANDED,
+// no change and an unconfirmed move of main. At opening, successful released
+// endings without a problem are quiet. These reads do not start model work.
 // A refused sweep stops that context's tracking until attach or a promotion
 // command. Tracking and queue changes occur on the output runner only.
 //
-// Promotion views print only fields Session supplies, including a coordinator
+// Log promotion views print only fields Session supplies, including a coordinator
 // reason when present on a sealed view. Released checks reuse validation's node
 // rendering. Reasons use PromotionCauseFor's fixed cause and owner action,
 // separate from host refusal codes, with existing validation advice or a fixed
@@ -182,7 +194,9 @@
 // Other typed ends stop with their cause, except ErrFinished and ErrClosed,
 // which stay silent. Earlier-run turns remain unresumable; no resume is offered.
 //
-// Mid-turn checks notices print the bound context and turn, run and check IDs,
+// Plain reports each mid-turn check and the aggregate outcome, not a second
+// generic completion for the same tool. A refused start is not a failed test.
+// In Log, checks notices print the bound context and turn, run and check IDs,
 // outcome, reason and resource state with a fixed host-cause action. They never
 // print the diagnostic body or native paths. A refusal before admission prints
 // its fixed code and applicable setting name. A live quarantine asks for host
@@ -216,7 +230,8 @@
 // name the hook and reason. A released check ending lock_changed,
 // runtime_mismatch, unittest_load_error, unittest_fixture_error,
 // unittest_runner_error, output_truncated or unsupported_adapter prints its
-// fixed next step. Sealed/obsolete views disclose no verdict, hash or next step.
+// fixed next step. Sealed/obsolete views disclose no verdict, hash or test
+// detail. Plain can point to the original agent's history for an owner read.
 //
 // Legacy settings may supply validation_capacity. All of lanes (1..4),
 // queued_jobs, jobs_per_pair, materialized_bytes, output_bytes, memory_bytes,

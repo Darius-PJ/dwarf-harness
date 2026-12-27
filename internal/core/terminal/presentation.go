@@ -249,7 +249,7 @@ func (r *runner) eligibility(ids lineIDs, v *session.EligibilityView, changed bo
 
 func (r *runner) serviceRecovery(v session.ServiceRecovery) {
 	if v.UncoveredObservations != 0 || v.RetainedSources != 0 {
-		reports := quantity(int64(v.UncoveredObservations), "report still needs checking", "reports still need checking")
+		reports := quantity(int64(v.UncoveredObservations), "service report hasn't been processed", "service reports haven't been processed")
 		sources := quantity(int64(v.RetainedSources), "source is still in use", "sources are still in use")
 		r.window("Service recovery isn't finished: " + reports + " and " + sources + ". Don't delete anything in the colony folder. Restart the host to try again.")
 	} else if v.LastErrorClass != "" {
@@ -396,6 +396,7 @@ func (r *runner) outages(j job, list outageListing) {
 func (r *runner) refused(j job, result session.CommandResult, err error) {
 	m := j.metadata(result)
 	code := r.code(err)
+	var landingReason string
 	var typed interface {
 		OwnerRefusal() (launcher.Code, launcher.RefusalDetail, string)
 	}
@@ -407,6 +408,11 @@ func (r *runner) refused(j job, result session.CommandResult, err error) {
 		}
 		if _, ok := hostCauses[d.Reason]; ok {
 			code = d.Reason
+		}
+		if strings.HasPrefix(j.command.Operation, "promotion.") || strings.HasPrefix(j.command.Operation, "validation.") {
+			if _, known := PromotionCauseFor(d.Reason); known {
+				landingReason = d.Reason
+			}
 		}
 		m.id("scope_id", d.ScopeID)
 		m.id("route_id", d.RouteID)
@@ -459,19 +465,23 @@ func (r *runner) refused(j job, result session.CommandResult, err error) {
 			action += fmt.Sprintf(" for turn @%d", r.messages.first(m.subject))
 		}
 	}
-	text := action + " was refused: " + r.advice(&m, code)
+	advice := r.advice(&m, code)
+	if landingReason != "" {
+		advice = r.landingAdvice(landingReason, r.messages.count+1, m)
+	}
+	if j.promotionSweep {
+		r.report(m, "This context's landings couldn't be read, so their state is unknown: "+advice+" Type /reconnect to read them again.")
+		return
+	}
+	text := action + " was refused: " + advice
 	if j.raw {
-		text = j.command.Operation + " refused: " + r.advice(&m, code)
+		text = j.command.Operation + " refused: " + advice
 		if v, ok := result.Data.(session.MutationView); ok && v.State != "" {
 			text += "\nrequest " + escape(mutationWitness(v))
 		}
 	}
-	if v, ok := result.Data.(session.MutationView); ok && v.State != "" {
-		if v.State == "resolved" {
-			text += " The host has a result for this request."
-		} else {
-			text += fmt.Sprintf("\nThe host received this command, but whether it took effect isn't confirmed. Don't send it again; check /cause @%d.", r.messages.count+1)
-		}
+	if v, ok := result.Data.(session.MutationView); ok && v.State != "" && v.State != "resolved" {
+		text += fmt.Sprintf("\nThe host received this command, but whether it took effect isn't confirmed. Don't send it again; check /cause @%d.", r.messages.count+1)
 	}
 	r.report(m, text)
 	if v, ok := result.Data.(session.EligibilityView); ok {

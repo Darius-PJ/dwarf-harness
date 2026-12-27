@@ -27,6 +27,8 @@ type Inspector interface {
 }
 
 type inspectionCommand struct {
+	origin      message
+	localCauses uint64
 	kind        string
 	selection   launcher.InspectTimeline
 	output      launcher.InspectOutput
@@ -150,6 +152,11 @@ func renderInspectionCause(row launcher.TimelineRow, fallback string) string {
 		code = "checks_native_quarantined_live"
 	}
 	fixed := RefusalCauseFor(fallback, code)
+	return render("", "cause", causeFields(row)+"; "+fixed.Cause+"; next: "+fixed.Next)
+}
+
+func causeFields(row launcher.TimelineRow) string {
+	c := row.Cause
 	text := fmt.Sprintf("class=%s code=%s evidence=%s", c.Class, c.Code, c.Evidence)
 	if row.Sequence > 0 {
 		text += fmt.Sprintf(" sequence=%d", row.Sequence)
@@ -174,7 +181,7 @@ func renderInspectionCause(row launcher.TimelineRow, fallback string) string {
 	if c.Evidence == "not_recorded" {
 		text += "; recorded cause detail is unavailable; current state is not historical evidence"
 	}
-	return render("", "cause", text+"; "+fixed.Cause+"; next: "+fixed.Next)
+	return text
 }
 
 func (r *runner) inspectionLine(name, rest string) {
@@ -182,7 +189,7 @@ func (r *runner) inspectionLine(name, rest string) {
 		r.cause(lineIDs{}, "inspection_unsupported_host", "")
 		return
 	}
-	command := &inspectionCommand{kind: name}
+	command := &inspectionCommand{kind: name, localCauses: r.localCauses}
 	switch name {
 	case "/export":
 		selection, destination, err := parseExport(rest)
@@ -223,7 +230,8 @@ func (r *runner) inspectionLine(name, rest string) {
 				r.cause(lineIDs{}, "inspection_output_no_default", "")
 				return
 			}
-			command.output = *r.lastOutput
+			command.origin = *r.lastOutput
+			command.output = command.origin.output
 		} else {
 			selection, err := parseOutput(rest)
 			if err != nil {
@@ -238,7 +246,10 @@ func (r *runner) inspectionLine(name, rest string) {
 				r.cause(lineIDs{}, "inspection_cause_no_default", "")
 				return
 			}
-			r.writeService(renderTimelineRow(*r.lastRefusal))
+			// A local replay stays synchronous. Mark it at input so it
+			// replaces an unfinished landing lookup even if still queued.
+			r.localCauses++
+			r.inspectionRow(*r.lastRefusal, launcher.InspectionPage{}, message{})
 			return
 		}
 		selection, err := parseCause(rest)
@@ -266,81 +277,155 @@ func (r *runner) inspectionLine(name, rest string) {
 			return
 		}
 	}
-	r.pending = append(r.pending, job{inspection: command})
+	switch name {
+	case "/timeline", "/tasks", "/spend":
+		command.origin.ids.agent = command.selection.AgentID
+	case "/cause":
+		command.origin.subject = command.cause
+		command.origin.id(command.cause.Kind, command.cause.ID)
+	case "/output":
+		command.origin.output = command.output
+	case "/export":
+		selector := command.export.Selector
+		command.origin.ids.agent = selector.AgentID
+		command.origin.id(selector.Kind, selector.ID)
+	}
+	r.pending = append(r.pending, job{ids: command.origin.ids, inspection: command})
 }
 
 // The serial command worker owns inspectionQuery, including resets on a new
 // connection. It never borrows the event pump's cursor or reads Session.Since.
-func (r *runner) inspect(j *job) (any, error) {
+func (r *runner) inspect(j *job) (inspectionReply, error) {
+	q := j.inspection
 	if r.inspectionConnection != j.connection {
-		r.inspectionQuery = uuid.UUID{}
+		r.inspectionQuery = inspectionCursor{}
 		r.inspectionConnection = j.connection
 		r.inspectionDiagnostic = false
 	}
-	progress := func() { r.post(j.connection, func() { r.say(lineIDs{}, "inspection", "scanning verified history") }) }
+	cursor := r.inspectionQuery
+	if cursor.lookup != nil && (q.kind != "/more" || q.localCauses != cursor.lookup.localCauses) {
+		cursor = inspectionCursor{}
+	}
+	r.inspectionQuery = inspectionCursor{}
+	reply := inspectionReply{origin: q.origin}
+	if q.kind == "/more" {
+		reply.origin = cursor.origin
+	}
 	inspector, ctx := j.connection.Inspector, j.connection.ctx
 	if inspector == nil {
-		return nil, inspectionFailure("inspection_unsupported_host")
+		return reply, inspectionFailure("inspection_unsupported_host")
+	}
+	progress := func() {
+		m := reply.origin
+		if q.kind == "/more" {
+			m.id("query_id", cursor.id)
+		}
+		r.post(j.connection, func() {
+			if r.cfg.Format == Plain {
+				r.report(m, "Reading verified history; no work is starting.")
+			} else {
+				r.queryLine(m, "inspection", "scanning verified history")
+			}
+		})
 	}
 	var page launcher.InspectionPage
 	var err error
-	switch j.inspection.kind {
+	switch q.kind {
 	case "/export":
-		r.inspectionQuery = uuid.UUID{}
-		return r.exportFile(ctx, inspector, j.inspection, progress)
+		reply.data, err = r.exportFile(ctx, inspector, q, progress)
+		return reply, err
 	case "/timeline":
-		r.inspectionQuery = uuid.UUID{}
-		page, err = inspector.Timeline(ctx, j.inspection.selection, progress)
+		page, err = inspector.Timeline(ctx, q.selection, progress)
 	case "/output":
-		r.inspectionQuery = uuid.UUID{}
-		page, err = inspector.Output(ctx, j.inspection.output, progress)
+		if q.output.Sequence != 0 {
+			page, err = inspector.Output(ctx, q.output, progress)
+		} else {
+			cause := q.origin.subject
+			if q.origin.failedRequest != (uuid.UUID{}) {
+				cause.ID = q.origin.failedRequest
+			}
+			cursor.lookup = &landingLookup{request: cause.ID, artifact: q.output.Artifact, localCauses: q.localCauses}
+			page, err = inspector.Cause(ctx, cause, progress)
+		}
 	case "/cause":
-		r.inspectionQuery = uuid.UUID{}
-		page, err = inspector.Cause(ctx, j.inspection.cause, progress)
+		page, err = inspector.Cause(ctx, q.cause, progress)
 	case "/spend":
-		r.inspectionQuery = uuid.UUID{}
-		page, err = inspector.Spend(ctx, launcher.InspectSpend(j.inspection.selection), progress)
+		page, err = inspector.Spend(ctx, launcher.InspectSpend(q.selection), progress)
 	case "/tasks":
-		r.inspectionQuery = uuid.UUID{}
-		page, err = inspector.Tasks(ctx, launcher.InspectTasks{AgentID: j.inspection.selection.AgentID}, progress)
+		page, err = inspector.Tasks(ctx, launcher.InspectTasks{AgentID: q.selection.AgentID}, progress)
 	case "/storage":
-		r.inspectionQuery = uuid.UUID{}
 		page, err = inspector.Storage(ctx, progress)
 	case "/more":
-		if r.inspectionQuery == (uuid.UUID{}) {
-			return nil, inspectionFailure("inspection_no_query")
+		if cursor.id == (uuid.UUID{}) {
+			return reply, inspectionFailure("inspection_no_query")
 		}
-		page, err = inspector.InspectionNext(ctx, r.inspectionQuery, progress)
+		page, err = inspector.InspectionNext(ctx, cursor.id, progress)
 	case "/diagnostic":
-		status, err := inspector.Diagnostic(ctx, j.inspection.enabled)
-		if j.inspection.enabled != nil && err == nil && status.Enabled != r.inspectionDiagnostic {
-			r.inspectionQuery = uuid.UUID{}
+		status, err := inspector.Diagnostic(ctx, q.enabled)
+		if q.enabled == nil || err != nil || status.Enabled == r.inspectionDiagnostic {
+			r.inspectionQuery = cursor
 		}
 		if err == nil {
 			r.inspectionDiagnostic = status.Enabled
 		}
-		return status, err
+		reply.data = status
+		reply.keepLine = r.inspectionQuery.id != (uuid.UUID{})
+		return reply, err
 	}
 	if err != nil {
-		r.inspectionQuery = uuid.UUID{}
-		return nil, err
+		return reply, err
+	}
+	if lookup := cursor.lookup; lookup != nil {
+		lookup.collect(page, reply.origin)
+		switch {
+		case page.Next:
+			reply.data = lookupPending{page.QueryID, page.ThroughSequence}
+		case len(lookup.choices) == 1:
+			choice := lookup.choices[0]
+			reply.origin = choice.message(reply.origin)
+			reply.cache = true
+			page, err = inspector.Output(ctx, reply.origin.output, progress)
+			if err != nil {
+				return reply, err
+			}
+			cursor.lookup = nil
+		default:
+			reply.data = *lookup
+		}
 	}
 	if page.Next {
-		r.inspectionQuery = page.QueryID
-	} else {
-		r.inspectionQuery = uuid.UUID{}
+		r.inspectionQuery = inspectionCursor{id: page.QueryID, origin: reply.origin, lookup: cursor.lookup}
 	}
-	return page, nil
+	if reply.data == nil {
+		reply.data = page
+	}
+	reply.keepLine = q.kind == "/more"
+	return reply, nil
 }
 
-func (r *runner) inspectionResult(data any, err error) {
+func (r *runner) inspectionResult(reply inspectionReply, err error) {
+	m := reply.origin
+	if !reply.keepLine {
+		r.finishOutput()
+	}
+	if reply.cache {
+		if _, ok := r.messages.lookup(m.number); ok {
+			slot := &r.messages.recent[m.number%uint64(len(r.messages.recent))]
+			slot.output.Sequence = m.output.Sequence
+		}
+	}
 	if err != nil {
 		code := "inspection_read_failed"
 		var cause interface{ InspectionCause() string }
 		if errors.As(err, &cause) && inspectionCauses[cause.InspectionCause()].Next != "" {
 			code = cause.InspectionCause()
 		}
-		r.cause(lineIDs{}, code, "")
+		if r.cfg.Format == Plain {
+			r.lastRefusal = &launcher.TimelineRow{Kind: "cause", AgentID: m.ids.agent, ContextID: m.ids.context, TurnID: m.ids.turn, Cause: &launcher.InspectionCause{Class: "refused", Code: code, Evidence: "live"}}
+			r.report(m, r.inspectionAdvice(code, r.messages.count+1, m))
+		} else {
+			r.cause(lineIDs{}, code, "")
+		}
 		if code == "export_body_selector_ambiguous" {
 			var refused interface {
 				OwnerRefusal() (launcher.Code, launcher.RefusalDetail, string)
@@ -351,16 +436,35 @@ func (r *runner) inspectionResult(data any, err error) {
 				var artifact string
 				n, scanErr := fmt.Sscanf(detail.Name, "source_sequence=%d artifact=%s", &sequence, &artifact)
 				if scanErr == nil && n == 2 && sequence > 0 && (artifact == "events" || artifact == "stdout" || artifact == "stderr") && detail.Name == fmt.Sprintf("source_sequence=%d artifact=%s", sequence, artifact) {
-					r.say(lineIDs{}, "export selector", detail.Name)
+					r.queryLine(m, "export selector", detail.Name)
 				}
 			}
 		}
 		return
 	}
-	switch p := data.(type) {
+	switch p := reply.data.(type) {
+	case lookupPending:
+		m.id("query_id", p.id)
+		m.sequence("as_of", uint64(p.through))
+		r.report(m, "Still reading history for this landing's checks. Type /more to continue.")
+	case landingLookup:
+		r.outputChoices(m, p)
 	case exportResult:
-		r.say(lineIDs{}, "export", "complete; footer verified; file synced and closed")
+		if r.cfg.Format == Plain {
+			r.report(m, "Export complete; its footer was verified and the file synced and closed.")
+		} else {
+			r.say(lineIDs{}, "export", "complete; footer verified; file synced and closed")
+		}
 	case launcher.DiagnosticStatus:
+		r.diagnosticOn = p.Enabled
+		if r.cfg.Format == Plain {
+			if p.Enabled {
+				r.window("Diagnostic mode is on for this connection; guarded local detail may be shown.")
+			} else {
+				r.window("Diagnostic mode is off for this connection.")
+			}
+			return
+		}
 		mode := "off"
 		if p.Enabled {
 			mode = "on"
@@ -368,20 +472,10 @@ func (r *runner) inspectionResult(data any, err error) {
 		r.say(lineIDs{}, "diagnostic", mode+"; private to this connection")
 	case launcher.InspectionPage:
 		for _, row := range p.Rows {
-			r.writeService(renderTimelineRow(row))
-			if row.Output != nil {
-				ref := row.Output
-				if ref.Artifact == "diagnostic" || ref.Artifact == "events" || ref.Artifact == "stdout" || ref.Artifact == "stderr" {
-					if r.lastOutput == nil || r.lastOutput.Sequence != ref.SourceSequence || r.lastOutput.Artifact != "diagnostic" {
-						r.lastOutput = &launcher.InspectOutput{Sequence: ref.SourceSequence, Artifact: ref.Artifact}
-					}
-				}
-			}
-			if row.Cause != nil {
-				copy := row
-				r.lastRefusal = &copy
-			}
+			r.inspectionRow(row, p, m)
 		}
+		m.id("query_id", p.QueryID)
+		m.sequence("as_of", uint64(p.ThroughSequence))
 		state := "end"
 		if p.ScanPending {
 			state = "scan_pending; next: /more"
@@ -391,19 +485,26 @@ func (r *runner) inspectionResult(data any, err error) {
 		kind := p.Kind
 		if kind == "" {
 			kind = "timeline"
+			if r.cfg.Format == Plain && len(p.Rows) > 0 && (p.Rows[0].Kind == "output" || p.Rows[0].Kind == "cause") {
+				kind = p.Rows[0].Kind
+			}
 		}
 		if counts := p.TaskCounts; counts != nil {
-			r.say(lineIDs{}, "tasks", fmt.Sprintf("waiting_ready=%d waiting_blocked=%d active=%d", counts.WaitingReady, counts.WaitingBlocked, counts.Active))
+			r.queryLine(m, "tasks", fmt.Sprintf("waiting_ready=%d waiting_blocked=%d active=%d", counts.WaitingReady, counts.WaitingBlocked, counts.Active))
 		}
 		coordinate := fmt.Sprintf("as_of=%d", p.ThroughSequence)
 		if p.ObservedUTCNS > 0 {
 			coordinate += fmt.Sprintf(" live_observed_utc_ns=%d", p.ObservedUTCNS)
 		}
-		r.say(lineIDs{}, kind, fmt.Sprintf("%s mode=%s %s", coordinate, p.Mode, state))
+		r.queryLine(m, kind, fmt.Sprintf("%s mode=%s %s", coordinate, p.Mode, state))
 	}
 }
 
 func renderTimelineRow(row launcher.TimelineRow) string {
+	return timelineFields(row, func(code string) string { return HostCauseFor(code).Next })
+}
+
+func timelineFields(row launcher.TimelineRow, advice func(string) string) string {
 	if p := row.Storage; p != nil {
 		text := fmt.Sprintf("item=%d category=%s state=%s logical_bytes=%s complete=%t match=%s native_state=%s profile_state=%s", p.Item, p.Category, p.State, p.LogicalBytes, p.Complete, p.Match, p.NativeState, p.ProfileState)
 		if !p.Complete {
@@ -504,11 +605,10 @@ func renderTimelineRow(row launcher.TimelineRow) string {
 		}
 	}
 	if row.Status == "record_unavailable" {
-		text += "; next: " + HostCauseFor("record_unavailable").Next
+		text += "; next: " + advice("record_unavailable")
 	}
 	if row.Withheld != "" {
-		cause := HostCauseFor(row.Withheld)
-		text += " " + row.Withheld + "; next: " + cause.Next
+		text += " " + row.Withheld + "; next: " + advice(row.Withheld)
 	}
 	if row.TailBytes > 0 {
 		text += fmt.Sprintf(" cut_tail_bytes=%d", row.TailBytes)
@@ -520,24 +620,32 @@ func renderTimelineRow(row launcher.TimelineRow) string {
 }
 
 func (r *runner) inspectHelp() {
-	r.say(lineIDs{}, "inspection", `/timeline [{"agent_id":"UUID|all","from":"TIME","until":"TIME"}] | /more | /diagnostic on|off|status`)
-	r.say(lineIDs{}, "inspection", "bare /timeline selects the current agent, or all agents when none is selected; agent_id=all also includes owner-level records; dates are UTC YYYY-MM-DD or RFC3339 with an offset; range is [from,until), order is ledger sequence")
-	r.say(lineIDs{}, "inspection", "pages are fixed-height, at most 32 rows and 128 KiB; scans continue automatically up to 256 times, then /more continues; reads change no colony state")
-	r.say(lineIDs{}, "inspection", "ordinary pages withhold local paths and all output text; /diagnostic on is connection-local and resets on reconnect; a mode change discards the query")
-	r.say(lineIDs{}, "inspection", `/output uses the latest selector this view printed; /output {"sequence":N,"artifact":"diagnostic|events|stderr|stdout","offset":N}; /more reads the next 16 KiB page`)
-	r.say(lineIDs{}, "inspection", `/export {"selector":{"kind":"agent","agent_id":"UUID","from":"TIME","until":"TIME"},"out":"NEW_FILE"}; or selector {"kind":"turn|task|landing","id":"UUID"}; optional bodies [{"source_sequence":N,"artifact":"events|stdout|stderr"}]`)
-	r.say(lineIDs{}, "inspection", "export is ordinary regardless of view mode; diagnostic export needs diagnostic:true and /diagnostic on; private context objects are metadata only; direct supports and complete commit companions retain provenance")
-	r.say(lineIDs{}, "inspection", "ordinary export gives every coarse sealed record only its coarse row, with no descriptors and no payload-derived support; diagnostic export is an explicit owner audit; the credential veto applies to exported row payloads and chosen bodies")
-	r.say(lineIDs{}, "inspection", "export pulls bounded chunks to a new file outside colony storage; never overwrite, rename or delete; footer required; disconnect or failure leaves an incomplete file; success requires prefix Sync, footer validation, final Sync and Close")
-	r.say(lineIDs{}, "inspection", "choose a private output directory; Windows privacy depends on its inherited ACLs; resident-credential veto cannot recognize revoked/released or never-held secrets")
-	r.say(lineIDs{}, "inspection", `/cause repeats the last refusal this view printed; /cause {"turn|tool|paid|landing|command":"UUID"} reads a cause with recorded, live or not_recorded evidence`)
-	r.say(lineIDs{}, "inspection", `/spend [{"agent_id":"UUID|all","from":"TIME","until":"TIME"}] defaults to every agent and the whole history; USD microdollars group by origin agent, sealed provider and UTC admission day; later results through the fixed height update that admission bucket; holds are listed apart`)
-	r.say(lineIDs{}, "inspection", "spend follows Core exactly: unresolved held attempts keep their full maximum; an unsupported correction preserves established cost and the existing hold state; unknown attempts are shown even without a hold; at most 8192 selected attempts, otherwise shorten the range; totals appear only after the scan finishes")
-	r.say(lineIDs{}, "inspection", `/tasks [{"agent_id":"UUID"}] uses the selected agent and the unchanged owner evaluator; /more stays at the same head; task_facts_stale means run /tasks again; /service and /outages keep their meanings`)
-	r.say(lineIDs{}, "inspection", "/storage is a live read-only inventory: depth 12, 4096 entries, no links followed, no live run opened; incomplete bytes are a lower bound; paths require diagnostic mode; fallback counts are host-local, not durable")
-	r.say(lineIDs{}, "inspection", "deleting a seed folder is always safe, including current seeds; the next check rebuilds it if needed; stop the host before removing converters; the owner deletes, inspection never does; unknown retained identities are not walked")
-	r.say(lineIDs{}, "inspection", "new inspection queries replace the previous query; diagnostic detail is guarded once per source/page against resident credentials, including decoded JSON keys and values; this is a veto, not a general scrubber; restored hosts need credential re-binding; binary or undecodable bodies are withheld")
-	r.say(lineIDs{}, "inspection", "the credential guard can check only secrets resident in the host, not revoked/released versions or secrets it never held; unrestricted same-user code can attach as owner")
+	help := r.window
+	if r.cfg.Format == Plain {
+		r.window("Bare /cause and /output use the last matching item shown here; @N selects an earlier message.")
+		r.window("/cause @N | /timeline @N | /output @N [diagnostic|events|stdout|stderr]")
+		r.window("For a landing, /output @N looks up failed checks. Type /more if the search isn't finished. Another inspection command replaces the search.")
+	} else {
+		help = func(text string) { r.say(lineIDs{}, "inspection", text) }
+	}
+	help(`/timeline [{"agent_id":"UUID|all","from":"TIME","until":"TIME"}] | /more | /diagnostic on|off|status`)
+	help("bare /timeline selects the current agent, or all agents when none is selected; agent_id=all also includes owner-level records; dates are UTC YYYY-MM-DD or RFC3339 with an offset; range is [from,until), order is ledger sequence")
+	help("pages are fixed-height, at most 32 rows and 128 KiB; scans continue automatically up to 256 times, then /more continues; reads change no colony state")
+	help("ordinary pages withhold local paths and all output text; /diagnostic on is connection-local and resets on reconnect; a mode change discards the query")
+	help(`/output uses the latest selector this view printed; /output {"sequence":N,"artifact":"diagnostic|events|stderr|stdout","offset":N}; /more reads the next 16 KiB page`)
+	help(`/export {"selector":{"kind":"agent","agent_id":"UUID","from":"TIME","until":"TIME"},"out":"NEW_FILE"}; or selector {"kind":"turn|task|landing","id":"UUID"}; optional bodies [{"source_sequence":N,"artifact":"events|stdout|stderr"}]`)
+	help("export is ordinary regardless of view mode; diagnostic export needs diagnostic:true and /diagnostic on; private context objects are metadata only; direct supports and complete commit companions retain provenance")
+	help("ordinary export gives every coarse sealed record only its coarse row, with no descriptors and no payload-derived support; diagnostic export is an explicit owner audit; the credential veto applies to exported row payloads and chosen bodies")
+	help("export pulls bounded chunks to a new file outside colony storage; never overwrite, rename or delete; footer required; disconnect or failure leaves an incomplete file; success requires prefix Sync, footer validation, final Sync and Close")
+	help("choose a private output directory; Windows privacy depends on its inherited ACLs; resident-credential veto cannot recognize revoked/released or never-held secrets")
+	help(`/cause repeats the last refusal this view printed; /cause {"turn|tool|paid|landing|command":"UUID"} reads a cause with recorded, live or not_recorded evidence`)
+	help(`/spend [{"agent_id":"UUID|all","from":"TIME","until":"TIME"}] defaults to every agent and the whole history; USD microdollars group by origin agent, sealed provider and UTC admission day; later results through the fixed height update that admission bucket; holds are listed apart`)
+	help("spend follows Core exactly: unresolved held attempts keep their full maximum; an unsupported correction preserves established cost and the existing hold state; unknown attempts are shown even without a hold; at most 8192 selected attempts, otherwise shorten the range; totals appear only after the scan finishes")
+	help(`/tasks [{"agent_id":"UUID"}] uses the selected agent and the unchanged owner evaluator; /more stays at the same head; task_facts_stale means run /tasks again; /service and /outages keep their meanings`)
+	help("/storage is a live read-only inventory: depth 12, 4096 entries, no links followed, no live run opened; incomplete bytes are a lower bound; paths require diagnostic mode; fallback counts are host-local, not durable")
+	help("deleting a seed folder is always safe, including current seeds; the next check rebuilds it if needed; stop the host before removing converters; the owner deletes, inspection never does; unknown retained identities are not walked")
+	help("new inspection queries replace the previous query; diagnostic detail is guarded once per source/page against resident credentials, including decoded JSON keys and values; this is a veto, not a general scrubber; restored hosts need credential re-binding; binary or undecodable bodies are withheld")
+	help("the credential guard can check only secrets resident in the host, not revoked/released versions or secrets it never held; unrestricted same-user code can attach as owner")
 }
 
 var inspectionCauses = map[string]HostCause{

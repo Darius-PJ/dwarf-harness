@@ -143,6 +143,10 @@ func (r *runner) exportFile(ctx context.Context, inspector Inspector, command *i
 	}()
 	if command.export.Diagnostic {
 		r.post(r.inspectionConnection, func() {
+			if r.cfg.Format == Plain {
+				r.report(command.origin, "Diagnostic export includes local detail. Choose a private directory; its permissions govern privacy on Windows. The guard can't recognize revoked, released or never-held secrets.")
+				return
+			}
 			r.say(lineIDs{}, "export", "diagnostic evidence contains local detail; choose a private directory; directory ACLs govern privacy on Windows; resident-credential veto cannot recognize revoked/released or never-held secrets")
 		})
 	}

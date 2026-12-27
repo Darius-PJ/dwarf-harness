@@ -54,6 +54,8 @@ type Connection struct {
 	// Plain uses typed facts, never the text of HostLines.
 	HostStatus *launcher.HostStatusResult
 	Health     launcher.SessionHealth
+	// ThroughSeq is the session list's ledger height. Reconnect must set
+	// it so replayed starts aren't timed as if this window saw them live.
 	ThroughSeq int64
 }
 
@@ -127,10 +129,14 @@ type runner struct {
 	disconnected         bool
 	connectionError      error
 	running              *job
-	inspectionQuery      uuid.UUID // owned by the serial command worker
+	inspectionQuery      inspectionCursor // owned by the serial command worker
 	inspectionConnection *connectionState
-	inspectionDiagnostic bool
-	lastOutput           *launcher.InspectOutput
+	inspectionDiagnostic bool // worker: guards export before opening files
+	diagnosticOn         bool // output runner: acknowledged mode for advice
+	lastOutput           *message
+	outputLine           []byte
+	outputOrigin         lineIDs
+	localCauses          uint64
 	lastRefusal          *launcher.TimelineRow
 }
 
@@ -417,6 +423,7 @@ func closeConnection(connection Connection) {
 
 func (r *runner) install(connection Connection) {
 	r.epoch++
+	r.diagnosticOn = false
 	ctx, cancel := context.WithCancel(r.ctx)
 	r.connection = &connectionState{Connection: connection, ctx: ctx, cancel: cancel, epoch: r.epoch}
 	r.connectionDone = connection.Done
@@ -424,6 +431,7 @@ func (r *runner) install(connection Connection) {
 }
 
 func (r *runner) leave() {
+	r.finishOutput()
 	if r.connection == nil || r.connection.closed {
 		return
 	}
@@ -437,15 +445,16 @@ func (r *runner) cause(ids lineIDs, code, prefix string) {
 	cause := HostCauseFor(code)
 	r.lastRefusal = &launcher.TimelineRow{Kind: "cause", AgentID: ids.agent, ContextID: ids.context, TurnID: ids.turn, Cause: &launcher.InspectionCause{Class: "refused", Code: code, Evidence: "live"}}
 	if r.cfg.Format == Plain {
-		if _, inspection := inspectionCauses[code]; !inspection {
-			m := turnMessage(ids)
-			text := r.advice(&m, code)
-			if prefix == "/reconnect " {
-				text = "Couldn't reconnect: " + text
-			}
-			r.report(m, text)
-			return
+		m := turnMessage(ids)
+		text := r.advice(&m, code)
+		if _, inspection := inspectionCauses[code]; inspection {
+			text = r.inspectionAdvice(code, r.messages.count+1, m)
 		}
+		if prefix == "/reconnect " {
+			text = "Couldn't reconnect: " + text
+		}
+		r.report(m, text)
+		return
 	}
 	r.say(ids, code+":", prefix+cause.Cause+"; next: "+cause.Next)
 }
@@ -488,20 +497,28 @@ func (j job) mutation() bool {
 	}
 }
 
+func (j job) backgroundRead() bool {
+	return j.sweep || j.promotionSweep || j.passive || j.notice.Type != ""
+}
+
 func (r *runner) lost(err error) {
 	if r.disconnected {
 		return
 	}
 	r.cause(lineIDs{}, "host_connection_lost", "")
 	for _, j := range r.pending {
-		r.unsent(j, "not_sent")
+		if r.cfg.Format == Log || !j.backgroundRead() {
+			r.unsent(j, "not_sent")
+		}
 	}
 	r.pending = nil
 	if j := r.running; j != nil && !j.reconnect {
 		if j.mutation() || j.details != nil {
 			r.unsent(*j, "outcome_unknown")
 		} else if r.cfg.Format == Plain {
-			r.report(turnMessage(j.ids), "The connection ended before this read finished. Type /reconnect to try again.")
+			if !j.backgroundRead() {
+				r.report(turnMessage(j.ids), "The connection ended before this read finished. Type /reconnect to try again.")
+			}
 		} else {
 			r.say(j.ids, "refused:", j.command.Operation+" "+r.describe(err))
 		}
@@ -515,13 +532,13 @@ func (r *runner) lost(err error) {
 	for _, t := range r.turns {
 		if r.cfg.Format == Plain {
 			r.speak(t, true)
-			r.flushTools(t)
 			if !t.ended {
 				t.display.pause()
 				t.display.incomplete = true
-			}
-			if len(t.display.displayed) != 0 {
-				r.report(turnMessage(t.ids), "Live text is incomplete here; it isn't a recorded answer.")
+				if len(t.display.displayed) != 0 {
+					r.report(turnMessage(t.ids), "Live text is incomplete here; it isn't a recorded answer.")
+					t.display.displayed = nil
+				}
 			}
 		} else if len(t.live) > 0 {
 			r.logSpeech(t, t.live)
@@ -548,6 +565,7 @@ func (r *runner) start(a *Agent) {
 }
 
 func (r *runner) snapshot(a *Agent, snapshot session.Snapshot) {
+	opening := r.epoch == 1 && !r.cursors[cursorKey{a.AgentID, a.SessionID}].have
 	listed := make(map[uuid.UUID]bool)
 	serviceShown := false
 	for _, row := range snapshot.Contexts {
@@ -571,7 +589,7 @@ func (r *runner) snapshot(a *Agent, snapshot session.Snapshot) {
 			if r.cfg.Format == Plain && turn.Result != nil && r.turns[turn.TurnID] == nil {
 				seq := uint64(turn.Result.EndingSequence)
 				r.rememberEnding(turnIDs, seq)
-				r.historical(turnIDs, &session.SnapshotTurn{Sequence: seq, TurnID: turn.TurnID, Result: *turn.Result})
+				r.historical(turnIDs, &session.SnapshotTurn{Sequence: seq, TurnID: turn.TurnID, Result: *turn.Result}, opening)
 				continue
 			}
 			if r.cfg.Format == Plain {
@@ -607,11 +625,11 @@ func (r *runner) snapshot(a *Agent, snapshot session.Snapshot) {
 			if t := r.turns[last.TurnID]; t != nil {
 				r.finishTurn(t, v, last.Sequence)
 			} else if r.cfg.Format == Plain {
-				r.historical(turnIDs, last)
+				r.historical(turnIDs, last, opening)
 			}
 		}
 		for _, validation := range row.Validations {
-			r.writeService(renderValidationView(ids, validation))
+			r.validation(message{ids: ids, record: snapshot.ThroughSequence}, validation, true)
 		}
 	}
 	ids := lineIDs{agent: a.AgentID}
@@ -683,12 +701,9 @@ func (r *runner) code(err error) string {
 	return ""
 }
 
+// say is for Log only. Plain reports carry the subject of the typed update.
 func (r *runner) say(ids lineIDs, kind, text string) {
-	if r.cfg.Format == Log {
-		r.logMessage(turnMessage(ids), ids, kind, text)
-		return
-	}
-	r.logLine(ids, kind, text)
+	r.logMessage(turnMessage(ids), ids, kind, text)
 }
 
 func (r *runner) logLine(ids lineIDs, kind, text string) {
@@ -886,10 +901,14 @@ func (r *runner) line(line string) {
 		return
 	}
 	fields := strings.Fields(rest)
+	if name == "/output" && len(fields) > 0 && strings.HasPrefix(fields[0], "@") {
+		r.inspectReference(name, fields)
+		return
+	}
 	if len(fields) == 1 && strings.HasPrefix(fields[0], "@") && !strings.Contains(fields[0], "/") {
 		switch name {
 		case "/cause", "/timeline":
-			r.inspectReference(name, fields[0])
+			r.inspectReference(name, fields)
 			return
 		case "/context":
 			m, ok := r.reference(fields[0])
@@ -926,7 +945,7 @@ func (r *runner) line(line string) {
 	case "/reconnect":
 		if len(fields) != 0 || r.cfg.Reconnect == nil {
 			if r.cfg.Format == Plain {
-				r.window("This connection can't do that; nothing was sent. Reopen the terminal executable.")
+				r.window("This command isn't available here; nothing was sent. Open a new terminal window.")
 				return
 			}
 			r.cause(lineIDs{}, "unavailable", "/reconnect ")
@@ -936,7 +955,7 @@ func (r *runner) line(line string) {
 	case "/shutdown":
 		if len(fields) != 0 || r.connection.Shutdown == nil {
 			if r.cfg.Format == Plain {
-				r.window("This connection can't do that; nothing was sent. Reopen the terminal executable.")
+				r.window("This command isn't available here; nothing was sent. Open a new terminal window.")
 				return
 			}
 			cause := HostCauseFor("unavailable")
@@ -1150,12 +1169,27 @@ func (r *runner) queuePromotionStatus(ids lineIDs, request uuid.UUID, changed bo
 	r.pending = append(r.pending, job{ids: ids, promotionSweep: true, promotionChanged: changed, command: session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "promotion.status", Arguments: session.PromotionStatus{RequestID: request}}})
 }
 
-func (r *runner) showPromotion(ids lineIDs, v session.PromotionView, changed bool) {
-	state := r.promotionTracking(ids)
-	previous, found := state.shown[v.RequestID]
+func (r *runner) showPromotion(j job, v session.PromotionView) {
+	state := r.promotionTracking(j.ids)
+	previous := state.shown[v.RequestID]
 	old := previous.view
-	if !changed || !found || old.State != v.State || old.Phase != v.Phase || old.Reason != v.Reason || old.Visibility != v.Visibility || old.CheckStopping != v.CheckStopping {
-		r.writeService(renderPromotionView(ids, v))
+	m := landingMessage(j.ids, v)
+	if r.cfg.Format == Log {
+		if !j.promotionChanged || old.State != v.State || old.Phase != v.Phase || old.Reason != v.Reason || old.Visibility != v.Visibility || old.CheckStopping != v.CheckStopping {
+			r.writeService(renderPromotionView(j.ids, v))
+			r.remember(m)
+		}
+	} else {
+		n := r.messages.count + 1
+		text := r.landingText(m, v, n)
+		// Compare both with the same reference number: a phase transition
+		// alone may not say anything new. Explicit reads always answer.
+		opening := j.promotionSweep && !j.promotionChanged && j.command.Arguments.(session.PromotionStatus).RequestID == (uuid.UUID{})
+		same := j.promotionSweep && !opening && old.RequestID == v.RequestID && r.landingText(landingMessage(j.ids, old), old, n) == text
+		quiet := opening && !promotionLive(old) && !v.CheckStopping && v.Visibility == "released" && v.Reason == "" && (v.State == "accepted" || v.State == "no_change")
+		if !same && !quiet {
+			r.report(m, text)
+		}
 	}
 	previous.view = v
 	state.shown[v.RequestID] = previous
@@ -1171,7 +1205,7 @@ func (r *runner) promotionStatus(j job, views []session.PromotionView) {
 			shown.missing = false
 			state.shown[v.RequestID] = shown
 		}
-		r.showPromotion(j.ids, v, j.promotionChanged)
+		r.showPromotion(j, v)
 	}
 	if j.command.Arguments.(session.PromotionStatus).RequestID == (uuid.UUID{}) {
 		for id, shown := range state.shown {
@@ -1320,6 +1354,9 @@ func (r *runner) reconnected(answer reconnectAnswer, err error) {
 			}
 		}
 		if t.host != answer.connection.HostID {
+			if r.cfg.Format == Plain {
+				r.flushTools(t)
+			}
 			if t.shown != 0 && r.cfg.Format == Plain {
 				m := turnMessage(t.ids)
 				m.id("old_host_id", t.host)
@@ -1427,7 +1464,7 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 		return
 	}
 	if j.inspection != nil {
-		r.inspectionResult(result.Data, err)
+		r.inspectionResult(result.Data.(inspectionReply), err)
 		return
 	}
 	if j.reconnect {
@@ -1454,7 +1491,7 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 			state.stopped = true
 			r.pending = slices.DeleteFunc(r.pending, func(p job) bool { return p.promotionSweep && p.ids == j.ids })
 		}
-		if r.cfg.Format == Plain && !j.promotionSweep {
+		if r.cfg.Format == Plain {
 			r.refused(j, result, err)
 			return
 		}
@@ -1499,7 +1536,7 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 		m := j.metadata(result)
 		m.subject = launcher.InspectCause{Kind: "landing", ID: v.RequestID}
 		r.reply(m, "command", fmt.Sprintf("promotion.cancel %s request=%s", v.Outcome, v.RequestID))
-		r.showPromotion(j.ids, v.View, false)
+		r.showPromotion(j, v.View)
 	case session.Snapshot:
 		r.refreshedTurn(j, v)
 	case finalAnswer:
@@ -1518,7 +1555,7 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 			r.say(j.ids, "final (durable)", "none: state="+v.view.State)
 		}
 	case session.ValidationView:
-		r.writeService(renderValidationView(j.ids, v))
+		r.validation(j.metadata(result), v, false)
 	case session.ServiceView:
 		if r.cfg.Format == Plain {
 			r.service(v, !j.passive)
@@ -1810,16 +1847,20 @@ func (r *runner) event(e session.Event) {
 	m.id("operation_id", e.OperationID)
 	switch v := e.Data.(type) {
 	case session.ChecksNotice:
-		r.writeService(renderChecksCause(ids, v.Cause, v.Outcome, v.ResourceState))
+		r.checks(m, e.Type, v)
 		if v.Cause.Code != "" && v.Cause.Code != "checks_finished" {
 			code := checksCauseCode(v.Cause)
 			live := v.Cause.LiveInHost != nil && *v.Cause.LiveInHost
 			r.lastRefusal = &launcher.TimelineRow{Kind: "cause", AgentID: ids.agent, ContextID: ids.context, TurnID: ids.turn, ValidationID: v.Cause.RunID, Cause: &launcher.InspectionCause{Class: "refused", Code: code, Evidence: "recorded", LiveInHost: live}}
 		}
 	case session.ValidationView:
-		r.writeService(renderValidationView(ids, v))
+		r.validation(m, v, false)
 	case session.ValidationHookRefusal:
-		r.say(ids, "validation", fmt.Sprintf("hook=%s refused reason=%s; review the hook's check definition and validation settings", v.HookID, v.Reason))
+		if r.cfg.Format == Plain {
+			r.report(m, "The automatic check "+quoteValue(v.HookID)+" couldn't start, so it didn't run. Review its definition and the check settings.")
+		} else {
+			r.logMessage(m, ids, "validation", fmt.Sprintf("hook=%s refused reason=%s; review the hook's check definition and validation settings", v.HookID, v.Reason))
+		}
 	case ledger.RuntimeServiceAgentChanged:
 		if e.Type == "service.changed" {
 			a := r.agents[v.AgentID]
@@ -2073,7 +2114,7 @@ func (r *runner) liveDone(ids lineIDs, err error) {
 	}
 	var checks *session.ChecksError
 	if errors.As(err, &checks) {
-		r.writeService(renderChecksCause(ids, checks.Cause, "", ""))
+		r.checks(message{ids: ids}, "", session.ChecksNotice{Cause: checks.Cause})
 	} else if err != nil && !errors.Is(err, session.ErrFinished) && !errors.Is(err, session.ErrClosed) {
 		if r.cfg.Format == Plain {
 			m := turnMessage(ids)

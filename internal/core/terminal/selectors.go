@@ -49,13 +49,14 @@ func (r *runner) displayTitle(ids lineIDs) string {
 // Matches are entities, not spellings: an ID and a name for the same thing
 // count once. Choices are always enabled contexts, even for an agent lookup.
 type selectorResult struct {
+	token     string
 	matches   []lineIDs
 	choices   []lineIDs
 	malformed bool
 }
 
 func (r *runner) resolveAgent(token string) selectorResult {
-	var result selectorResult
+	result := selectorResult{token: token}
 	var all []lineIDs
 	for _, a := range r.connection.Agents {
 		match := token != "" && (strings.EqualFold(a.Name, token) || a.AgentID.String() == token)
@@ -110,6 +111,7 @@ func (r *runner) resolveContext(command, rest string, fields []string) selectorR
 	if len(result.matches) != 1 {
 		return result
 	}
+	result.token = agent + "/" + title
 	result.matches = nil
 	for _, ids := range result.choices {
 		if title == r.titles[ids.context] || title == r.displayTitle(ids) || title == ids.context.String() {
@@ -129,10 +131,25 @@ func (r *runner) selection(command string, result selectorResult) (lineIDs, bool
 			return lineIDs{}, false
 		}
 		kind := "context"
-		if command == "/service" {
+		if command == "/service" || !result.malformed && !strings.Contains(result.token, "/") {
 			kind = "agent"
 		}
-		r.window("That selection doesn't match one enabled " + kind + "; nothing was sent. Choose:")
+		chosen := `"` + strings.ReplaceAll(escape(result.token), `"`, `\"`) + `"`
+		for _, part := range strings.Split(result.token, "/") {
+			if _, id := parseID(part); id {
+				chosen = "that ID"
+			}
+		}
+		text := "No " + kind + " is called " + chosen
+		switch {
+		case result.malformed:
+			text = "That " + kind + " selection isn't valid"
+		case len(result.matches) == 2:
+			text = "Two " + kind + "s fit " + chosen
+		case len(result.matches) > 2:
+			text = fmt.Sprintf("%d %ss fit %s", len(result.matches), kind, chosen)
+		}
+		r.window(text + "; nothing was sent. Choose:")
 		if command == "/service" {
 			for _, a := range r.connection.Agents {
 				ids := lineIDs{agent: a.AgentID}
@@ -346,10 +363,11 @@ func (r *runner) refreshedTurn(j job, snapshot session.Snapshot) {
 		if r.cfg.Format == Plain {
 			m := turnMessage(ids)
 			m.record = snapshot.ThroughSequence
+			text := "I found a turn in this context."
 			if state != "" {
-				state = " was cut off and can't resume; recovery isn't finished"
+				text = "This turn was cut off and can't resume; recovery isn't finished."
 			}
-			r.report(m, fmt.Sprintf("Turn @%d%s. Type %s @%d.", r.messages.first(m.subject), state, next, r.messages.count+1))
+			r.report(m, fmt.Sprintf("%s Type %s @%d.", text, next, r.messages.count+1))
 			return
 		}
 		r.say(ids, "status", fmt.Sprintf("%sturn=%s; next: %s %s", state, ids.turn, next, ids.turn))

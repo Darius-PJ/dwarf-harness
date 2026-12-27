@@ -17,11 +17,17 @@ type message struct {
 	number                        uint64
 	ids                           lineIDs
 	subject                       launcher.InspectCause
+	output                        launcher.InspectOutput
+	failedRequest, validation     uuid.UUID
 	session                       uuid.UUID
 	selection                     uuid.UUID // optional enabled context for an agent-wide /service pointer
 	contextRevision, turnRevision int64
 	record                        uint64
 	extra                         string
+}
+
+func (m message) canReadOutput() bool {
+	return m.output.Sequence > 0 || m.subject.Kind == "landing" && m.subject.ID != (uuid.UUID{})
 }
 
 func turnMessage(ids lineIDs) message {
@@ -59,6 +65,21 @@ func (j job) metadata(result session.CommandResult) message {
 		m.id("landing", a.RequestID)
 	case session.PromotionStatus:
 		m.id("landing", a.RequestID)
+		if a.RequestID != (uuid.UUID{}) {
+			m.subject = launcher.InspectCause{Kind: "landing", ID: a.RequestID}
+		}
+	case session.ValidationStatus:
+		m.validation = a.ValidationID
+	case session.ValidationCancel:
+		m.validation = a.ValidationID
+	case session.ValidationRequest:
+		m.id("workspace_id", a.WorkspaceID)
+		m.id("observation_id", a.Subject.ObservationID)
+		m.id("generation_id", a.Subject.GenerationID)
+		m.id("landing", a.Subject.RequestID)
+	case session.ValidationReproduce:
+		m.id("incident_id", a.IncidentID)
+		m.sequence("incident_version", uint64(a.ExpectedIncidentVersion))
 	}
 	if e := j.command.Expected; e != nil {
 		m.id("expected_id", e.ID)
@@ -179,19 +200,41 @@ func (r *runner) wrongKind(m message, subject string) {
 	r.report(message{ids: m.ids}, "That message has no "+subject+". Nothing was sent. Use /help for accepted forms.")
 }
 
-func (r *runner) inspectReference(name, ref string) {
-	m, ok := r.reference(ref)
+func outputArtifact(name string) bool {
+	return name == "diagnostic" || name == "events" || name == "stdout" || name == "stderr"
+}
+
+func (r *runner) inspectReference(name string, fields []string) {
+	m, ok := r.reference(fields[0])
 	if !ok {
 		return
 	}
-	q := &inspectionCommand{kind: name}
-	if name == "/cause" {
+	q := &inspectionCommand{kind: name, origin: m, localCauses: r.localCauses}
+	switch name {
+	case "/output":
+		if len(fields) > 2 || len(fields) == 2 && !outputArtifact(fields[1]) {
+			r.cause(m.ids, "inspection_invalid_selection", "")
+			return
+		}
+		if !m.canReadOutput() {
+			r.wrongKind(m, "check output to inspect")
+			return
+		}
+		q.output = m.output
+		if q.output.Artifact == "" {
+			q.output.Artifact = "diagnostic"
+		}
+		if len(fields) == 2 {
+			q.output.Artifact = fields[1]
+		}
+		q.origin.output = q.output
+	case "/cause":
 		if m.subject.ID == (uuid.UUID{}) {
 			r.wrongKind(m, "cause to inspect")
 			return
 		}
 		q.cause = m.subject
-	} else {
+	case "/timeline":
 		q.selection.AgentID = m.ids.agent
 	}
 	if r.connection.Inspector == nil {
@@ -301,7 +344,12 @@ func (r *runner) showDetails(m message, explicit, unknown bool) {
 	fields.id("context_id", m.ids.context)
 	fields.id("selection_context_id", m.selection)
 	fields.id("turn", m.ids.turn)
+	fields.id("validation", m.validation)
+	fields.id("failed_request", m.failedRequest)
 	fields.extra += m.extra
+	if m.output.Sequence > 0 {
+		fields.extra += fmt.Sprintf(" source_sequence=%d artifact=%s", m.output.Sequence, m.output.Artifact)
+	}
 	fields.sequence("context_revision", uint64(m.contextRevision))
 	fields.sequence("turn_revision", uint64(m.turnRevision))
 	fields.sequence("record", m.record)

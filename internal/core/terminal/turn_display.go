@@ -28,6 +28,8 @@ type turnDisplay struct {
 	attempts            map[uuid.UUID]int64
 	settled, micros     int64
 	uncertain, omitCost bool
+	holdShown           bool
+	checksReported      uuid.UUID
 	tools               map[uuid.UUID]ledger.RuntimeToolStarted
 }
 
@@ -219,6 +221,7 @@ func (r *runner) paid(m message, v ledger.RuntimePaidResult) {
 			d.omitCost = true
 		default:
 			d.uncertain = true
+			d.holdShown = true
 		}
 		if v.BoundViolation {
 			d.uncertain = true
@@ -229,7 +232,7 @@ func (r *runner) paid(m message, v ledger.RuntimePaidResult) {
 	case "correction":
 		r.report(m, "Call costs changed; this turn's cost is incomplete here. See /spend.")
 	default:
-		r.report(m, "A model call's result is unknown; any money still reserved stays reserved. See /spend.")
+		r.report(m, "a model call's outcome is unknown, so its money stays reserved. See /spend.")
 	}
 	if v.BoundViolation {
 		r.report(m, "A model call exceeded its money limit; more paid work is blocked. Check /spend before changing the block.")
@@ -247,7 +250,7 @@ func reasonText(reason string, n uint64) (string, string) {
 	case "unresolved_result":
 		return "a model call's result is unknown", "Check /spend for any money still reserved."
 	case "provider_error":
-		return "the model provider gave no usable result", "Check the connection before sending that work again."
+		return "the model provider gave no usable result", "Check the provider's service status before sending that work again."
 	case "request_too_large":
 		return "the model request exceeded its limit", "Send a smaller request."
 	case "cancelled":
@@ -285,15 +288,19 @@ func (r *runner) ending(t *turnState) {
 	case "cancelled":
 		r.report(m, "cancelled; "+clause+" ("+metrics+"). Start new work only if still wanted.")
 	case "interrupted":
-		r.report(m, "cut off; can't resume; "+clause+" ("+metrics+"). Restart the host to finish recovery before new work.")
+		r.report(m, "cut off; can't resume; "+clause+" ("+metrics+"). Send that work again if still wanted.")
 	default:
 		reason, next := reasonText(d.result.Reason, r.messages.count+1)
-		r.report(m, "FAILED: "+reason+"; "+clause+" ("+metrics+").\n"+next)
+		text := "FAILED: " + reason + "; " + clause + " (" + metrics + ")."
+		if d.result.Reason != "unresolved_result" || !d.holdShown {
+			text += "\n" + next
+		}
+		r.report(m, text)
 	}
 	d.displayed = nil
 }
 
-func (r *runner) historical(ids lineIDs, last *session.SnapshotTurn) {
+func (r *runner) historical(ids lineIDs, last *session.SnapshotTurn, opening bool) {
 	if r.finalPrinted[ids.turn] {
 		return
 	}
@@ -304,15 +311,33 @@ func (r *runner) historical(ids lineIDs, last *session.SnapshotTurn) {
 	m := turnMessage(ids)
 	m.record = last.Sequence
 	m.sequence("ending", uint64(last.Result.EndingSequence))
+	when := ""
+	if opening {
+		when = " before this window opened"
+	}
 	switch last.Result.Outcome {
 	case "finished":
+		for _, ack := range r.messages.accepted {
+			if ack.ids == ids {
+				r.report(m, fmt.Sprintf("Your turn finished while updates were missing. Read the answer with /final @%d.", r.messages.count+1))
+				break
+			}
+		}
 	case "cancelled":
-		r.report(m, "The last turn here was cancelled before this window opened. It has no recorded answer.")
+		r.report(m, "The last turn here was cancelled"+when+". It has no recorded answer.")
 	case "interrupted":
-		r.report(m, "The last turn here was cut off and can't resume. It has no recorded answer. Restart the host to finish recovery before new work.")
+		r.report(m, "The last turn here was cut off and can't resume. It has no recorded answer. Send that work again if still wanted.")
 	default:
 		reason, next := reasonText(last.Result.Reason, r.messages.count+1)
-		r.report(m, "The last turn here FAILED before this window opened: "+reason+". It has no recorded answer. "+next)
+		if last.Result.Reason == "unresolved_result" {
+			for _, c := range r.agents[ids.agent].Contexts {
+				if c.ContextID == ids.context && c.UnknownHolds > 0 {
+					next = ""
+					break
+				}
+			}
+		}
+		r.report(m, strings.TrimSpace("The last turn here FAILED"+when+": "+reason+". It has no recorded answer. "+next))
 	}
 }
 
@@ -338,7 +363,7 @@ func (r *runner) plainTurn(ids lineIDs, v session.TurnView, requested, final boo
 		case "cancelled":
 			r.report(m, prefix+"was cancelled. It has no recorded answer. Start new work only if still wanted.")
 		case "interrupted":
-			r.report(m, prefix+"was cut off. It can't resume and has no recorded answer. Restart the host to finish recovery before new work.")
+			r.report(m, prefix+"was cut off. It can't resume and has no recorded answer. Send that work again if still wanted.")
 		default:
 			reason, next := reasonText(v.Result.Reason, r.messages.count+1)
 			r.report(m, prefix+"FAILED: "+reason+". It has no recorded answer. "+next)
@@ -471,6 +496,10 @@ func (r *runner) toolResult(m message, v ledger.RuntimeToolResult) {
 	if t := r.turns[m.ids.turn]; t != nil && t.ids == m.ids {
 		start = t.display.tools[v.ToolID]
 		delete(t.display.tools, v.ToolID)
+		if t.display.checksReported == v.ToolID && v.ToolID != (uuid.UUID{}) {
+			t.display.checksReported = uuid.UUID{}
+			return
+		}
 	}
 	m = toolMessage(m, start, v.ToolID)
 	m.sequence("started", uint64(v.StartedSequence))

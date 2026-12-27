@@ -87,7 +87,7 @@ func (r *runner) startupFindings(summary launcher.StartupSummary) {
 		if c.Provider == "anthropic" || c.Provider == "openai" {
 			name = "An " + providerName(c.Provider) + " credential"
 		}
-		r.report(m, name+" has "+quantity(c.OtherVersions, "other active version", "other active versions")+" besides the one this host uses. If you don't need them, revoke them with the credential revoke setup command while the host is stopped. /details shows which.")
+		r.report(m, name+" has "+quantity(c.OtherVersions, "other active version", "other active versions")+" besides the one this host uses. With the host stopped, use the credential revoke setup command to revoke any version you don't need. "+fmt.Sprintf("See /details @%d for the credential IDs.", r.messages.count+1))
 	}
 	// Startup rows have no authorized origin. Group them by problem, never
 	// borrowing a context or revealing a private recovery directory.

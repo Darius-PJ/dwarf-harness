@@ -28,6 +28,23 @@ func (p exportTransport) Close() error                   { return errors.Join(p.
 // prevent it reaching the file; no Store or Inspector is mocked.
 func exportPeer(t *testing.T, pages []launcher.InspectionPage) *launcherclient.Client {
 	t.Helper()
+	return inspectionPeer(t, func(request launcher.Request) any {
+		if request.Operation != "inspect.export" && request.Operation != "inspect.next" {
+			t.Error("unexpected export operation", request.Operation)
+			return nil
+		}
+		if len(pages) == 0 {
+			t.Error("view read past the malformed evidence")
+			return nil
+		}
+		page := pages[0]
+		pages = pages[1:]
+		return page
+	})
+}
+
+func inspectionPeer(t *testing.T, respond func(launcher.Request) any) *launcherclient.Client {
+	t.Helper()
 	toServer, clientWriter, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -69,7 +86,8 @@ func exportPeer(t *testing.T, pages []launcher.InspectionPage) *launcherclient.C
 			t.Error(err)
 			return
 		}
-		for sequence := int64(1); ; sequence++ {
+		var sequence int64
+		for {
 			raw, err = launcher.ReadFrame(toServer)
 			if errors.Is(err, io.EOF) {
 				return
@@ -86,21 +104,21 @@ func exportPeer(t *testing.T, pages []launcher.InspectionPage) *launcherclient.C
 			request := message.(launcher.Request)
 			var result any
 			switch request.Operation {
+			case "session.events":
+				// Opening-only transcript: keep the event read in flight
+				// until the view detaches. Other requests can still finish.
+				continue
 			case "host.status":
 				result = launcher.HostStatusResult{HostID: welcome.HostID, ColonyID: colony, State: "ready", LifecycleRevision: 3}
 			case "inspect.close":
 				result = launcher.EmptyResult{}
-			case "inspect.export", "inspect.next":
-				if len(pages) == 0 {
-					t.Error("view read past the malformed evidence")
+			default:
+				result = respond(request)
+				if result == nil {
 					return
 				}
-				result = pages[0]
-				pages = pages[1:]
-			default:
-				t.Error("unexpected export operation", request.Operation)
-				return
 			}
+			sequence++
 			response := launcher.Response{Envelope: launcher.Envelope{Version: launcher.DraftVersion, ConnectionID: hello.ConnectionID, Seq: sequence, Kind: "response"}, RPCID: request.RPCID, Part: 0, Last: true, Code: launcher.OK, Result: result}
 			raw, err = launcher.Encode(response, request.Operation)
 			if err != nil {
