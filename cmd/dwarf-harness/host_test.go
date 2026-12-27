@@ -947,12 +947,12 @@ func TestViewRefusalLines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := client.Sessions(line.ctx)
+	list, err := client.Sessions(line.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	client.Close()
-	row := rows[0]
+	row := list.Rows[0]
 	view := startTerminalProcess(t, line.ctx, line.command(t, "--attach", "--colony-dir", root, "--settings", settings))
 	view.until(t, " ready ")
 	if strings.Count(view.output.String(), "validation_disabled:") != 1 {

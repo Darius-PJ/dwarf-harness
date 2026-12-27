@@ -335,17 +335,29 @@ type CredentialVersion struct {
 	OtherVersions int64     `json:"other_versions"`
 }
 type SessionRow struct {
-	AgentID         uuid.UUID `json:"agent_id"`
-	SessionID       uuid.UUID `json:"session_id"`
-	ContextID       uuid.UUID `json:"context_id"`
-	Title           string    `json:"title"`
-	ContextRevision int64     `json:"context_revision"`
+	AgentID           uuid.UUID `json:"agent_id"`
+	AgentName         string    `json:"agent_name"`
+	SessionID         uuid.UUID `json:"session_id"`
+	ContextID         uuid.UUID `json:"context_id"`
+	Title             string    `json:"title"`
+	ContextRevision   int64     `json:"context_revision"`
+	UnknownHolds      int64     `json:"unknown_holds"`
+	UnknownHeldMicros string    `json:"unknown_held_micros"`
+	QuarantinedChecks int64     `json:"quarantined_checks"`
+}
+type SessionHealth struct {
+	UnlistedUnknownHolds      int64  `json:"unlisted_unknown_holds"`
+	UnlistedUnknownHeldMicros string `json:"unlisted_unknown_held_micros"`
+	UnlistedQuarantinedChecks int64  `json:"unlisted_quarantined_checks"`
+	CheckRecoveryPending      int64  `json:"check_recovery_pending"`
+	ChecksFault               string `json:"checks_fault"`
 }
 type SessionListResult struct {
-	Rows          []SessionRow `json:"rows"`
-	ThroughSeq    int64        `json:"through_seq"`
-	NextAgentID   uuid.UUID    `json:"next_agent_id,omitzero"`
-	NextContextID uuid.UUID    `json:"next_context_id,omitzero"`
+	Rows          []SessionRow  `json:"rows"`
+	Health        SessionHealth `json:"health"`
+	ThroughSeq    int64         `json:"through_seq"`
+	NextAgentID   uuid.UUID     `json:"next_agent_id,omitzero"`
+	NextContextID uuid.UUID     `json:"next_context_id,omitzero"`
 }
 type MutationResult struct {
 	RequestID             uuid.UUID `json:"request_id"`

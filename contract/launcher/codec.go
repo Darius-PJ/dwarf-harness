@@ -398,6 +398,15 @@ func validateValue(value any) error {
 		if p.Limit < 1 || p.Limit > MaxPageRows || (p.AfterAgentID == (uuid.UUID{})) != (p.AfterContextID == (uuid.UUID{})) || (p.AfterAgentID != (uuid.UUID{})) != (p.ThroughSeq != nil) {
 			return ErrProtocol
 		}
+	case SessionRow:
+		if !agentName(p.AgentName) || !validHolds(p.UnknownHolds, p.UnknownHeldMicros) || p.QuarantinedChecks < 0 {
+			return ErrProtocol
+		}
+	case SessionHealth:
+		if !validHolds(p.UnlistedUnknownHolds, p.UnlistedUnknownHeldMicros) || p.UnlistedQuarantinedChecks < 0 || p.CheckRecoveryPending < 0 ||
+			!slices.Contains([]string{"", "checks_recording_failed", "check_state_unknown"}, p.ChecksFault) {
+			return ErrProtocol
+		}
 	case SessionListResult:
 		if len(p.Rows) > MaxPageRows || (p.NextAgentID == (uuid.UUID{})) != (p.NextContextID == (uuid.UUID{})) {
 			return ErrProtocol
@@ -556,6 +565,37 @@ func validateValue(value any) error {
 		}
 	}
 	return nil
+}
+
+func validHolds(count int64, micros string) bool {
+	if count < 0 || micros == "" || len(micros) > 38 || count == 0 && micros != "0" || len(micros) > 1 && micros[0] == '0' {
+		return false
+	}
+	for _, c := range micros {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// The registered agent directory basename, never a path.
+func agentName(name string) bool {
+	if len(name) == 0 || len(name) > 128 {
+		return false
+	}
+	for i, c := range name {
+		alnum := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+		if !alnum && (i == 0 || c != '_' && c != '-') {
+			return false
+		}
+	}
+	upper := strings.ToUpper(name)
+	switch upper {
+	case "CON", "PRN", "AUX", "NUL":
+		return false
+	}
+	return !(len(upper) == 4 && (upper[:3] == "COM" || upper[:3] == "LPT") && upper[3] >= '1' && upper[3] <= '9')
 }
 
 func eventDataType(kind string) (reflect.Type, string) {

@@ -149,7 +149,7 @@ func TestExportRealOwnerTerminalPrivacyAndExclusivity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	view := resident.Open(sessions)
+	view := resident.Open(sessions.Rows)
 	snapshot, err := view.Snapshot(ctx)
 	if err != nil {
 		t.Fatal(err)

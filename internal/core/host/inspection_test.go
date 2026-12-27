@@ -118,10 +118,11 @@ func TestInspectionConnectionIsolationAndTerminal(t *testing.T) {
 		t.Fatal(failure)
 	}
 	a, b := inspectionClient(t, h, root), inspectionClient(t, h, root)
-	views, err := a.Sessions(ctx)
+	list, err := a.Sessions(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	views := list.Rows
 	view := b.Open(views)
 	defer view.Close()
 	const sentinel = "private-inspection-sentinel.txt"
@@ -251,11 +252,11 @@ func TestInspectionConnectionIsolationAndTerminal(t *testing.T) {
 	// A permanently stopped event pump must not block explicit owner reads.
 	var output bytes.Buffer
 	input := strings.NewReader("/timeline\n/more\n/more\n/diagnostic on\n/timeline\n/diagnostic off\n/diagnostic status\n/timeline {\"from\":\"private-input-sentinel\"}\n/diagnostic status\n/send {\"operation\":\"inspect.diagnostic\",\"arguments\":{\"enabled\":true}}\n/timeline {\"agent_id\":\"all\"}\n")
-	sessionRows, err := reconnected.Sessions(ctx)
+	sessions, err := reconnected.Sessions(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sessionView := reconnected.Open(sessionRows)
+	sessionView := reconnected.Open(sessions.Rows)
 	err = terminal.Run(ctx, terminal.Config{Connection: terminal.Connection{Inspector: reconnected, HostID: reconnected.Welcome.HostID, Agents: []terminal.Agent{{AgentID: views[0].AgentID, SessionID: views[0].SessionID, Session: stoppedInspectionPump{sessionView}, Contexts: []terminal.Context{{ContextID: binding.ContextID, Title: terminal.GeneralTitle}}}}, Done: reconnected.Done(), Err: reconnected.Err, Close: reconnected.Close}, Input: input, Output: &output})
 	if err != nil {
 		t.Fatal(err)

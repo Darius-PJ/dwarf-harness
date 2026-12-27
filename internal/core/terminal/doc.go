@@ -20,10 +20,20 @@
 // file is generated or imported, and managed starts need no --settings.
 //
 // Run serves the given Sessions. Plain text sends message.send to the
-// selected context with fresh command and turn IDs; /context <agent>
-// <context>, /status <turn>, /final <turn>, /cancel <turn>, /service [agent],
-// /outages, /send <command JSON>, /reconnect, /shutdown and /quit are the commands; any
-// other /command refuses locally. /send decodes one strict schema-1 command
+// selected context with fresh command and turn IDs. /context takes an agent
+// and context UUID pair or AGENT/TITLE. Agent names ignore case; the entire
+// title after the first slash matches exactly. Duplicate titles have stable
+// (1), (2), ... suffixes assigned in context-ID order. Names, aliases and IDs
+// have no priority over each other; ambiguous selections send nothing.
+// /service accepts an optional agent name or UUID.
+//
+// /status, /final and /cancel take a turn UUID or AGENT/TITLE, defaulting
+// to the selected context. Without a turn ID they bind the observed running
+// turn at input, never a later selection or a recovery-pending turn. With no
+// running turn /cancel refuses; /status and /final use the latest observed
+// ending or, if none, request a snapshot and offer an explicit follow-up.
+// /outages, /send <command JSON>, /reconnect, /shutdown and /quit also work.
+// /send decodes one strict schema-1 command
 // (DecodeCommand) whose JSON escapes carry multiline text and artifact
 // references; nothing is shell-evaluated. It accepts expected only on
 // message.send, turn.cancel and promotion.request, and passes it unchanged.

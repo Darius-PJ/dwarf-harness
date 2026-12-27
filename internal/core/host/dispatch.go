@@ -136,14 +136,11 @@ func nativePrincipal(p launcher.Principal) ledger.LauncherPrincipal {
 	return out
 }
 
-func (c *connection) sessionRows() (agents.LauncherSessions, error) {
-	return c.host.composition.Service.LauncherSessions(c.ctx)
-}
 func (c *connection) sessionView(r launcher.Request) (session.Session, error) {
 	if r.Binding == nil || r.Binding.ColonyID != c.host.Status().ColonyID {
 		return nil, agents.ErrNotBound
 	}
-	page, err := c.sessionRows()
+	page, err := c.host.composition.Service.LauncherSessions(c.ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -252,7 +249,7 @@ func (c *connection) dispatchSession(r launcher.Request) {
 
 func (c *connection) listSessions(r launcher.Request) {
 	a := r.Arguments.(launcher.SessionList)
-	page, err := c.sessionRows()
+	page, err := c.host.composition.Service.LauncherSessionList(c.ctx)
 	if err != nil {
 		c.respondError(r, refusalCode(err), nil, err)
 		return
@@ -261,7 +258,11 @@ func (c *connection) listSessions(r launcher.Request) {
 		c.respond(r, launcher.StalePage, nil)
 		return
 	}
-	out := launcher.SessionListResult{Rows: []launcher.SessionRow{}, ThroughSeq: int64(page.Through)}
+	out := launcher.SessionListResult{
+		Rows:       []launcher.SessionRow{},
+		ThroughSeq: int64(page.Through),
+		Health:     launcher.SessionHealth(page.Health),
+	}
 	for _, row := range page.Rows {
 		o := row.Origin
 		if a.AfterAgentID != (uuid.UUID{}) && (o.AgentID.String() < a.AfterAgentID.String() || o.AgentID == a.AfterAgentID && o.ContextID.String() <= a.AfterContextID.String()) {
@@ -272,7 +273,11 @@ func (c *connection) listSessions(r launcher.Request) {
 			out.NextAgentID, out.NextContextID = last.AgentID, last.ContextID
 			break
 		}
-		out.Rows = append(out.Rows, launcher.SessionRow{AgentID: o.AgentID, SessionID: o.SessionID, ContextID: o.ContextID, Title: row.Title, ContextRevision: int64(row.Revision)})
+		out.Rows = append(out.Rows, launcher.SessionRow{
+			AgentID: o.AgentID, AgentName: row.AgentName, SessionID: o.SessionID, ContextID: o.ContextID,
+			Title: row.Title, ContextRevision: int64(row.Revision),
+			UnknownHolds: row.UnknownHolds, UnknownHeldMicros: row.UnknownHeldMicros, QuarantinedChecks: row.QuarantinedChecks,
+		})
 	}
 	c.respond(r, launcher.OK, out)
 }

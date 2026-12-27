@@ -114,7 +114,17 @@ func TestRoundTrip(t *testing.T) {
 		{"host.status", HostStatus{}, status, ""},
 		{"host.watch", HostWatch{2}, status, ""},
 		{"host.shutdown", HostShutdown{}, HostStatusResult{HostID: testID(3), ColonyID: testID(2), State: "quiescing", LifecycleRevision: 4}, "host"},
-		{"session.list", SessionList{Limit: 128}, SessionListResult{Rows: []SessionRow{{testID(4), testID(5), testID(6), "Synthetic", 1}}, ThroughSeq: 10}, ""},
+		{"session.list", SessionList{Limit: 128}, SessionListResult{
+			Rows: []SessionRow{{
+				AgentID: testID(4), AgentName: "Scout", SessionID: testID(5), ContextID: testID(6), Title: "Synthetic", ContextRevision: 1,
+				UnknownHolds: 2, UnknownHeldMicros: "18446744073709551614", QuarantinedChecks: 1,
+			}},
+			Health: SessionHealth{
+				UnlistedUnknownHolds: 1, UnlistedUnknownHeldMicros: "325", UnlistedQuarantinedChecks: 3,
+				CheckRecoveryPending: 4, ChecksFault: "checks_recording_failed",
+			},
+			ThroughSeq: 10,
+		}, ""},
 		{"message.send", MessageSend{testID(8), "hello", []ArtifactRef{{10, digest, 5}}}, mutation, "context"},
 		{"turn.cancel", TurnCancel{testID(8)}, mutation, "continuation"},
 		{"promotion.request", PromotionRequest{WorkspaceID: testID(10), Head: testID(11)}, mutation, "context"},

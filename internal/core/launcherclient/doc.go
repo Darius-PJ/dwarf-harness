@@ -35,6 +35,10 @@
 // the executable from the response code and bounded typed detail, never from
 // raw transport or host errors.
 //
+// Sessions returns all enabled rows at one ledger height, with the health
+// reported by the final page. A stale page discards the whole attempt before
+// restarting; a failed listing returns no partial result.
+//
 // Snapshot collects all whole-row response parts in the existing pending call.
 // The decoder checks part order, one common height and row/view consistency.
 // Conversion checks the bound agent/session and frozen last-turn payload's ID,

@@ -93,11 +93,11 @@ func TestMidTurnChecksTerminal(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(fixture.Root, "validation", "runs", "m"+second.RunID.String())); err != nil {
 		t.Fatal("failed run was released instead of retained:", err)
 	}
-	rows, err := view.client.Sessions(ctx)
+	list, err := view.client.Sessions(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	remote := view.client.Open(rows)
+	remote := view.client.Open(list.Rows)
 	status, err := remote.Do(ctx, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: setting.ContextID, Operation: "turn.status", Arguments: session.TurnStatus{TurnID: started.TurnID}})
 	if err != nil {
 		t.Fatal(err)

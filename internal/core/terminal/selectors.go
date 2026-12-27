@@ -1,0 +1,290 @@
+package terminal
+
+import (
+	"bytes"
+	"fmt"
+	"slices"
+	"strings"
+	"unicode"
+	"uuid"
+
+	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
+)
+
+type titleKey struct {
+	agent uuid.UUID
+	title string
+}
+
+// Assign duplicate numbers in context-ID order, without changing the initial
+// selection. A reconnect never reuses the number of a disabled context.
+func (r *runner) indexTitles(a *Agent) {
+	if r.titleRanks == nil {
+		r.titleRanks = make(map[titleKey]map[uuid.UUID]int)
+	}
+	contexts := slices.Clone(a.Contexts)
+	slices.SortFunc(contexts, func(a, b Context) int { return bytes.Compare(a.ContextID[:], b.ContextID[:]) })
+	for _, c := range contexts {
+		key := titleKey{a.AgentID, c.Title}
+		ranks := r.titleRanks[key]
+		if ranks == nil {
+			ranks = make(map[uuid.UUID]int)
+			r.titleRanks[key] = ranks
+		}
+		if ranks[c.ContextID] == 0 {
+			ranks[c.ContextID] = len(ranks) + 1
+		}
+	}
+}
+
+func (r *runner) displayTitle(ids lineIDs) string {
+	title := r.titles[ids.context]
+	ranks := r.titleRanks[titleKey{ids.agent, title}]
+	if len(ranks) > 1 {
+		return fmt.Sprintf("%s (%d)", title, ranks[ids.context])
+	}
+	return title
+}
+
+// Matches are entities, not spellings: an ID and a name for the same thing
+// count once. Choices are always enabled contexts, even for an agent lookup.
+type selectorResult struct {
+	matches   []lineIDs
+	choices   []lineIDs
+	malformed bool
+}
+
+func (r *runner) resolveAgent(token string) selectorResult {
+	var result selectorResult
+	var all []lineIDs
+	for _, a := range r.connection.Agents {
+		match := token != "" && (strings.EqualFold(a.Name, token) || a.AgentID.String() == token)
+		if match {
+			result.matches = append(result.matches, lineIDs{agent: a.AgentID})
+		}
+		for _, c := range a.Contexts {
+			ids := lineIDs{agent: a.AgentID, context: c.ContextID}
+			all = append(all, ids)
+			if match {
+				result.choices = append(result.choices, ids)
+			}
+		}
+	}
+	if len(result.matches) == 0 {
+		result.choices = all
+	}
+	return result
+}
+
+func (r *runner) resolveService(fields []string) selectorResult {
+	if len(fields) != 1 {
+		return selectorResult{malformed: true}
+	}
+	token := fields[0]
+	result := r.resolveAgent(token)
+	if id, ok := parseID(token); ok {
+		// Service status by full ID also works outside the enabled set.
+		if r.agents[id] == nil {
+			result.matches = append(result.matches, lineIDs{agent: id})
+		}
+	}
+	return result
+}
+
+func (r *runner) resolveContext(command, rest string, fields []string) selectorResult {
+	agent, title, slash := strings.Cut(strings.TrimLeftFunc(rest, unicode.IsSpace), "/")
+	if !slash {
+		a, okAgent := parseFieldID(fields, 0, 2)
+		c, okContext := parseFieldID(fields, 1, 2)
+		if command != "/context" || !okAgent || !okContext || r.owners[c] != a {
+			// A bare agent is not a context, even if it has only one title.
+			choices := r.resolveAgent(strings.TrimSpace(rest)).choices
+			return selectorResult{malformed: true, choices: choices}
+		}
+		agent, title = fields[0], fields[1]
+	}
+	result := r.resolveAgent(agent)
+	if agent == "" || title == "" || strings.IndexFunc(agent, unicode.IsSpace) >= 0 {
+		return selectorResult{malformed: true, choices: result.choices}
+	}
+	if len(result.matches) != 1 {
+		return result
+	}
+	result.matches = nil
+	for _, ids := range result.choices {
+		if title == r.titles[ids.context] || title == r.displayTitle(ids) || title == ids.context.String() {
+			result.matches = append(result.matches, ids)
+		}
+	}
+	if len(result.matches) > 1 {
+		result.choices = result.matches
+	}
+	return result
+}
+
+func (r *runner) selection(command string, result selectorResult) (lineIDs, bool) {
+	if result.malformed {
+		text := command + " needs one turn UUID"
+		switch command {
+		case "/context":
+			text = "/context needs an enabled agent UUID and one of its context UUIDs"
+		case "/service":
+			text = "/service needs at most one agent UUID"
+		}
+		r.say(lineIDs{}, "refused:", text)
+		return lineIDs{}, false
+	}
+	if len(result.matches) == 1 {
+		return result.matches[0], true
+	}
+	reason := " no matching name"
+	if len(result.matches) > 1 {
+		reason = " ambiguous name"
+	}
+	r.say(lineIDs{}, "refused:", command+reason)
+	for _, ids := range result.choices {
+		title := strings.ReplaceAll(r.displayTitle(ids), "\n", `\n`)
+		r.say(ids, "choice", r.agents[ids.agent].Name+"/"+title)
+	}
+	return lineIDs{}, false
+}
+
+// Settled turns leave the live-text map. Remember the latest ending by
+// record order, not by the order in which status replies arrive.
+type turnEnding struct {
+	turn     uuid.UUID
+	sequence uint64
+}
+
+func (r *runner) rememberEnding(ids lineIDs, sequence uint64) {
+	r.origins[ids.turn] = ids
+	if sequence <= r.latest[ids.context].sequence {
+		return
+	}
+	if r.latest == nil {
+		r.latest = make(map[uuid.UUID]turnEnding)
+	}
+	r.latest[ids.context] = turnEnding{ids.turn, sequence}
+}
+
+func (r *runner) observeView(ids lineIDs, view session.TurnView) {
+	ids.turn = view.TurnID
+	if view.Result != nil {
+		r.rememberEnding(ids, uint64(view.Result.EndingSequence))
+	}
+	if t := r.turns[ids.turn]; t != nil && view.OwnerVersion >= t.ownerVersion {
+		t.ownerVersion = view.OwnerVersion
+		if view.State == "recovery_pending" {
+			delete(r.turns, ids.turn)
+			r.resumeInput()
+		}
+	}
+}
+
+// The same tracked turns govern Ctrl-C and shorthand. A delayed start event
+// cannot revive a turn already known to have ended.
+func (r *runner) activeTurn(contextID uuid.UUID) (*turnState, bool) {
+	var active *turnState
+	for _, t := range r.turns {
+		if t.ids.context != contextID || t.ended || t.bound != 0 && t.bound <= r.latest[contextID].sequence {
+			continue
+		}
+		if active != nil {
+			return nil, false
+		}
+		active = t
+	}
+	return active, true
+}
+
+func (r *runner) turnCommand(name, rest string, fields []string) {
+	ids := r.selected
+	turn, explicit := parseFieldID(fields, 0, 1)
+	if explicit {
+		if origin, known := r.origins[turn]; known {
+			ids = origin
+		}
+		ids.turn = turn
+	} else if len(fields) != 0 {
+		var ok bool
+		ids, ok = r.selection(name, r.resolveContext(name, rest, fields))
+		if !ok {
+			return
+		}
+	}
+	if !r.enabled(ids) {
+		return
+	}
+	if !explicit {
+		active, consistent := r.activeTurn(ids.context)
+		switch {
+		case !consistent:
+			r.say(ids, "refused:", name+" multiple running turns observed; use a turn UUID")
+			return
+		case active != nil:
+			ids.turn = active.ids.turn
+		case name == "/cancel":
+			next := "/status"
+			if len(fields) != 0 {
+				next += " " + strings.TrimLeftFunc(rest, unicode.IsSpace)
+			}
+			r.say(ids, "refused:", "/cancel no running turn observed; next: "+next)
+			return
+		default:
+			ids.turn = r.latest[ids.context].turn
+		}
+	}
+	if name == "/cancel" {
+		r.prepare(ids, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "turn.cancel", Arguments: session.TurnCancel{TurnID: ids.turn}})
+		return
+	}
+	command := session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "turn.status", Arguments: session.TurnStatus{TurnID: ids.turn}}
+	r.pending = append(r.pending, job{ids: ids, final: name == "/final", refreshTurn: ids.turn == (uuid.UUID{}), command: command})
+}
+
+// With no target at acceptance, the worker may discover one, not act on it.
+// Report that snapshot's subject, not a turn from a later event or selection.
+func (r *runner) refreshedTurn(j job, snapshot session.Snapshot) {
+	for _, row := range snapshot.Contexts {
+		if row.AgentID != j.ids.agent || row.ContextID != j.ids.context {
+			continue
+		}
+		ids := j.ids
+		var pending session.TurnView
+		for _, v := range row.View.Turns {
+			if v.State == "recovery_pending" {
+				if v.BoundSequence > pending.BoundSequence {
+					pending = v
+				}
+				continue
+			}
+			if ids.turn != (uuid.UUID{}) {
+				r.say(ids, "refused:", "multiple running turns observed; use a turn UUID")
+				return
+			}
+			ids.turn = v.TurnID
+		}
+		if last := row.LastTurn; last != nil {
+			r.rememberEnding(lineIDs{agent: ids.agent, context: ids.context, turn: last.TurnID}, last.Sequence)
+			if ids.turn == (uuid.UUID{}) {
+				ids.turn = last.TurnID
+			}
+		}
+		state := ""
+		if ids.turn == (uuid.UUID{}) {
+			if pending.TurnID == (uuid.UUID{}) {
+				r.say(ids, "status", "no turn observed")
+				return
+			}
+			ids.turn, state = pending.TurnID, "recovery pending; "
+		}
+		r.origins[ids.turn] = ids
+		next := "/status"
+		if j.final {
+			next = "/final"
+		}
+		r.say(ids, "status", fmt.Sprintf("%sturn=%s; next: %s %s", state, ids.turn, next, ids.turn))
+		return
+	}
+	r.cause(j.ids, "selection_unavailable", "")
+}

@@ -125,6 +125,14 @@
 // a session binding. Every session row requires its binding. session.list is
 // computed from the host's current enabled set on each call, returning only
 // configured rows the principal is authorized to see. It creates no context.
+// Each row includes the registered agent basename, count and maximum held
+// micros for unknown outcomes, and quarantined checks. Live reservations
+// awaiting a result in this host are not unknown outcomes. Required health
+// gives the same totals for origins outside the enabled set, pending check
+// recovery count and checks_fault (empty, checks_recording_failed or
+// check_state_unknown). Counts are nonnegative; micros are canonical decimal
+// strings of at most 38 digits, "0" for no holds. Health covers the whole
+// list on each page and may change without a new ledger record.
 //
 // The following argument/result table uses the explicit structs in types.go.
 // With code=ok the listed result is required. Other refusal codes may omit the

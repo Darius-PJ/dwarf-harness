@@ -60,7 +60,8 @@ func TestInspectionRetainedOutputRPC(t *testing.T) {
 	}
 	client := inspectionClient(t, h, root)
 	defer client.Close()
-	views, err := client.Sessions(ctx)
+	list, err := client.Sessions(ctx)
+	views := list.Rows
 	if err != nil || len(views) != 1 {
 		t.Fatalf("fixture sessions: %v", err)
 	}

@@ -426,12 +426,12 @@ func dialTerminalClient(ctx context.Context, fixture agents.TerminalHostFixture)
 		client.Close()
 		return nil, nil, nil, err
 	}
-	rows, err := client.Sessions(ctx)
+	list, err := client.Sessions(ctx)
 	if err != nil {
 		client.Close()
 		return nil, nil, nil, err
 	}
-	return client, transport, rows, nil
+	return client, transport, list.Rows, nil
 }
 
 func terminalCode(err error) string {
@@ -484,7 +484,7 @@ func openTerminalView(t *testing.T, ctx context.Context, fixture agents.Terminal
 	if gap {
 		view = &futureTerminalCursor{Session: view}
 	}
-	a := terminal.Agent{AgentID: rows[0].AgentID, SessionID: rows[0].SessionID, Session: view}
+	a := terminal.Agent{AgentID: rows[0].AgentID, Name: rows[0].AgentName, SessionID: rows[0].SessionID, Session: view}
 	for _, row := range rows {
 		a.Contexts = append(a.Contexts, terminal.Context{ContextID: row.ContextID, Title: row.Title})
 	}
@@ -520,7 +520,7 @@ func openTerminalView(t *testing.T, ctx context.Context, fixture agents.Terminal
 		if err != nil {
 			return terminal.Connection{}, err
 		}
-		a := terminal.Agent{AgentID: rows[0].AgentID, SessionID: rows[0].SessionID, Session: next.Open(rows)}
+		a := terminal.Agent{AgentID: rows[0].AgentID, Name: rows[0].AgentName, SessionID: rows[0].SessionID, Session: next.Open(rows)}
 		for _, row := range rows {
 			a.Contexts = append(a.Contexts, terminal.Context{ContextID: row.ContextID, Title: row.Title})
 		}
@@ -719,12 +719,12 @@ func TestTerminalReconnectAndRestart(t *testing.T) {
 	terminalChunk(t, ctx, streamA, h, "A before drop\n")
 	from := h.wait(t, 0, labelA, "live (provisional): A before drop")
 
-	rows, err := h.client.Sessions(ctx)
+	list, err := h.client.Sessions(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var revision int64
-	for _, row := range rows {
+	for _, row := range list.Rows {
 		if row.ContextID == second.ContextID {
 			revision = row.ContextRevision
 		}
@@ -830,11 +830,11 @@ func TestTerminalReconnectAndRestart(t *testing.T) {
 	h.mu.Lock()
 	client := h.client
 	h.mu.Unlock()
-	rows, err = client.Sessions(ctx)
+	list, err = client.Sessions(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	view := client.Open(rows)
+	view := client.Open(list.Rows)
 	result, err := view.Do(ctx, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: first.ContextID, Operation: "turn.status", Arguments: session.TurnStatus{TurnID: turnB}})
 	view.Close()
 	state, ok := result.Data.(session.TurnView)

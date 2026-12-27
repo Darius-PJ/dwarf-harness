@@ -22,6 +22,7 @@ import (
 // Agent is one registered agent's Session and the contexts the host enabled.
 type Agent struct {
 	AgentID   uuid.UUID
+	Name      string
 	SessionID uuid.UUID
 	Session   session.Session
 	Contexts  []Context
@@ -83,7 +84,9 @@ type runner struct {
 	agents               map[uuid.UUID]*Agent
 	owners               map[uuid.UUID]uuid.UUID
 	titles               map[uuid.UUID]string
+	titleRanks           map[titleKey]map[uuid.UUID]int
 	selected             lineIDs
+	latest               map[uuid.UUID]turnEnding
 	turns                map[uuid.UUID]*turnState
 	origins              map[uuid.UUID]lineIDs
 	finalPrinted         map[uuid.UUID]bool // Retained across reconnects, released when Run ends.
@@ -135,15 +138,17 @@ type reconnectAnswer struct {
 }
 
 type turnState struct {
-	ids        lineIDs
-	live       []byte
-	shown      int
-	liveDone   bool
-	ended      bool
-	outcome    string
-	finalAsked bool
-	host       uuid.UUID
-	liveEpoch  uint64
+	ids          lineIDs
+	bound        uint64
+	ownerVersion int64
+	live         []byte
+	shown        int
+	liveDone     bool
+	ended        bool
+	outcome      string
+	finalAsked   bool
+	host         uuid.UUID
+	liveEpoch    uint64
 }
 
 type promotionTracking struct {
@@ -165,8 +170,8 @@ type eventCursor struct {
 }
 
 type finalAnswer struct {
-	state, text string
-	finished    bool
+	view session.TurnView
+	text string
 }
 
 type outageJoin struct {
@@ -186,6 +191,7 @@ type job struct {
 	ids              lineIDs
 	notice           session.Event
 	final            bool
+	refreshTurn      bool
 	connection       *connectionState
 	reconnect        bool
 	cursors          map[cursorKey]eventCursor
@@ -207,7 +213,10 @@ const liveLineBytes = 160
 // detaches every view. Output is written by one goroutine in arrival order.
 // Interactive mutations read their expectation before entering the worker queue.
 func Run(ctx context.Context, cfg Config) error {
-	r := &runner{cfg: cfg, notes: make(chan posted), jobs: make(chan *job), resume: make(chan struct{}, 1), turns: map[uuid.UUID]*turnState{}, origins: map[uuid.UUID]lineIDs{}, cursors: map[cursorKey]eventCursor{}}
+	r := &runner{
+		cfg: cfg, notes: make(chan posted), jobs: make(chan *job), resume: make(chan struct{}, 1),
+		turns: map[uuid.UUID]*turnState{}, origins: map[uuid.UUID]lineIDs{}, cursors: map[cursorKey]eventCursor{},
+	}
 	if cfg.Input == nil || cfg.Output == nil || !r.bind(cfg.Connection) {
 		closeConnection(cfg.Connection)
 		return ErrConfig
@@ -326,6 +335,9 @@ func (r *runner) bind(connection Connection) bool {
 		return false
 	}
 	r.agents, r.owners, r.titles = agents, owners, titles
+	for _, a := range agents {
+		r.indexTitles(a)
+	}
 	return true
 }
 
@@ -450,12 +462,10 @@ func (r *runner) snapshot(a *Agent, snapshot session.Snapshot) {
 			listed[turn.TurnID] = true
 			turnIDs := lineIDs{agent: row.AgentID, context: row.ContextID, turn: turn.TurnID}
 			r.turnView(turnIDs, turn)
-			r.origins[turn.TurnID] = turnIDs
 			if turn.State == "recovery_pending" {
-				delete(r.turns, turn.TurnID)
-				r.resumeInput()
+				r.origins[turn.TurnID] = turnIDs
 			} else {
-				r.track(turnIDs)
+				r.track(turnIDs, turn.BoundSequence, turn.OwnerVersion)
 				if t := r.turns[turn.TurnID]; t != nil && turn.Result != nil {
 					t.ended, t.outcome = true, turn.Result.Outcome
 					r.settle(t)
@@ -465,7 +475,7 @@ func (r *runner) snapshot(a *Agent, snapshot session.Snapshot) {
 		if last := row.LastTurn; last != nil {
 			listed[last.TurnID] = true
 			turnIDs := lineIDs{agent: row.AgentID, context: row.ContextID, turn: last.TurnID}
-			r.origins[last.TurnID] = turnIDs
+			r.rememberEnding(turnIDs, last.Sequence)
 			v := last.Result
 			r.say(turnIDs, "last-result", fmt.Sprintf("turn=%s sequence=%d outcome=%s reason=%s model_calls=%d tool_dispatches=%d; next: /final %s", last.TurnID, last.Sequence, v.Outcome, v.Reason, v.ModelCalls, v.ToolDispatches, last.TurnID))
 			if t := r.turns[last.TurnID]; t != nil {
@@ -673,7 +683,7 @@ func (r *runner) input(in input) {
 	switch {
 	case in.tooLarge:
 		r.say(lineIDs{}, "refused:", "input line exceeds 2 MiB")
-	case in.eof && !r.disconnected && r.cfg.Interactive && r.activeSelected() != nil:
+	case in.eof && !r.disconnected && r.cfg.Interactive && r.activeSelected():
 		r.paused = true
 		r.say(lineIDs{}, "input", "ended while the selected turn is active; reading resumes when it ends (/quit leaves)")
 	case in.eof:
@@ -732,42 +742,22 @@ func (r *runner) line(line string) {
 		r.shutting = true
 		r.pending = append(r.pending, job{command: session.Command{Operation: "host.shutdown"}})
 	case "/context":
-		agent, okAgent := parseFieldID(fields, 0, 2)
-		contextID, okContext := parseFieldID(fields, 1, 2)
-		if !okAgent || !okContext || r.owners[contextID] != agent {
-			r.say(lineIDs{}, "refused:", "/context needs an enabled agent UUID and one of its context UUIDs")
-			return
-		}
-		r.selected = lineIDs{agent: agent, context: contextID}
-		r.say(r.selected, "selected", r.titles[contextID])
-	case "/status", "/cancel", "/final":
-		turn, ok := parseFieldID(fields, 0, 1)
+		ids, ok := r.selection(name, r.resolveContext(name, rest, fields))
 		if !ok {
-			r.say(lineIDs{}, "refused:", name+" needs one turn UUID")
 			return
 		}
-		ids := r.selected
-		if origin, known := r.origins[turn]; known {
-			ids = origin
-		}
-		ids.turn = turn
-		if !r.enabled(ids) {
-			return
-		}
-		if name == "/status" || name == "/final" {
-			r.pending = append(r.pending, job{ids: ids, final: name == "/final", command: session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "turn.status", Arguments: session.TurnStatus{TurnID: turn}}})
-		} else {
-			r.prepare(ids, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "turn.cancel", Arguments: session.TurnCancel{TurnID: turn}})
-		}
+		r.selected = ids
+		r.say(ids, "selected", r.titles[ids.context])
+	case "/status", "/cancel", "/final":
+		r.turnCommand(name, rest, fields)
 	case "/service":
 		q := session.ServiceStatus{}
 		if len(fields) != 0 {
-			id, ok := parseFieldID(fields, 0, 1)
+			ids, ok := r.selection(name, r.resolveService(fields))
 			if !ok {
-				r.say(lineIDs{}, "refused:", "/service needs at most one agent UUID")
 				return
 			}
-			q.AgentID = id
+			q.AgentID = ids.agent
 		}
 		r.queue(r.selected, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: r.selected.context, Operation: "service.status", Arguments: q})
 	case "/outages":
@@ -826,8 +816,12 @@ func (r *runner) prepare(ids lineIDs, command session.Command) {
 	}
 	switch view := result.Data.(type) {
 	case session.ContextView:
+		for _, turn := range view.Turns {
+			r.observeView(ids, turn)
+		}
 		command.Expected = &session.ExpectedEntity{Kind: "context", ID: ids.context, Revision: int64(view.Revision)}
 	case session.TurnView:
+		r.observeView(ids, view)
 		command.Expected = &session.ExpectedEntity{Kind: "continuation", ID: ids.turn, Revision: view.OwnerVersion}
 	default:
 		r.say(ids, "refused:", command.Operation+" "+r.describe(ErrConfig))
@@ -986,19 +980,20 @@ func (r *runner) worker() {
 				err = j.connection.Shutdown(ctx, func(state string) { r.post(j.connection, func() { r.say(lineIDs{}, "host", state) }) })
 			} else if j.session == nil {
 				err = ErrConfig
+			} else if j.refreshTurn {
+				result.Data, err = j.session.Snapshot(ctx)
 			} else if _, ok := j.command.Arguments.(session.ServiceOutages); ok {
 				result, err = collectServiceOutages(ctx, j.session, j.command)
 			} else {
 				result, err = j.session.Do(ctx, j.command)
 			}
-			if j.final && err == nil {
+			if j.final && !j.refreshTurn && err == nil {
 				view, ok := result.Data.(session.TurnView)
 				if !ok {
 					err = ErrConfig
 				} else {
-					answer := finalAnswer{state: view.State}
+					answer := finalAnswer{view: view}
 					if view.Result != nil && view.Result.Outcome == "finished" {
-						answer.finished = true
 						answer.text, err = j.session.FinalText(ctx, j.ids.turn)
 					}
 					result.Data = answer
@@ -1203,11 +1198,14 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 	case session.PromotionResult:
 		r.say(j.ids, "command", fmt.Sprintf("promotion.cancel %s request=%s", v.Outcome, v.RequestID))
 		r.showPromotion(j.ids, v.View, false)
+	case session.Snapshot:
+		r.refreshedTurn(j, v)
 	case finalAnswer:
-		if v.finished {
+		r.observeView(j.ids, v.view)
+		if v.view.Result != nil && v.view.Result.Outcome == "finished" {
 			r.say(j.ids, "final (durable):", v.text)
 		} else {
-			r.say(j.ids, "final (durable)", "none: state="+v.state)
+			r.say(j.ids, "final (durable)", "none: state="+v.view.State)
 		}
 	case session.ValidationView:
 		r.writeService(renderValidationView(j.ids, v))
@@ -1228,14 +1226,9 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 		}
 	case session.TurnView:
 		r.turnView(j.ids, v)
-		if t := r.turns[j.ids.turn]; t != nil {
-			if v.State == "recovery_pending" {
-				delete(r.turns, j.ids.turn)
-				r.resumeInput()
-			} else if v.Result != nil {
-				t.ended, t.outcome = true, v.Result.Outcome
-				r.settle(t)
-			}
+		if t := r.turns[j.ids.turn]; t != nil && v.Result != nil {
+			t.ended, t.outcome = true, v.Result.Outcome
+			r.settle(t)
 		}
 	case session.ContextView:
 		r.say(j.ids, "context", fmt.Sprintf("revision=%d turns=%d", v.Revision, len(v.Turns)))
@@ -1267,6 +1260,7 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 }
 
 func (r *runner) turnView(ids lineIDs, v session.TurnView) {
+	r.observeView(ids, v)
 	r.eligibilityView(ids, v.Eligibility)
 	if v.State == "recovery_pending" {
 		r.say(ids, "unresumable", fmt.Sprintf("recovery pending; saved_phase=%s wait_reason=%s owner_version=%d generation=%d; no resume is offered", v.SavedPhase, v.WaitReason, v.OwnerVersion, v.Generation))
@@ -1310,13 +1304,9 @@ func (r *runner) eligibilityTurn(ids lineIDs, kind string, turn ledger.Eligibili
 	r.say(ids, "first-action-"+kind, text)
 }
 
-func (r *runner) activeSelected() *turnState {
-	for _, t := range r.turns {
-		if t.ids.context == r.selected.context && !t.ended {
-			return t
-		}
-	}
-	return nil
+func (r *runner) activeSelected() bool {
+	t, consistent := r.activeTurn(r.selected.context)
+	return t != nil || !consistent
 }
 
 func (r *runner) interrupt() {
@@ -1325,7 +1315,12 @@ func (r *runner) interrupt() {
 		r.exit, r.forced = true, true
 		return
 	}
-	if t := r.activeSelected(); t != nil {
+	t, consistent := r.activeTurn(r.selected.context)
+	if !consistent {
+		r.say(r.selected, "refused:", "multiple running turns observed; use a turn UUID")
+		return
+	}
+	if t != nil {
 		r.say(t.ids, "interrupt", "cancellation requested")
 		r.prepare(t.ids, session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: t.ids.context, Operation: "turn.cancel", Arguments: session.TurnCancel{TurnID: t.ids.turn}})
 		return
@@ -1458,7 +1453,7 @@ func (r *runner) event(e session.Event) {
 		r.say(ids, "event", e.Type)
 		r.eligibilityView(ids, &v)
 	case ledger.RuntimeTurnBound:
-		r.track(ids)
+		r.track(ids, e.Sequence, 0)
 		r.say(ids, "event", e.Type+" "+e.TurnID.String())
 	case ledger.RuntimeToolStarted:
 		r.say(ids, "event", e.Type+" "+v.ToolName+" "+v.Operation)
@@ -1477,8 +1472,8 @@ func (r *runner) event(e session.Event) {
 		}
 		r.say(ids, "event", text)
 	case ledger.RuntimeTurnResult:
+		r.rememberEnding(ids, e.Sequence)
 		r.say(ids, "event", fmt.Sprintf("%s outcome=%s reason=%s model_calls=%d tool_dispatches=%d", e.Type, v.Outcome, v.Reason, v.ModelCalls, v.ToolDispatches))
-		r.origins[ids.turn] = ids
 		t := r.turns[ids.turn]
 		if t == nil && r.finalPrinted[ids.turn] {
 			return
@@ -1501,7 +1496,7 @@ func (r *runner) queueOutage(event session.Event, outage uuid.UUID) {
 }
 
 // track attaches live text once per turn; the turn keeps its bound IDs.
-func (r *runner) track(ids lineIDs) {
+func (r *runner) track(ids lineIDs, bound uint64, ownerVersion int64) {
 	r.origins[ids.turn] = ids
 	if r.agents[ids.agent] == nil || r.owners[ids.context] != ids.agent {
 		return
@@ -1509,7 +1504,7 @@ func (r *runner) track(ids lineIDs) {
 	if r.turns[ids.turn] != nil {
 		return
 	}
-	t := &turnState{ids: ids}
+	t := &turnState{ids: ids, bound: bound, ownerVersion: ownerVersion}
 	r.turns[ids.turn] = t
 	r.attachLive(t)
 }
@@ -1669,7 +1664,7 @@ func (r *runner) settle(t *turnState) {
 // resumeInput restarts paused interactive input once the selected context
 // has no active turn and that turn's answer is displayed.
 func (r *runner) resumeInput() {
-	if r.paused && r.activeSelected() == nil {
+	if r.paused && !r.activeSelected() {
 		r.paused = false
 		select {
 		case r.resume <- struct{}{}:

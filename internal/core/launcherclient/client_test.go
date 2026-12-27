@@ -42,7 +42,7 @@ func pipeClient(t *testing.T, respond func(launcher.Request) any) (*Client, laun
 		t.Fatal(err)
 	}
 	colony := uuid.NewV7()
-	row := launcher.SessionRow{AgentID: uuid.NewV7(), SessionID: uuid.NewV7(), ContextID: uuid.NewV7(), Title: "General work", ContextRevision: 1}
+	row := launcher.SessionRow{AgentID: uuid.NewV7(), AgentName: "Scout", SessionID: uuid.NewV7(), ContextID: uuid.NewV7(), Title: "General work", ContextRevision: 1, UnknownHeldMicros: "0"}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -153,7 +153,8 @@ func pipeClient(t *testing.T, respond func(launcher.Request) any) (*Client, laun
 
 func TestSessionsRestartsStalePage(t *testing.T) {
 	t.Parallel()
-	first := launcher.SessionRow{AgentID: uuid.NewV7(), SessionID: uuid.NewV7(), ContextID: uuid.NewV7(), Title: "First", ContextRevision: 1}
+	first := launcher.SessionRow{AgentID: uuid.NewV7(), AgentName: "Scout", SessionID: uuid.NewV7(), ContextID: uuid.NewV7(), Title: "First", ContextRevision: 1, UnknownHeldMicros: "0"}
+	health := launcher.SessionHealth{UnlistedUnknownHeldMicros: "0"}
 	second := first
 	second.ContextID, second.Title = uuid.NewV7(), "Second"
 	attempts := make(chan int, 6)
@@ -163,20 +164,20 @@ func TestSessionsRestartsStalePage(t *testing.T) {
 		if args.ThroughSeq == nil {
 			attempt++
 			attempts <- attempt
-			return launcher.SessionListResult{Rows: []launcher.SessionRow{first}, ThroughSeq: int64(attempt), NextAgentID: first.AgentID, NextContextID: first.ContextID}
+			return launcher.SessionListResult{Rows: []launcher.SessionRow{first}, Health: health, ThroughSeq: int64(attempt), NextAgentID: first.AgentID, NextContextID: first.ContextID}
 		}
 		if attempt != 3 {
 			return pipeReply{code: launcher.StalePage}
 		}
-		return launcher.SessionListResult{Rows: []launcher.SessionRow{second}, ThroughSeq: int64(attempt)}
+		return launcher.SessionListResult{Rows: []launcher.SessionRow{second}, Health: health, ThroughSeq: int64(attempt)}
 	})
-	rows, err := client.Sessions(context.Background())
-	if err != nil || !reflect.DeepEqual(rows, []launcher.SessionRow{first, second}) || len(attempts) != 3 {
-		t.Fatalf("restart retained a stale prefix or failed to finish: rows=%v attempts=%d err=%v", rows, len(attempts), err)
+	list, err := client.Sessions(context.Background())
+	if err != nil || !reflect.DeepEqual(list.Rows, []launcher.SessionRow{first, second}) || len(attempts) != 3 {
+		t.Fatalf("restart retained a stale prefix or failed to finish: rows=%v attempts=%d err=%v", list.Rows, len(attempts), err)
 	}
-	rows, err = client.Sessions(context.Background())
-	if !errors.Is(err, session.ErrServicePageStale) || len(rows) != 0 || len(attempts) != 6 {
-		t.Fatalf("unbounded or partial stale listing: rows=%v attempts=%d err=%v", rows, len(attempts), err)
+	list, err = client.Sessions(context.Background())
+	if !errors.Is(err, session.ErrServicePageStale) || len(list.Rows) != 0 || len(attempts) != 6 {
+		t.Fatalf("unbounded or partial stale listing: rows=%v attempts=%d err=%v", list.Rows, len(attempts), err)
 	}
 }
 

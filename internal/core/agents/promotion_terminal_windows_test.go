@@ -99,12 +99,12 @@ func promotionTerminalSend(t *testing.T, h *terminalView, contextID uuid.UUID, o
 	id := uuid.NewV7()
 	command := map[string]any{"schema": 1, "command_id": id, "context_id": contextID, "operation": operation, "arguments": arguments}
 	if operation == "promotion.request" {
-		rows, err := h.client.Sessions(h.ctx)
+		list, err := h.client.Sessions(h.ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		found := false
-		for _, row := range rows {
+		for _, row := range list.Rows {
 			if row.ContextID == contextID {
 				command["expected"] = map[string]any{"kind": "context", "id": contextID, "revision": row.ContextRevision}
 				found = true

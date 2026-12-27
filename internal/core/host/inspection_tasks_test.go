@@ -98,10 +98,11 @@ func TestInspectionTasksTerminal(t *testing.T) {
 	run := func(script string, stale bool) string {
 		t.Helper()
 		client := inspectionClient(t, h, root)
-		rows, err := client.Sessions(ctx)
+		list, err := client.Sessions(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
+		rows := list.Rows
 		var inspector terminal.Inspector = client
 		if stale {
 			inspector = taskCommitInspector{client, func() {

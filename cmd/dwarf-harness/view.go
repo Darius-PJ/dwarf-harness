@@ -131,19 +131,19 @@ func viewConnection(ctx context.Context, client *launcherclient.Client) (connect
 	var lines bytes.Buffer
 	stateObserver(&lines)(status)
 	printSummary(&lines, status.Startup)
-	rows, err := client.Sessions(ctx)
+	list, err := client.Sessions(ctx)
 	if err != nil {
 		return terminal.Connection{}, err
 	}
 	var views []terminal.Agent
 	indices := map[uuid.UUID]int{}
 	grouped := map[uuid.UUID][]launcher.SessionRow{}
-	for _, row := range rows {
+	for _, row := range list.Rows {
 		i, ok := indices[row.AgentID]
 		if !ok {
 			i = len(views)
 			indices[row.AgentID] = i
-			views = append(views, terminal.Agent{AgentID: row.AgentID, SessionID: row.SessionID})
+			views = append(views, terminal.Agent{AgentID: row.AgentID, Name: row.AgentName, SessionID: row.SessionID})
 		}
 		views[i].Contexts = append(views[i].Contexts, terminal.Context{ContextID: row.ContextID, Title: row.Title})
 		grouped[row.AgentID] = append(grouped[row.AgentID], row)

@@ -3,6 +3,7 @@ package agents
 import (
 	"bytes"
 	"context"
+	"math/big"
 	"slices"
 	"uuid"
 
@@ -20,36 +21,130 @@ type LauncherResult struct {
 }
 
 type LauncherSession struct {
-	Origin   ledger.Origin
-	Title    string
-	Revision uint64
+	Origin            ledger.Origin
+	AgentName         string
+	Title             string
+	Revision          uint64
+	UnknownHolds      int64
+	UnknownHeldMicros string
+	QuarantinedChecks int64
 }
+
+type LauncherSessionHealth struct {
+	UnlistedUnknownHolds      int64
+	UnlistedUnknownHeldMicros string
+	UnlistedQuarantinedChecks int64
+	CheckRecoveryPending      int64
+	ChecksFault               string
+}
+
 type LauncherSessions struct {
 	Rows    []LauncherSession
 	Through uint64
+	Health  LauncherSessionHealth
 }
 
 // LauncherSessions returns only enabled owner views at one accepted head.
 func (s *Service) LauncherSessions(ctx context.Context) (LauncherSessions, error) {
-	return queryHistory(ctx, s, nil, func(reads *historyReadSet) (LauncherSessions, error) {
-		page := LauncherSessions{Rows: []LauncherSession{}, Through: s.p.through}
-		if s.loop == nil || s.loopClosing {
-			return page, ErrUnavailable
+	return queryHistory(ctx, s, nil, func(*historyReadSet) (LauncherSessions, error) {
+		return s.launcherSessionsLocked()
+	})
+}
+
+func (s *Service) launcherSessionsLocked() (LauncherSessions, error) {
+	page := LauncherSessions{Rows: []LauncherSession{}, Through: s.p.through}
+	if s.loop == nil || s.loopClosing {
+		return page, ErrUnavailable
+	}
+	for binding, setting := range s.loop.settings {
+		ids, err := s.bindingLocked(binding, false)
+		if err != nil {
+			return page, err
 		}
-		for binding, setting := range s.loop.settings {
-			ids, err := s.bindingLocked(binding, false)
-			if err != nil {
-				return page, err
-			}
-			origin := originOf(ids)
-			page.Rows = append(page.Rows, LauncherSession{origin, setting.DisplayTitle, s.p.scopes[keyFor(ids, "context")].revision})
-		}
-		slices.SortFunc(page.Rows, func(a, b LauncherSession) int {
-			if n := bytes.Compare(a.Origin.AgentID[:], b.Origin.AgentID[:]); n != 0 {
-				return n
-			}
-			return bytes.Compare(a.Origin.ContextID[:], b.Origin.ContextID[:])
+		page.Rows = append(page.Rows, LauncherSession{
+			Origin:    originOf(ids),
+			AgentName: s.p.agents[ids.agent].directory,
+			Title:     setting.DisplayTitle,
+			Revision:  s.p.scopes[keyFor(ids, "context")].revision,
 		})
+	}
+	slices.SortFunc(page.Rows, func(a, b LauncherSession) int {
+		if n := bytes.Compare(a.Origin.AgentID[:], b.Origin.AgentID[:]); n != 0 {
+			return n
+		}
+		return bytes.Compare(a.Origin.ContextID[:], b.Origin.ContextID[:])
+	})
+	return page, nil
+}
+
+// LauncherSessionList adds current holds and check health only for session.list,
+// not for the binding check on every session request.
+func (s *Service) LauncherSessionList(ctx context.Context) (LauncherSessions, error) {
+	return queryHistory(ctx, s, nil, func(*historyReadSet) (LauncherSessions, error) {
+		page, err := s.launcherSessionsLocked()
+		if err != nil {
+			return LauncherSessions{}, err
+		}
+
+		// Service.mu precedes loop.mu. An exchange can already be over while
+		// its running turn still owns the uncommitted result.
+		s.loop.mu.Lock()
+		running := make(map[uuid.UUID]bool, len(s.loop.turns))
+		for id := range s.loop.turns {
+			running[id] = true
+		}
+		s.loop.mu.Unlock()
+
+		type totals struct {
+			holds, quarantined int64
+			micros             big.Int
+		}
+		listed := make(map[ledger.Origin]*totals, len(page.Rows))
+		for _, row := range page.Rows {
+			listed[row.Origin] = &totals{}
+		}
+		var unlisted totals
+		forOrigin := func(origin ledger.Origin) *totals {
+			if t := listed[origin]; t != nil {
+				return t
+			}
+			return &unlisted
+		}
+		for _, a := range s.p.paidAttempts {
+			if !a.held || !a.ended && running[a.admission.ParentTurnID] {
+				continue
+			}
+			t := forOrigin(a.origin)
+			t.holds++
+			t.micros.Add(&t.micros, big.NewInt(a.admission.Quote.MaximumMicros))
+		}
+		if v := s.validation; v != nil {
+			for id, live := range v.live {
+				if live.quarantined {
+					t := &unlisted
+					if run := s.p.midturn[id]; run != nil {
+						t = forOrigin(run.origin)
+					}
+					t.quarantined++
+				}
+			}
+			page.Health.CheckRecoveryPending = int64(v.recoveryPending)
+			switch {
+			case v.midTurnFailure != nil:
+				page.Health.ChecksFault = "checks_recording_failed"
+			case v.failure != nil:
+				page.Health.ChecksFault = "check_state_unknown"
+			}
+		}
+		for i := range page.Rows {
+			row := &page.Rows[i]
+			t := listed[row.Origin]
+			row.UnknownHolds, row.UnknownHeldMicros = t.holds, t.micros.String()
+			row.QuarantinedChecks = t.quarantined
+		}
+		page.Health.UnlistedUnknownHolds = unlisted.holds
+		page.Health.UnlistedUnknownHeldMicros = unlisted.micros.String()
+		page.Health.UnlistedQuarantinedChecks = unlisted.quarantined
 		return page, nil
 	})
 }

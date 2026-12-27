@@ -297,9 +297,9 @@ func (c *Client) Status(ctx context.Context) (launcher.HostStatusResult, error) 
 	return call.parts[0].Result.(launcher.HostStatusResult), nil
 }
 
-func (c *Client) Sessions(ctx context.Context) ([]launcher.SessionRow, error) {
+func (c *Client) Sessions(ctx context.Context) (launcher.SessionListResult, error) {
 	for attempt := 0; ; attempt++ {
-		var rows []launcher.SessionRow
+		rows := []launcher.SessionRow{}
 		args := launcher.SessionList{Limit: launcher.MaxPageRows}
 		for {
 			call, err := c.call(ctx, launcher.Request{Operation: "session.list", Arguments: args}, nil)
@@ -307,12 +307,13 @@ func (c *Client) Sessions(ctx context.Context) ([]launcher.SessionRow, error) {
 				break
 			}
 			if err != nil {
-				return nil, err
+				return launcher.SessionListResult{}, err
 			}
 			page := call.parts[0].Result.(launcher.SessionListResult)
 			rows = append(rows, page.Rows...)
 			if page.NextAgentID == (uuid.UUID{}) {
-				return rows, nil
+				page.Rows = rows
+				return page, nil
 			}
 			args.AfterAgentID, args.AfterContextID, args.ThroughSeq = page.NextAgentID, page.NextContextID, &page.ThroughSeq
 		}
