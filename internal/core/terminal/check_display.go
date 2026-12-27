@@ -309,7 +309,7 @@ func (r *runner) landingText(m message, v session.PromotionView, n uint64) strin
 			return text
 		}
 	case "conflict":
-		text = "NOT LANDED: the change conflicts with an earlier change. Update it, then land it again."
+		text = "NOT LANDED: the change conflicts with an earlier change. After updating it: " + r.landCommand(m.ids, n, landRequest)
 	case "cancelled":
 		text = "NOT LANDED: cancelled. Request it again only if still wanted."
 	case "dependency_failed":
@@ -363,7 +363,7 @@ func (r *runner) rejectedLanding(m message, v session.PromotionView, n uint64) s
 		}
 		for _, node := range c.Nodes {
 			if node.Outcome == "failed" {
-				tests = append(tests, testName(node))
+				tests = append(tests, testName(node)+" (check "+quoteValue(c.CheckID)+")")
 			} else {
 				others = append(others, name+": test "+testName(node)+" "+checkOutcome(node.Outcome)+".")
 			}
@@ -381,14 +381,10 @@ func (r *runner) rejectedLanding(m message, v session.PromotionView, n uint64) s
 		return "NOT LANDED: " + r.landingAdvice(v.Reason, n, m)
 	}
 	text := "NOT LANDED: required checks didn't pass."
-	output := "For check output: "
 	switch len(tests) {
 	case 0:
 	case 1:
 		text = "NOT LANDED: a required test failed: " + tests[0]
-		if len(others) == 0 {
-			output = "For the test's output: "
-		}
 	default:
 		text = "NOT LANDED: required tests failed:\n" + strings.Join(tests, "\n")
 	}
@@ -398,5 +394,5 @@ func (r *runner) rejectedLanding(m message, v session.PromotionView, n uint64) s
 	if len(tests) == 0 {
 		return text + "\n" + r.landingAdvice(v.Reason, n, m)
 	}
-	return text + "\nFix the change and land it again. " + output + r.outputCommand(n)
+	return text + "\nFor the test's output: " + r.outputCommand(n) + "\nAfter fixing the change: " + r.landCommand(m.ids, n, landRequest)
 }

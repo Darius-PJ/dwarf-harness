@@ -27,6 +27,7 @@ type PromotionTerminalFixture struct {
 	Host        TerminalHostFixture
 	WorkspaceID uuid.UUID
 	CommonDir   string
+	SubjectPath string // first context's working copy, read by TestRequired
 	barrier     *promotionPipeBarrier
 }
 
@@ -53,15 +54,19 @@ func NewPromotionTerminalFixture(t *testing.T) PromotionTerminalFixture {
 	second := f.workSetting(t, 236000, "Landing work")
 	third := f.workSetting(t, 236100, "Separate work")
 	f.activate(t)
+	var subject string
 	for i, setting := range []LoopContextSettings{f.setting, second} {
 		scratch, err := f.workspace.Scratch(t.Context(), setting.Binding.ContextID, f.registered.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
 		writeTestFile(t, filepath.Join(scratch.Dir, fmt.Sprintf("change%d.go", i)), []byte(fmt.Sprintf("package check\n// change %d\n", i)))
+		if i == 0 {
+			subject = filepath.Join(scratch.Dir, "subject.go")
+		}
 	}
 	h := promotionHostFixture(t, f, f.setting, second, third)
-	return PromotionTerminalFixture{Host: h, WorkspaceID: f.registered.ID, CommonDir: f.registered.CommonDir, barrier: barrier}
+	return PromotionTerminalFixture{Host: h, WorkspaceID: f.registered.ID, CommonDir: f.registered.CommonDir, SubjectPath: subject, barrier: barrier}
 }
 
 // NewLandingFixture uses unchanged scratches so admission needs no check child.
@@ -129,7 +134,10 @@ func (f PromotionTerminalFixture) NextCheck(t *testing.T) func(string) {
 		if call.err != nil {
 			t.Fatal(call.err)
 		}
-		return func(reply string) { call.reply <- reply }
+		var once sync.Once
+		release := func(reply string) { once.Do(func() { call.reply <- reply }) }
+		t.Cleanup(func() { release("test ended") })
+		return release
 	case <-ctx.Done():
 		t.Fatalf("terminal promotion check barrier: %v; %s", ctx.Err(), f.barrier.snapshot())
 	}

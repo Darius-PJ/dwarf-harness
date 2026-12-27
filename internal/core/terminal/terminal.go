@@ -40,14 +40,15 @@ type Context struct {
 // Connection owns all views on one host transport. Run closes it on replacement,
 // loss or exit; closing a view alone never closes a shared transport.
 type Connection struct {
-	Inspector Inspector
-	HostID    uuid.UUID
-	Agents    []Agent
-	Done      <-chan struct{}
-	Err       func() error
-	Stopping  func() bool // optional; the host has announced quiescing or stopped
-	Shutdown  func(context.Context, func(string)) error
-	Close     func()
+	Inspector    Inspector
+	HostID       uuid.UUID
+	ConnectionID uuid.UUID // original transport for an unanswered /land
+	Agents       []Agent
+	Done         <-chan struct{}
+	Err          func() error
+	Stopping     func() bool // optional; the host has announced quiescing or stopped
+	Shutdown     func(context.Context, func(string)) error
+	Close        func()
 	// Code returns a safe wire error token, or empty for a native error.
 	Code func(error) string
 	// HostLines is the executable's rendered host state and startup summary.
@@ -183,11 +184,12 @@ type promotionTracking struct {
 	session uuid.UUID
 	shown   map[uuid.UUID]promotionShown
 	stopped bool
+	attempt *landAttempt
 }
 
 type promotionShown struct {
 	view     session.PromotionView
-	admitted bool // the reply arrived, but not the first status
+	admitted bool // known request awaiting a view, including a lost cancel reply
 	quiet    bool // an opening success not yet reported here
 	missing  bool
 }
@@ -235,6 +237,8 @@ type job struct {
 	sweep            bool
 	promotionSweep   bool
 	promotionChanged bool
+	opening          bool
+	land             landAction
 	validations      []validationUpdate
 }
 
@@ -249,7 +253,7 @@ const liveLineBytes = 160
 // Run serves line input and labelled output for the given Sessions until
 // /quit, an interrupt at an idle prompt, end of input or ctx ends. It then
 // detaches every view. Output is written by one goroutine in arrival order.
-// Interactive mutations read their expectation before entering the worker queue.
+// /land reads its target and expectation in the worker, before submission.
 func Run(ctx context.Context, cfg Config) error {
 	r := &runner{
 		cfg: cfg, notes: make(chan posted), jobs: make(chan *job), resume: make(chan struct{}, 1),
@@ -294,6 +298,7 @@ func Run(ctx context.Context, cfg Config) error {
 				continue
 			}
 			if !j.reconnect && j.inspection == nil && j.command.Operation != "host.shutdown" && !r.enabled(j.ids) {
+				r.dropLand(j)
 				r.pending = r.pending[1:]
 				continue
 			}
@@ -344,9 +349,24 @@ func Run(ctx context.Context, cfg Config) error {
 				note.apply()
 			}
 		case send <- next:
+			if next.land == landRequest && next.command.Operation == "promotion.request" {
+				attempt := r.promotions[next.ids.context].attempt
+				attempt.phase, attempt.connection = landSent, next.connection.ConnectionID
+			}
 			r.pending = r.pending[1:]
 			r.running = next
 			r.inflight++
+			if !next.promotionSweep && strings.HasPrefix(next.command.Operation, "promotion.") {
+				// A sweep ahead of this command might have failed after the
+				// line was typed. Resume only once the command actually runs.
+				state := r.promotionTracking(next.ids)
+				if state.stopped {
+					state.stopped = false
+					if next.land != 0 || r.cfg.Format == Plain {
+						r.queuePromotionStatus(next.ids, uuid.UUID{}, true)
+					}
+				}
+			}
 		case in := <-input:
 			r.input(in)
 		case <-cfg.Interrupts:
@@ -500,7 +520,7 @@ func (j job) mutation() bool {
 		return false
 	}
 	switch j.command.Operation {
-	case "turn.status", "context.status", "service.status", "service.outages", "validation.status", "promotion.status":
+	case "turn.status", "context.status", "service.status", "service.outages", "validation.status", "promotion.status", "promotion.prepare":
 		return false
 	default:
 		return true
@@ -518,13 +538,17 @@ func (r *runner) lost(err error) {
 	r.cause(lineIDs{}, "host_connection_lost", "")
 	r.flushLandingChecks()
 	for _, j := range r.pending {
+		r.dropLand(j)
 		if r.cfg.Format == Log || !j.backgroundRead() {
 			r.unsent(j, "not_sent")
 		}
 	}
 	r.pending = nil
 	if j := r.running; j != nil && !j.reconnect {
-		if j.mutation() || j.details != nil {
+		r.dropLand(*j)
+		if j.land != 0 && j.mutation() {
+			r.lostLand(*j)
+		} else if j.mutation() || j.details != nil {
 			r.unsent(*j, "outcome_unknown")
 		} else if r.cfg.Format == Plain {
 			if !j.backgroundRead() {
@@ -1000,6 +1024,8 @@ func (r *runner) line(line string) {
 		r.selectContext(ids)
 	case "/status", "/cancel", "/final":
 		r.turnCommand(name, rest, fields)
+	case "/land":
+		r.landLine(rest, fields)
 	case "/service":
 		q := session.ServiceStatus{}
 		if len(fields) != 0 {
@@ -1112,9 +1138,6 @@ func (r *runner) prepare(ids lineIDs, command session.Command) {
 
 func (r *runner) queue(ids lineIDs, command session.Command) *job {
 	if r.enabled(ids) {
-		if strings.HasPrefix(command.Operation, "promotion.") {
-			r.promotionTracking(ids).stopped = false
-		}
 		r.pending = append(r.pending, job{command: command, ids: ids})
 		return &r.pending[len(r.pending)-1]
 	}
@@ -1147,17 +1170,36 @@ func (r *runner) promotionTracking(ids lineIDs) *promotionTracking {
 	state := r.promotions[ids.context]
 	sessionID := r.agents[ids.agent].SessionID
 	if state == nil || state.session != sessionID {
-		state = &promotionTracking{session: sessionID, shown: make(map[uuid.UUID]promotionShown)}
+		next := &promotionTracking{session: sessionID, shown: make(map[uuid.UUID]promotionShown)}
+		if state != nil {
+			next.attempt = state.attempt
+		}
+		state = next
 		r.promotions[ids.context] = state
 	}
 	return state
 }
 
+// A failed sweep or a replacement connection retires every outstanding
+// targeted read, not the live requests that made those reads necessary.
+func (state *promotionTracking) clearMissing() {
+	for id, shown := range state.shown {
+		if shown.missing {
+			shown.missing = false
+			state.shown[id] = shown
+		}
+	}
+}
+
 func (r *runner) attachPromotions(a *Agent) {
 	for _, c := range a.Contexts {
 		ids := lineIDs{agent: a.AgentID, context: c.ContextID}
-		r.promotionTracking(ids).stopped = false
-		r.queuePromotionStatus(ids, uuid.UUID{}, false)
+		state := r.promotionTracking(ids)
+		state.stopped = false
+		state.clearMissing()
+		if j := r.queuePromotionStatus(ids, uuid.UUID{}, false); j != nil {
+			j.opening = true
+		}
 	}
 }
 
@@ -1223,10 +1265,12 @@ func (r *runner) showPromotion(j job, v session.PromotionView, pending bool) {
 		text := r.landingText(m, v, n)
 		// Compare both with the same reference number: a phase transition
 		// alone may not say anything new. Explicit reads always answer.
-		opening := j.promotionSweep && !j.promotionChanged && j.command.Arguments.(session.PromotionStatus).RequestID == (uuid.UUID{})
-		same := j.promotionSweep && old.RequestID == v.RequestID && r.landingText(landingMessage(j.ids, old), old, n) == text
+		same := j.promotionSweep && !previous.admitted && old.RequestID == v.RequestID && r.landingText(landingMessage(j.ids, old), old, n) == text
+		if j.land == landRequest && (landingPending(v) || j.command.Arguments.(session.PromotionStatus).RequestID != (uuid.UUID{})) {
+			same = false
+		}
 		if !same {
-			previous.quiet = opening && !previous.admitted && old.RequestID == (uuid.UUID{}) && !v.CheckStopping &&
+			previous.quiet = j.opening && !previous.admitted && old.RequestID == (uuid.UUID{}) && !v.CheckStopping &&
 				v.Visibility == "released" && v.Reason == "" && (v.State == "accepted" || v.State == "no_change")
 		}
 		// An event can catch the opening read already holding its result.
@@ -1244,6 +1288,9 @@ func (r *runner) showPromotion(j job, v session.PromotionView, pending bool) {
 					text = "another landing of this context ended: " + text
 				}
 			}
+			if j.land == landCancel && j.command.Operation == "promotion.status" {
+				text += fmt.Sprintf("\nTo cancel this one: /land cancel @%d", n)
+			}
 			r.report(m, text)
 		}
 	}
@@ -1252,6 +1299,9 @@ func (r *runner) showPromotion(j job, v session.PromotionView, pending bool) {
 }
 
 func (r *runner) awaitingLanding(ids lineIDs) bool {
+	if a := r.promotionTracking(ids).attempt; a != nil && a.phase == landUnknown {
+		return true
+	}
 	request := func(j job) bool {
 		return j.ids.context == ids.context && j.command.Operation == "promotion.request"
 	}
@@ -1262,6 +1312,12 @@ func (r *runner) promotionStatus(j job, views []session.PromotionView) {
 	state := r.promotionTracking(j.ids)
 	status, read := j.command.Arguments.(session.PromotionStatus)
 	all := read && status.RequestID == (uuid.UUID{})
+	if read && !all {
+		if shown := state.shown[status.RequestID]; shown.missing {
+			shown.missing = false
+			state.shown[status.RequestID] = shown
+		}
+	}
 	// Rows come in admission order, so the previous ending can come first.
 	// A targeted read or cancellation may omit another admission entirely.
 	listed := make(map[uuid.UUID]bool)
@@ -1279,20 +1335,14 @@ func (r *runner) promotionStatus(j job, views []session.PromotionView) {
 		}
 	}
 	for _, v := range views {
-		if all {
-			shown := state.shown[v.RequestID]
-			shown.missing = false
-			state.shown[v.RequestID] = shown
-		}
 		r.showPromotion(j, v, pending)
 	}
 	r.unpairedChecks(j.validations, views)
 	if all {
 		for id, shown := range state.shown {
-			if !listed[id] && shown.live() && !shown.missing {
+			if !listed[id] && shown.live() && !shown.missing && r.queuePromotionStatus(j.ids, id, false) != nil {
 				shown.missing = true
 				state.shown[id] = shown
-				r.queuePromotionStatus(j.ids, id, false)
 			}
 		}
 	}
@@ -1415,6 +1465,7 @@ func (r *runner) reconnected(answer reconnectAnswer, err error) {
 	if selectionLost {
 		r.cause(lineIDs{}, "selection_unavailable", "")
 	}
+	r.resumeLandings()
 	for turn, t := range r.turns {
 		if r.cfg.Format == Plain {
 			r.speak(t, true)
@@ -1552,13 +1603,29 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 			return
 		}
 	}
+	if j.land == landRequest && operation == "promotion.status" {
+		j.promotionSweep = true
+	}
 	if err != nil {
+		if j.land == landRequest {
+			switch operation {
+			case "promotion.prepare":
+				r.dropLand(j)
+			case "promotion.request":
+				if !r.landRefused(err) {
+					r.landUnanswered(j, result)
+					return
+				}
+				r.promotionTracking(j.ids).attempt = nil
+			}
+		}
 		if j.promotionSweep {
 			state := r.promotionTracking(j.ids)
-			if state.stopped {
+			if state.stopped && j.land == 0 {
 				return
 			}
 			state.stopped = true
+			state.clearMissing()
 			r.unpairedChecks(j.validations, nil)
 			r.pending = slices.DeleteFunc(r.pending, func(p job) bool {
 				if p.promotionSweep && p.ids == j.ids {
@@ -1575,7 +1642,11 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 		if j.promotionSweep {
 			r.say(j.ids, "refused:", operation+" "+r.describe(err))
 		} else {
-			r.reply(j.metadata(result), "refused:", operation+" "+r.describe(err))
+			text := operation + " " + r.describe(err)
+			if q, ok := j.command.Arguments.(session.PromotionPrepare); ok && q.Attempt != nil && r.code(err) == "unavailable" {
+				text += "; restart the host before checking this request again"
+			}
+			r.reply(j.metadata(result), "refused:", text)
 		}
 		if view, ok := result.Data.(session.EligibilityView); ok {
 			r.eligibilityView(j.ids, &view)
@@ -1597,11 +1668,25 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 				request = v.RequestID
 			}
 		}
+		if j.land == landRequest && request != j.command.CommandID {
+			r.landUnanswered(j, result)
+			return
+		}
 		if request != (uuid.UUID{}) {
+			if j.land == landRequest {
+				r.promotionTracking(j.ids).attempt = nil
+				r.followLanding(j.ids, request)
+				if r.cfg.Format == Plain {
+					return
+				}
+			}
 			m := j.metadata(result)
 			m.subject = launcher.InspectCause{Kind: "landing", ID: request}
 			m.id("landing", request)
 			r.reply(m, "command", fmt.Sprintf("promotion.request admitted request=%s receipt=%d effect=%d", request, result.ReceiptSequence, result.EffectSequence))
+			if j.land == landRequest {
+				return
+			}
 			if r.cfg.Format == Plain {
 				shown := r.promotionTracking(j.ids).shown
 				if _, known := shown[request]; !known {
@@ -1613,12 +1698,31 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 		}
 	}
 	switch v := result.Data.(type) {
+	case session.PromotionPrepareResult:
+		if a := j.command.Arguments.(session.PromotionPrepare).Attempt; a != nil {
+			r.landLookup(j.ids, *a, v.AttemptState)
+		} else {
+			r.landPrepared(j.ids, v)
+		}
 	case []session.PromotionView:
-		r.promotionStatus(j, v)
+		if j.land == landCancel {
+			r.landCandidates(j, v)
+		} else {
+			r.promotionStatus(j, v)
+		}
 	case session.PromotionResult:
 		m := j.metadata(result)
 		m.subject = launcher.InspectCause{Kind: "landing", ID: v.RequestID}
-		r.reply(m, "command", fmt.Sprintf("promotion.cancel %s request=%s", v.Outcome, v.RequestID))
+		if j.land == landCancel && r.cfg.Format == Plain {
+			switch v.Outcome {
+			case "too_late":
+				r.report(m, "Too late to cancel this landing.")
+			case "already_terminal":
+				r.report(m, "This landing had already ended; nothing was cancelled.")
+			}
+		} else {
+			r.reply(m, "command", fmt.Sprintf("promotion.cancel %s request=%s", v.Outcome, v.RequestID))
+		}
 		r.promotionStatus(j, []session.PromotionView{v.View})
 	case session.Snapshot:
 		r.refreshedTurn(j, v)

@@ -120,6 +120,9 @@ func inspectionPeer(t *testing.T, respond func(launcher.Request) any) *launcherc
 			}
 			sequence++
 			response := launcher.Response{Envelope: launcher.Envelope{Version: launcher.DraftVersion, ConnectionID: hello.ConnectionID, Seq: sequence, Kind: "response"}, RPCID: request.RPCID, Part: 0, Last: true, Code: launcher.OK, Result: result}
+			if reply, ok := result.(launcher.Response); ok {
+				response.Code, response.Refusal, response.Result = reply.Code, reply.Refusal, reply.Result
+			}
 			raw, err = launcher.Encode(response, request.Operation)
 			if err != nil {
 				t.Error(err)

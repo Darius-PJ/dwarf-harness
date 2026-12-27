@@ -39,6 +39,18 @@
 // turn at input, never a later selection or a recovery-pending turn. With no
 // running turn /cancel refuses; /status and /final use the latest observed
 // ending or, if none, request a snapshot and offer an explicit follow-up.
+//
+// /land [AGENT/TITLE] captures the context at input. The worker reads
+// promotion.prepare once, refusing unfinished turns, live landings and
+// anything but one working copy. Otherwise it sends one promotion.request
+// with Core's workspace, head, restart_from, expected context revision and
+// require_idle. That continuation runs before later commands. Admission
+// is not a landing: a targeted promotion.status supplies the actual result.
+// /land cancel [AGENT/TITLE] reads promotion.status and cancels only a sole
+// pending or finalizing request. Several give numbered choices. /land cancel
+// @N uses a landing message's own ID directly, even after selection changes.
+// Only the returned cancellation outcome and view say what happened.
+//
 // /outages, /send <command JSON>, /reconnect, /shutdown and /quit also work.
 // /send decodes one strict schema-1 command
 // (DecodeCommand) whose JSON escapes carry multiline text and artifact
@@ -99,6 +111,24 @@
 // survives only if still enabled; otherwise selection_unavailable asks for an
 // explicit /context. Recorded turn origins never follow selection changes.
 //
+// One /land attempt per context moves from preparing through queued and
+// sent to unknown if the reply doesn't settle admission. A native Session
+// reports admission directly (admitted); the launcher client reports the
+// mutation's resolution (only resolved with accepted proves admission).
+// Stale revision, command mismatch, invalid command, not ready, held and
+// specific refusals settle non-admission. A bare unavailable reply or the
+// reasons integration_unavailable and request_in_flight do not. A queued
+// command dropped before sending leaves no attempt.
+//
+// On reconnect, including a host restart, the worker looks up each unknown
+// request by its original command ID and ConnectionID. While unknown, a new
+// /land or unnumbered /land cancel only looks; the worker ignores the fresh
+// target in that reply. Only admitted or not_admitted clears the attempt.
+// The original connection can keep it deciding until its workers end;
+// uncertain appends may need a host restart. Connections without a launcher
+// ConnectionID cannot do this lookup. Closing the window forgets attempts.
+// A lost cancellation reply leaves the landing with the ordinary tracker.
+//
 // Attach takes one authorized Snapshot per agent. Plain lists the available
 // contexts, selection and problems. The startup report describes recovery
 // when the host started; the current session list supplies unknown-outcome
@@ -144,15 +174,19 @@
 // even if another window requested the landing. A live, unreleased landing
 // or one naming the validation replaces its withheld-check notice. A failed
 // read leaves the notice visible. No new event or timer is needed. A request
-// formerly live but absent from a sweep is read once by ID. In Log changes in state, phase,
-// reason, visibility or check_stopping print. Plain reports changes in the
-// rendered state, names failing tests, and distinguishes LANDED, NOT LANDED,
+// formerly live but absent from a sweep is read by ID. A failed targeted
+// read retains the request for the next attach or landing command. In Log
+// changes in state, phase, reason, visibility or check_stopping print.
+// Plain names failing tests and their checks, reports changes in the
+// rendered state, and distinguishes LANDED, NOT LANDED,
 // no change and an unconfirmed move of main. When a context has a live
 // landing or a request awaiting a reply, another request's ending is marked
 // as such. At opening, successful released endings without a problem are
-// quiet unless reporting a check. Plain tracks an admission from its
-// reply, even if a disconnect prevents the first status read. Reconnect and
-// gap sweeps repeat a report only if it changed. These reads do not start model work.
+// quiet unless an event names that validation. An unrelated check joining
+// an opening read does not change that rule. Plain tracks an admission from
+// its reply, even if a disconnect prevents the first status read. A lost
+// /send reply has no admission lookup. Reconnect and gap sweeps normally
+// repeat a report only if it changed. These reads do not start model work.
 // A refused sweep stops that context's tracking until attach or a promotion
 // command. Tracking and queue changes occur on the output runner only.
 //

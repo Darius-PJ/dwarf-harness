@@ -67,7 +67,7 @@ func landingTranscript(t *testing.T, opening, update []launcher.PromotionView, c
 	})
 	a := Agent{AgentID: row.AgentID, Name: row.AgentName, SessionID: row.SessionID, Contexts: []Context{{ContextID: row.ContextID, Title: row.Title}}, Session: landingSession{peer.Open([]launcher.SessionRow{row}), opened}}
 	var out strings.Builder
-	cfg := Config{Format: Plain, Input: input, Output: &out, Connection: Connection{HostID: peer.Welcome.HostID, Agents: []Agent{a}, Inspector: peer, Done: peer.Done(), Err: peer.Err}}
+	cfg := Config{Format: Plain, Input: input, Output: &out, Connection: Connection{HostID: peer.Welcome.HostID, ConnectionID: peer.Welcome.ConnectionID, Agents: []Agent{a}, Inspector: peer, Done: peer.Done(), Err: peer.Err}}
 	if err := Run(t.Context(), cfg); err != nil {
 		t.Fatal(err)
 	}

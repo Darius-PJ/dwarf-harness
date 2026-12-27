@@ -157,12 +157,14 @@ func (r *runner) help() {
   /status                what the current turn is doing, or the last one
   /final                 show the last recorded answer again
   /cancel                stop the running turn
+  /land [Agent/Title]    land a context's change if its required checks pass
+  /land cancel [Agent/Title]   ask to cancel a running landing
   /service Agent         whether an agent's model service is available
   /outages               current provider outages
   /spend                 money spent and money still reserved
   /details               IDs behind the last message; /details on shows them for every message
   /timeline /cause /output /tasks /storage /export   history and saved output; see /help inspect
-  /send JSON             send a raw command, for example a landing request
+  /send JSON             send a raw command
   /reconnect             connect again after the connection is lost
   /shutdown              stop the host; running work is stopped
   /quit                  leave this window; the host keeps running
@@ -491,8 +493,33 @@ func (r *runner) refused(j job, result session.CommandResult, err error) {
 	if landingReason != "" {
 		advice = r.landingAdvice(landingReason, r.messages.count+1, m)
 	}
-	if j.promotionSweep {
+	landingRead := j.promotionSweep || j.land != 0 && !j.mutation()
+	if landingRead && r.connection.Stopping != nil && r.connection.Stopping() {
+		r.report(m, "The host is stopping, so this context's landings couldn't be read. Start the host again when it has stopped.")
+		return
+	}
+	if q, ok := j.command.Arguments.(session.PromotionPrepare); ok && q.Attempt != nil {
+		m.subject = launcher.InspectCause{Kind: "command", ID: q.Attempt.RequestID}
+		if code == "unavailable" {
+			advice = "The host can't read the result. Restart the host first."
+		}
+		r.report(m, "The earlier landing request couldn't be checked, so its outcome is still unknown: "+advice+" To look again: /reconnect, then "+r.landCommand(j.ids, r.messages.count+1, landRequest))
+		return
+	}
+	if landingRead {
 		r.report(m, "This context's landings couldn't be read, so their state is unknown: "+advice+" Type /reconnect to read them again.")
+		return
+	}
+	if j.land == landRequest {
+		if code == "stale_revision" {
+			advice = r.landingAdvice("land_changed", r.messages.count+1, m)
+		} else if landingReason != "land_changed" && landingReason != "land_active" && landingReason != "land_turn_active" {
+			advice = "The landing request was refused: " + advice
+		}
+		r.report(m, advice)
+		if v, ok := result.Data.(session.EligibilityView); ok {
+			r.eligibility(j.ids, &v, false)
+		}
 		return
 	}
 	text := action + " was refused: " + advice

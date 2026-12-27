@@ -262,6 +262,12 @@ func (r *runner) checkAdvice(reason string, n uint64, output bool) string {
 		return "This check adapter isn't supported; only go-test-json and python-unittest are. Use a supporting build or check."
 	case "environment_unavailable":
 		return "A required environment is missing. Restore its toolchain and dependency seed."
+	case "definition_unavailable":
+		return "A required check definition is missing. Repair and activate it before landing."
+	case "runner_unavailable":
+		return "The check runner is missing. Restore it before another request."
+	case "capacity_exceeded":
+		return "This check exceeds validation capacity. Reduce its limits or configure enough capacity."
 	}
 	return ""
 }
@@ -274,7 +280,17 @@ func (r *runner) landingAdvice(reason string, n uint64, m message) string {
 	if m.subject.Kind == "landing" || m.subject.Kind == "command" {
 		inspect = fmt.Sprintf("/cause @%d", n)
 	}
+	cancel := func() string {
+		if m.subject.Kind == "landing" {
+			return fmt.Sprintf("/land cancel @%d", n)
+		}
+		return r.landCommand(m.ids, n, landCancel)
+	}
 	switch reason {
+	case "land_turn_active":
+		return "The agent is still working here; no landing was started. When it has finished: " + r.landCommand(m.ids, n, landRequest)
+	case "land_active", "land_changed":
+		return "This context changed after you typed /land; no landing was started. To ask again: " + r.landCommand(m.ids, n, landRequest)
 	case "source_permissions", "eligibility_held":
 		return plainCause("request_unauthorized", "", n, false)
 	case "validation_disabled", "unsupported_platform":
@@ -283,20 +299,16 @@ func (r *runner) landingAdvice(reason string, n uint64, m message) string {
 		return "No landing checker is attached. Configure validation_capacity and restart the host."
 	case "invalid_capacity":
 		return "Validation capacity isn't valid. Correct validation_capacity and restart the host."
-	case "queue_full", "pair_limit":
-		text := "The landing-check queue is full."
-		if reason == "pair_limit" {
-			text = "This context reached its landing-check limit."
-		}
-		return text + fmt.Sprintf(" Check /timeline @%d, then cancel unwanted requests through /send. /details @%d shows the IDs /send needs.", n, n)
+	case "queue_full":
+		return "The landing-check queue is full. Wait for space, or cancel a landing you don't want: " + cancel()
+	case "pair_limit":
+		return "This context reached its landing-check limit. Wait for one to end, or cancel one: " + cancel()
 	case "capacity_reserved":
 		return "Other work is using the available check capacity. Wait for it to finish or increase capacity before trying again."
 	case "ledger_tail":
 		return fmt.Sprintf("History changed while the host was accepting the request. Check /timeline @%d before sending it again.", n)
 	case "no_active_policy":
 		return "No check policy is active. Review and activate one before landing."
-	case "definition_unavailable":
-		return "A required check definition is missing. Repair and activate it before landing."
 	case "policy_unavailable":
 		return "The check policy can't be used. Repair it before landing."
 	case "required_check_failed", "validation_nonpassing":
@@ -313,7 +325,7 @@ func (r *runner) landingAdvice(reason string, n uint64, m message) string {
 	case "validation_cancelled":
 		return "Landing checks were cancelled. Land it again only if the change is still wanted."
 	case "requirements_changed":
-		return fmt.Sprintf("Required checks changed; this request can't be refreshed. Check /timeline @%d before cancelling it through /send. /details @%d shows the IDs /send needs.", n, n)
+		return "Required checks changed; this request can't be refreshed. To cancel it: " + cancel()
 	case "predecessor_not_current":
 		return fmt.Sprintf("The landing before this one is no longer current. Check /timeline @%d and use the latest one the host accepted.", n)
 	case "generation_not_current":
@@ -339,11 +351,7 @@ func (r *runner) landingAdvice(reason string, n uint64, m message) string {
 	case "process_recovery_pending":
 		return "Check-process recovery isn't finished. Restart the host before new work."
 	case "request_in_flight":
-		return "This landing request is already running. Don't send it again. Check " + inspect + fmt.Sprintf(" before cancelling through /send. /details @%d shows the IDs /send needs.", n)
-	case "runner_unavailable":
-		return "The check runner is missing. Restore it before another request."
-	case "capacity_exceeded":
-		return "This check exceeds validation capacity. Reduce its limits or configure enough capacity."
+		return "This landing request is already running. Don't send it again. Check " + inspect + " before cancelling it: " + cancel()
 	}
 	if _, known := PromotionCauseFor(reason); known {
 		return "The landing couldn't meet its requirements. Check " + inspect + " and fix the reported condition before another request."

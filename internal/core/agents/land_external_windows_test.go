@@ -105,14 +105,13 @@ func TestPromotionLandGuard(t *testing.T) {
 		t.Fatal("held turn reported idle")
 	}
 	guarded := landRequest(a, active, true)
-	_, _, height := agents.TerminalRequestRecords(t, f, guarded.CommandID, turn)
 	_, err := view.Do(t.Context(), guarded)
 	var refusal *launcherclient.Refusal
 	if !errors.As(err, &refusal) || refusal.Code != launcher.Busy || refusal.Reason != "land_turn_active" {
 		t.Fatalf("held turn: %+v", refusal)
 	}
-	if _, _, after := agents.TerminalRequestRecords(t, f, guarded.CommandID, turn); after != height {
-		t.Fatalf("guarded refusal moved ledger from %d to %d", height, after)
+	if bindings, _, _ := agents.TerminalRequestRecords(t, f, guarded.CommandID, turn); bindings != 0 {
+		t.Fatalf("guarded refusal bound the request %d times", bindings)
 	}
 
 	other := landPrepare(t, view, b, nil)
@@ -139,7 +138,7 @@ func TestPromotionLandGuard(t *testing.T) {
 		return !after.Working && !after.LandingRunning
 	})
 	stale := landRequest(a, after, true)
-	stale.Expected.Revision = before.ContextRevision
+	stale.Expected.Revision = active.ContextRevision
 	if _, err := view.Do(t.Context(), stale); !errors.As(err, &refusal) || refusal.Code != launcher.StaleRevision {
 		t.Fatalf("old preparation survived a completed turn: %v", err)
 	}

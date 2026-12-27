@@ -41,12 +41,14 @@ DwarfHarness: Help
   /status                what the current turn is doing, or the last one
   /final                 show the last recorded answer again
   /cancel                stop the running turn
+  /land [Agent/Title]    land a context's change if its required checks pass
+  /land cancel [Agent/Title]   ask to cancel a running landing
   /service Agent         whether an agent's model service is available
   /outages               current provider outages
   /spend                 money spent and money still reserved
   /details               IDs behind the last message; /details on shows them for every message
   /timeline /cause /output /tasks /storage /export   history and saved output; see /help inspect
-  /send JSON             send a raw command, for example a landing request
+  /send JSON             send a raw command
   /reconnect             connect again after the connection is lost
   /shutdown              stop the host; running work is stopped
   /quit                  leave this window; the host keeps running
@@ -99,6 +101,25 @@ The choice applies to this invocation only. It also works with
 `--host --no-terminal` and `--shutdown`, not with setup commands. A script
 and a plain window can use the same host.
 
+### Landing a change
+
+When the agent has finished, type `/land` in its context, or name it from
+anywhere: `/land Scout/General work`. The window asks to land the change,
+then reports the result. Only `LANDED` confirms it moved to `main`. A failed
+test names the check and shows how to read the output and ask again after a
+fix. No working copy means there's nothing to land. With copies in several
+workspaces, use `/send` to specify one.
+
+To stop a landing, type `/land cancel` or `/land cancel Scout/General work`.
+If several are running there, nothing is cancelled. Use the printed command
+such as `/land cancel @17` to pick one. It still refers to that landing if
+you switch contexts.
+
+If the answer is lost, type `/reconnect`. This window checks the original
+request; it never resends it. Until the answer is known, `/land` and
+`/land cancel` for that context only check. Closing the window forgets the
+unanswered request.
+
 ## Owner inspection
 
 After attaching to a ready host, use `/help inspect` for the owner-only controls:
@@ -125,7 +146,8 @@ the original subject. `/timeline @N` shows that agent's history, not just the
 message (the whole colony's history if there's no agent). Detailed inspection
 and raw `/send` replies can include technical fields and IDs in either format.
 
-For a check or failed landing, type `/diagnostic on`, then `/output @N`.
+For a check or failed landing, use its message number with `/cause @N`.
+For the output, type `/diagnostic on`, then `/output @N`.
 A check result points directly to its saved output. A landing looks up the
 failed or incomplete checks, including those of an earlier landing that
 blocked it. On a long history, use `/more` to continue the lookup; another

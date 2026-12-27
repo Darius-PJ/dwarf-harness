@@ -241,10 +241,11 @@
 // Optional require_idle refuses unfinished turn work or a live landing in
 // this context. False or absent keeps ordinary admission. This precondition
 // is outside both F7 meaning and native submission bytes; a resolved retry
-// still returns its original result. F7 MutationResult states are bound, in_progress,
-// admitted_unbound, recovery_pending and resolved. Only resolved has outcome:
-// applied, accepted, too_late or interrupted. Native sequence members name
-// actual committed witnesses; omission does not prove that no effect occurred.
+// still returns its original result. F7 MutationResult states are bound,
+// in_progress, admitted_unbound, recovery_pending and resolved. Only
+// resolved has outcome: applied, accepted, too_late or interrupted. Native
+// sequence members name actual committed witnesses; omission does not prove
+// that no effect occurred.
 //
 // # Public projections and event table
 //

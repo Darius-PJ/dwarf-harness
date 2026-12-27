@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,11 @@ import (
 // This view uses the real launcher client and the executable's typed-refusal
 // presentation policy, without synthetic replies or a second Core in the test.
 func openPromotionTerminal(t *testing.T, ctx context.Context, f agents.TerminalHostFixture, only uuid.UUID) *terminalView {
+	t.Helper()
+	return promotionWindow(t, ctx, f, only, terminal.Log)
+}
+
+func promotionWindow(t *testing.T, ctx context.Context, f agents.TerminalHostFixture, only uuid.UUID, format terminal.Format) *terminalView {
 	t.Helper()
 	client, transport, rows, err := dialTerminalClient(ctx, f)
 	if err != nil {
@@ -38,7 +44,7 @@ func openPromotionTerminal(t *testing.T, ctx context.Context, f agents.TerminalH
 			}
 		}
 	}
-	a := terminal.Agent{AgentID: rows[0].AgentID, SessionID: rows[0].SessionID, Session: client.Open(rows)}
+	a := terminal.Agent{AgentID: rows[0].AgentID, Name: rows[0].AgentName, SessionID: rows[0].SessionID, Session: client.Open(rows)}
 	for _, row := range rows {
 		a.Contexts = append(a.Contexts, terminal.Context{ContextID: row.ContextID, Title: row.Title})
 	}
@@ -78,7 +84,7 @@ func openPromotionTerminal(t *testing.T, ctx context.Context, f agents.TerminalH
 		return detail + ": " + cause.Cause + "; next: " + cause.Next
 	}
 	go func() {
-		h.err = terminal.Run(ctx, terminal.Config{Format: terminal.Log, Connection: terminal.Connection{HostID: client.Welcome.HostID, Agents: []terminal.Agent{a}, Code: terminalCode, Done: client.Done(), Err: client.Err, Close: client.Close}, Input: inR, Output: outW, Describe: describe})
+		h.err = terminal.Run(ctx, terminal.Config{Format: format, Connection: terminal.Connection{HostID: client.Welcome.HostID, ConnectionID: client.Welcome.ConnectionID, Agents: []terminal.Agent{a}, Code: terminalCode, Done: client.Done(), Err: client.Err, Close: client.Close}, Input: inR, Output: outW, Describe: describe})
 		_ = outW.Close()
 		_ = inR.Close()
 		<-scanned
@@ -120,6 +126,50 @@ func promotionTerminalSend(t *testing.T, h *terminalView, contextID uuid.UUID, o
 	}
 	h.send(t, "/send "+string(raw))
 	return id
+}
+
+func TestPromotionLandFromTerminal(t *testing.T) {
+	t.Parallel()
+	f := agents.NewPromotionTerminalFixture(t)
+	stop, _, _, _ := startTerminalHost(t, t.Context(), f.Host)
+	h := promotionWindow(t, t.Context(), f.Host, f.Host.Settings.Contexts[0].ContextID, terminal.Plain)
+	initial := agents.PromotionTerminalMain(t, f.CommonDir)
+	h.send(t, "/land")
+	f.NextCheck(t)("ok")
+	landed := h.wait(t, 0, ": LANDED:")
+	first := agents.PromotionTerminalMain(t, f.CommonDir)
+	if first == initial {
+		t.Fatal("reported landing without moving main", h.text())
+	}
+
+	edit := func(value string) {
+		t.Helper()
+		if err := os.WriteFile(f.SubjectPath, []byte("package check\n// "+value+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit("broken")
+	h.send(t, "/land")
+	f.NextCheck(t)("required test failed")
+	failed := h.wait(t, landed+1, "NOT LANDED:")
+	if line := h.line(failed); !strings.Contains(line, "TestRequired") || !strings.Contains(line, "first") || agents.PromotionTerminalMain(t, f.CommonDir) != first {
+		t.Fatal("missing test/check or rejection moved main", h.text())
+	}
+	retry := h.wait(t, failed+1, "/land ")
+	_, choice, _ := strings.Cut(h.line(retry), "/land ")
+	if !strings.Contains(choice, "/") || strings.Contains(choice, f.WorkspaceID.String()) {
+		t.Fatal("missing named retry", h.text())
+	}
+	edit("fixed")
+	h.send(t, "/land "+choice)
+	f.NextCheck(t)("ok")
+	h.wait(t, retry+1, ": LANDED:")
+	h.stop(t)
+	stop()
+	counts := agents.PromotionTerminalRecords(t, f.Host)
+	if agents.PromotionTerminalMain(t, f.CommonDir) == first || counts[ledger.TypePromotionAccepted] != 2 || counts[ledger.TypeValidationAttemptStarted] != 3 {
+		t.Fatalf("wrong retry effect or number of checks: %v\n%s", counts, h.text())
+	}
 }
 
 func TestPromotionTerminal(t *testing.T) {

@@ -120,6 +120,9 @@ var validationNext = map[string]string{
 }
 
 var promotionCauses = map[string]HostCause{
+	"land_turn_active":           {"the context has an unfinished turn", "wait for the turn to end before landing again"},
+	"land_active":                {"the context already has a running landing", "read promotion.status before landing again"},
+	"land_changed":               {"the context's landing head changed", "read promotion.status and land again from the current head"},
 	"source_permissions":         hostCauses["request_unauthorized"],
 	"eligibility_held":           hostCauses["request_unauthorized"],
 	"no_validator":               {"no landing validator is attached", "configure validation_capacity and restart Core"},
