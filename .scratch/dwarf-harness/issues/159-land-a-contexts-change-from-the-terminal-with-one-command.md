@@ -64,3 +64,15 @@ Canonical sections (resolved through the parent specification’s reading map):
 ## Comments
 
 2026-12-26 — Published by the owner's decision. It was split from ticket [158](158-show-names-and-plain-messages-in-the-terminal-and-keep-ids-one-command-away.md), whose names and wording it uses, because it adds a command rather than changing messages. It builds on ticket [20](20-publish-only-the-validated-cumulative-prefix.md). Release tier: Release 2, scheduled from Release 1 use (D182). This grants no implementation, contract-freeze, release or study approval.
+
+2026-12-27 — Ticket [158](158-show-names-and-plain-messages-in-the-terminal-and-keep-ids-one-command-away.md) is resolved, so nothing blocks this ticket. For its design brief:
+
+- Reuse 158's wording for an older landing's ending while another one runs (`another landing of this context ended: …`, `the landing from @N ended: …`) and its tracking of admitted requests.
+- Small faults 158's last review left for this ticket, none of which misreports a landing:
+  - a landing that dropped off the host's list is looked up by ID only once, so after a failed lookup its ending never shows and later endings keep that wording;
+  - a landing read refused because the host is stopping still suggests `/reconnect`;
+  - a failed check whose reason names a missing definition, runner or capacity gets a general sentence in `/cause` instead of its own next step;
+  - a check event that arrives while a window opens can make an old success print again.
+- Three messages still tell the owner to cancel a landing through `/send` with IDs from `/details` (a full check queue, changed required checks, a request already running). `/land cancel` should replace that advice.
+- Two of 158's limits bear on the second and sixth criteria here: a window that opens shows only the latest ended landing of each context, and it stops following an admitted request when the host restarts.
+- Until this ticket lands, the owner needs `/details` and `/timeline` to write a landing request by hand.
