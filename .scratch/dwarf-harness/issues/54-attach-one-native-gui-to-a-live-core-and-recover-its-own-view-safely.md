@@ -21,7 +21,7 @@ Harness workloads remain testing-only until Release 1's exit test passes (D182).
 
 - C7's launcher-protocol, provisional until now, is owner-frozen with producer-ready golden samples before this client consumes it (D182); Fyne v2.8.1 in isolated gui/ module and pinned native toolchain.
 - Actual native application/Core runtime available; no browser or mock-view acceptance.
-- GUI-A/B may start after C7 launcher capability (ticket [31](31-catch-up-two-terminal-views-while-keeping-live-text-ephemeral.md)) alone; no C9 backend capability (tickets [35](35-execute-a-pinned-branching-workflow-with-nonblocking-joins-and-bounded-review-escape.md), [36](36-load-and-update-shared-format-skills-lazily-through-core.md)) or whole-C9 prerequisite.
+- GUI-A/B may start after C7 launcher capability (ticket [31](31-catch-up-two-terminal-views-while-keeping-live-text-ephemeral.md)) and ticket [158](158-show-names-and-plain-messages-in-the-terminal-and-keep-ids-one-command-away.md) (D205); no C9 backend capability (tickets [35](35-execute-a-pinned-branching-workflow-with-nonblocking-joins-and-bounded-review-escape.md), [36](36-load-and-update-shared-format-skills-lazily-through-core.md)) or whole-C9 prerequisite.
 
 ## Acceptance criteria
 

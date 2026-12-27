@@ -14,7 +14,7 @@ DwarfHarness is pre-release. Nothing has been released. The `dwarf-harness` host
 
 Release 1's exit test passed on Windows, and the owner recorded the pass on 2026-12-26, so real work on his repositories may begin (see the [release tiers](docs/ROADMAPS.md#release-tiers)). The test ran on a copy of one of them, with a small standard-library unittest check added; pytest suites are not supported yet. Later containment and layer-release gates still apply. Each step's status is on the [status board](docs/ROADMAPS.md#status-board).
 
-Setup and terminal turns are separate operations. Setup never starts a turn or sends a model request. The owner's Release 1 exit test ran turns on OpenAI through this program (17 model calls). An earlier owner-authorized live drill ran one tool turn through Core's Session in a test driver (`gpt-6-luna`; two calls; one tool). Anthropic has run only against loopback. The program proves neither step C3's exit nor any capacity, latency or isolation figure.
+Setup and terminal turns are separate operations. Setup never starts a turn or sends a model request. The owner's Release 1 exit test ran turns on OpenAI through this program (17 model calls started; 15 answered, and the test cut off the other two on purpose). An earlier owner-authorized live drill ran one tool turn through Core's Session in a test driver (`gpt-6-luna`; two calls; one tool). Anthropic has run only against loopback. The program proves neither step C3's exit nor any capacity, latency or isolation figure.
 
 The first release needs only Windows. The code stays portable, and the check also runs on Linux and macOS.
 
@@ -67,14 +67,14 @@ when a later release is recorded.
 `/output` uses the latest output selector this view printed. An explicit selection
 is `/output {"sequence":N,"artifact":"diagnostic"}` (optional decoded-byte
 `offset`); `events`, `stderr` and `stdout` select individual artifacts. Text pages
-are at most 16 KiB. For a failed Go check, `diagnostic` shows failed-test and
+are at most 16 KiB. For a Go check that did not pass, `diagnostic` shows failed-test and
 package output, then `stderr`, then other events. For a Python check, `diagnostic`
 shows `stderr` in stream order, including tracebacks, and `events` shows the test
 driver's records. Ordinary reads never reveal body text; explicit diagnostic
 auditing does not release an export seal. Missing, corrupt, deliberately collected
-and withheld bodies have distinct states. If either body is unavailable,
-`diagnostic` shows neither and names the unavailable body. You can still select
-the other body directly. For example, if Python `events` is refused, select `stderr`.
+and withheld bodies have distinct states. If `events` or
+`stderr` is withheld, collected, missing, corrupt or cannot be decoded, `diagnostic`
+shows neither and names that body. You can still select the other one directly.
 Private `argument`, `result` and `final` objects are not browsable through output.
 
 `/cause` repeats the last refusal this view printed. To read a recorded or live
