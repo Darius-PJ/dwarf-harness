@@ -167,7 +167,7 @@ func validPart(name string) bool {
 
 // checkHandle runs before reading data or enumerating children. Cloud tags
 // 0x9000001a through 0x9000f01a vary only in bits 12..15.
-func checkHandle(h windows.Handle, name string, allowCloud bool) (windows.ByHandleFileInformation, error) {
+func checkHandle(h windows.Handle, name string) (windows.ByHandleFileInformation, error) {
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
 		return info, folderIO(err)
@@ -178,7 +178,7 @@ func checkHandle(h windows.Handle, name string, allowCloud bool) (windows.ByHand
 	}
 	if a&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 		var tag struct{ attributes, tag uint32 }
-		if !allowCloud || windows.GetFileInformationByHandleEx(h, windows.FileAttributeTagInfo, (*byte)(unsafe.Pointer(&tag)), uint32(unsafe.Sizeof(tag))) != nil || tag.tag&^0xf000 != 0x9000001a {
+		if windows.GetFileInformationByHandleEx(h, windows.FileAttributeTagInfo, (*byte)(unsafe.Pointer(&tag)), uint32(unsafe.Sizeof(tag))) != nil || tag.tag&^0xf000 != 0x9000001a {
 			return info, errFolderRefused
 		}
 	}
@@ -245,24 +245,29 @@ func protection(p FolderProtection, root windows.Handle) (map[fileID]bool, error
 	base = strings.ToUpper(base) + `\`
 	blocked := make(map[fileID]bool)
 	for _, group := range []struct {
-		paths          []string
-		denyBelow      bool
-		denyContaining bool
+		paths      []string
+		denyBelow  bool
+		repository bool
 	}{
-		{[]string{p.Colony}, true, true},
-		{p.AppData, true, true},
-		{[]string{p.Program}, false, true},
-		{p.Repositories, true, false},
+		{paths: []string{p.Colony}, denyBelow: true},
+		{paths: p.AppData, denyBelow: true},
+		{paths: []string{p.Program}},
+		{paths: p.Repositories, denyBelow: true, repository: true},
 	} {
 		for _, path := range group.paths {
 			// Resolve trusted locations as the host sees them, including any
 			// redirection. No caller-supplied child is opened this way.
 			h, err := absoluteDir(path, 0)
+			// A missing repository has no identity to protect. Check it
+			// again on the next open; all other failures still refuse.
+			if group.repository && err == errFolderAbsent {
+				continue
+			}
 			if err != nil {
 				return nil, errFolderDenied
 			}
 			id, err := identity(h)
-			if err == nil && group.denyContaining {
+			if err == nil && !group.repository {
 				var full string
 				full, err = finalName(h, volumeGUID)
 				if strings.HasPrefix(strings.ToUpper(full)+`\`, base) {
@@ -305,7 +310,7 @@ func resolveGive(path string) (FolderLocation, error) {
 	if !localNTFS(h) {
 		return FolderLocation{}, errFolderUnsupported
 	}
-	if _, err := checkHandle(h, "", false); err != nil {
+	if _, err := checkHandle(h, ""); err != nil {
 		return FolderLocation{}, errFolderDenied
 	}
 	rel := strings.TrimPrefix(path[len(volume):], `\`)
@@ -320,7 +325,7 @@ func resolveGive(path string) (FolderLocation, error) {
 			}
 			windows.CloseHandle(h)
 			h = next
-			if _, err := checkHandle(h, "", false); err != nil {
+			if _, err := checkHandle(h, ""); err != nil {
 				return FolderLocation{}, errFolderDenied
 			}
 		}
@@ -387,7 +392,7 @@ func OpenFolder(location FolderLocation, p FolderProtection) (*Folder, error) {
 		if i == len(parts) && (fmt.Sprintf("%016x", id.volume) != location.Volume || fmt.Sprintf("%x", id.file) != location.File) {
 			return nil, errFolderMissing
 		}
-		info, err := checkHandle(h, name, true)
+		info, err := checkHandle(h, name)
 		if err != nil {
 			return nil, err
 		}
@@ -493,7 +498,7 @@ func (w *folderWalk) descend(parent windows.Handle, part string, create bool) (w
 		return 0, err
 	}
 	w.dirs = append(w.dirs, h)
-	if _, err := checkHandle(h, part, true); err != nil {
+	if _, err := checkHandle(h, part); err != nil {
 		return 0, err
 	}
 	if err := w.f.checkDirectory(h); err != nil {
@@ -517,7 +522,7 @@ func (w *folderWalk) walk(parts []string) (windows.Handle, []string, error) {
 }
 
 func checkedFile(h windows.Handle, name string) (windows.ByHandleFileInformation, error) {
-	info, err := checkHandle(h, name, true)
+	info, err := checkHandle(h, name)
 	if err == nil && info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
 		err = errFolderRefused
 	}
@@ -535,7 +540,7 @@ func readText(h windows.Handle, info windows.ByHandleFileInformation, limit int6
 		return nil, folderIO(err)
 	}
 	if uint64(n) != size {
-		return nil, errFolderConflict
+		return nil, errFolderInUse
 	}
 	if !utf8.Valid(buf[:n]) || strings.IndexByte(string(buf[:n]), 0) >= 0 {
 		return nil, errFolderNotText
@@ -628,7 +633,7 @@ func (f *Folder) List(path string, limit int64) (FolderListing, error) {
 			result.Skipped++
 			continue
 		}
-		info, err := checkHandle(child, name, true)
+		info, err := checkHandle(child, name)
 		isDir := info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0
 		if err == nil && isDir {
 			err = f.checkDirectory(child)
@@ -880,7 +885,9 @@ func renameHandle(h, parent windows.Handle, name string, replace bool) error {
 	}
 	rename.parent = parent
 	rename.length = uint32(2 * copy(rename.name[:], u[:len(u)-1]))
-	size := uint32(unsafe.Offsetof(rename.name)) + rename.length
+	// One UTF-16 unit plus the header is shorter than the fixed structure.
+	// The buffer size includes its padding; length counts only the leaf.
+	size := uint32(unsafe.Sizeof(rename))
 	var status windows.IO_STATUS_BLOCK
 	return folderIO(windows.NtSetInformationFile(h, &status, (*byte)(unsafe.Pointer(&rename)), size, fileRenameInformationEx))
 }

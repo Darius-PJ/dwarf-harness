@@ -24,7 +24,8 @@
 // delete or replacement between the final identity check and the rename.
 //
 // Nothing falls back silently. There is no power-loss guarantee: durability
-// relies on the file system and device honouring their flushes (B3).
+// relies on the file system and device honouring their flushes. Only
+// Windows on NTFS has been exercised (B3).
 package durable
 
 import (

@@ -51,6 +51,41 @@ func TestFolderStaysInside(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, ".git", "HEAD"), []byte("private"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Inspect the shared fixture before the given directory is moved.
+	t.Run("protected colony", func(t *testing.T) {
+		inside := filepath.Join(p.Colony, "history")
+		if err := os.Mkdir(inside, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := InspectFolder(inside, p); !errors.Is(err, errFolderDenied) {
+			t.Fatalf("give inside colony: %v", err)
+		}
+	})
+	t.Run("repository-shaped folder", func(t *testing.T) {
+		repo := root + "-bare"
+		for _, dir := range []string{"objects", "refs"} {
+			if err := os.MkdirAll(filepath.Join(repo, dir), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(repo, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := InspectFolder(repo, p); !errors.Is(err, errFolderDenied) {
+			t.Fatalf("give repository data: %v", err)
+		}
+	})
+	t.Run("missing repository", func(t *testing.T) {
+		protected := p
+		protected.Repositories = []string{root + "-gone"}
+		if got, err := InspectFolder(root, protected); err != nil || got != location {
+			t.Fatalf("ordinary give beside a missing repository: %+v, %v", got, err)
+		}
+		protected.Repositories = append(protected.Repositories, root)
+		if _, err := InspectFolder(root, protected); !errors.Is(err, errFolderDenied) {
+			t.Fatalf("give an existing repository listed after a missing one: %v", err)
+		}
+	})
 	refused := []string{".git/HEAD"}
 	t.Run("junction", func(t *testing.T) {
 		// These two rows populate the same directory for the listing below.
@@ -113,13 +148,13 @@ func TestFolderChangeIsCompareAndSwap(t *testing.T) {
 	const path = "drafts/note.txt"
 	old := sha256.Sum256([]byte("old"))
 	fresh := sha256.Sum256([]byte("new"))
-	check := func(name string, want FolderState) {
+	check := func(t *testing.T, name string, want FolderState) {
 		t.Helper()
 		if got, err := f.Observe(name); err != nil || got != want {
 			t.Fatalf("%s: %+v, %v; want %+v", name, got, err, want)
 		}
 	}
-	apply := func(c *FolderChange, temporary string, authorize func() bool) {
+	apply := func(t *testing.T, c *FolderChange, temporary string, authorize func() bool) {
 		t.Helper()
 		defer c.Close()
 		if changed, err := c.Apply(temporary, authorize); err != nil || !changed {
@@ -131,14 +166,43 @@ func TestFolderChangeIsCompareAndSwap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	apply(c, folderTemp, allow)
-	check(path, FolderState{true, old, 3})
+	apply(t, c, folderTemp, allow)
+	check(t, path, FolderState{true, old, 3})
+	t.Run("create onto taken name", func(t *testing.T) {
+		c, err := f.PrepareCreate(path, "new")
+		if c != nil {
+			c.Close()
+		}
+		if !errors.Is(err, errFolderConflict) {
+			t.Fatalf("create over existing file: %v", err)
+		}
+		check(t, path, FolderState{true, old, 3})
+	})
+	t.Run("authority revoked", func(t *testing.T) {
+		c, err := f.PrepareReplace(path, old, "new")
+		if err != nil {
+			t.Fatal(err)
+		}
+		called := false
+		changed, err := c.Apply(folderTemp, func() bool {
+			called = true
+			return false
+		})
+		c.Close()
+		if !called || changed || err != nil {
+			t.Fatalf("refused change: called=%t, changed=%t, %v", called, changed, err)
+		}
+		check(t, path, FolderState{true, old, 3})
+		if _, err := os.Stat(filepath.Join(location.Path, "drafts", folderTemp)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("temporary file after refusal: %v", err)
+		}
+	})
 	c, err = f.PrepareReplace(path, old, "new")
 	if err != nil {
 		t.Fatal(err)
 	}
 	attempted := false
-	apply(c, folderTemp, func() bool {
+	apply(t, c, folderTemp, func() bool {
 		attempted = true
 		name, err := windows.UTF16PtrFromString(filepath.Join(location.Path, path))
 		if err != nil {
@@ -156,14 +220,14 @@ func TestFolderChangeIsCompareAndSwap(t *testing.T) {
 	if !attempted {
 		t.Fatal("replaced without the authority check")
 	}
-	check(path, FolderState{true, fresh, 3})
+	check(t, path, FolderState{true, fresh, 3})
 	if c, err := f.PrepareReplace(path, old, "stale"); !errors.Is(err, errFolderConflict) {
 		if c != nil {
 			c.Close()
 		}
 		t.Fatalf("stale digest: %v", err)
 	}
-	check(path, FolderState{true, fresh, 3})
+	check(t, path, FolderState{true, fresh, 3})
 	c, err = f.PrepareRename(path, "final.txt", fresh)
 	if err != nil {
 		t.Fatal(err)
@@ -179,8 +243,8 @@ func TestFolderChangeIsCompareAndSwap(t *testing.T) {
 	if changed || !errors.Is(err, errFolderConflict) {
 		t.Fatalf("rename onto taken name: changed=%t, %v", changed, err)
 	}
-	check(path, FolderState{true, fresh, 3})
-	check("final.txt", FolderState{true, old, 3})
+	check(t, path, FolderState{true, fresh, 3})
+	check(t, "final.txt", FolderState{true, old, 3})
 	const destination = "archive/notes/free.txt"
 	c, err = f.PrepareRename(path, destination, fresh)
 	if err != nil {
@@ -190,15 +254,68 @@ func TestFolderChangeIsCompareAndSwap(t *testing.T) {
 		c.Close()
 		t.Fatalf("destination directory before intent: %v", err)
 	}
-	apply(c, "", allow)
-	check(path, FolderState{})
-	check(destination, FolderState{true, fresh, 3})
+	apply(t, c, "", allow)
+	check(t, path, FolderState{})
+	check(t, destination, FolderState{true, fresh, 3})
 	c, err = f.PrepareDelete(destination, fresh)
 	if err != nil {
 		t.Fatal(err)
 	}
-	apply(c, "", allow)
-	check(destination, FolderState{})
+	apply(t, c, "", allow)
+	check(t, destination, FolderState{})
+
+	t.Run("one-character name", func(t *testing.T) {
+		// Exercise both ways to install a single UTF-16 unit, independently.
+		create, err := f.PrepareCreate("a", "new")
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed, err := create.Apply(folderTemp, allow)
+		create.Close()
+		if !changed || err != nil {
+			t.Errorf("create a: changed=%t, %v", changed, err)
+		}
+		move, err := f.PrepareRename("final.txt", "drafts/a", old)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed, err = move.Apply("", allow)
+		move.Close()
+		if !changed || err != nil {
+			t.Errorf("rename to drafts/a: changed=%t, %v", changed, err)
+		}
+		check(t, "a", FolderState{true, fresh, 3})
+		check(t, "drafts/a", FolderState{true, old, 3})
+		check(t, "final.txt", FolderState{})
+	})
+	t.Run("empty file", func(t *testing.T) {
+		const name = "empty.txt"
+		empty := sha256.Sum256(nil)
+		c, err := f.PrepareCreate(name, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		apply(t, c, folderTemp, allow)
+		check(t, name, FolderState{true, empty, 0})
+		c, err = f.PrepareReplace(name, empty, "new")
+		if err != nil {
+			t.Fatal(err)
+		}
+		apply(t, c, folderTemp, allow)
+		check(t, name, FolderState{true, fresh, 3})
+		c, err = f.PrepareReplace(name, fresh, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		apply(t, c, folderTemp, allow)
+		check(t, name, FolderState{true, empty, 0})
+		c, err = f.PrepareDelete(name, empty)
+		if err != nil {
+			t.Fatal(err)
+		}
+		apply(t, c, "", allow)
+		check(t, name, FolderState{})
+	})
 }
 
 func TestFolderKilledWriteLeavesOldOrNew(t *testing.T) {
