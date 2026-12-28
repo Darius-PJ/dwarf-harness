@@ -11,7 +11,9 @@ import (
 
 // Reflected checks a literal or a JSON value during the live borrow. It also
 // checks decoded member names and strings, not just their escaped spellings.
-// It cannot detect arbitrary transformations by the credential recipient.
+// Only session IDs of at least 16 visible ASCII characters are screened;
+// shorter IDs can match ordinary text. This threshold never applies to the
+// bearer. Arbitrary transformations by the recipient cannot be detected.
 func (s *Session) Reflected(data []byte) bool {
 	return inspect(data, s.bearer, s.sessionID, false) == reflected
 }
@@ -20,7 +22,7 @@ func (s *Session) Reflected(data []byte) bool {
 // and broken surrogate pairs before any map decoding or publication.
 func inspect(raw, bearer []byte, sessionID string, arguments bool) string {
 	contains := func(data []byte) bool {
-		return len(bearer) != 0 && bytes.Contains(data, bearer) || sessionID != "" && bytes.Contains(data, []byte(sessionID))
+		return len(bearer) != 0 && bytes.Contains(data, bearer) || len(sessionID) >= 16 && bytes.Contains(data, []byte(sessionID))
 	}
 	if contains(raw) {
 		return reflected

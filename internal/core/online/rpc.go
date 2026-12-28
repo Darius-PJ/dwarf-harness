@@ -120,6 +120,11 @@ func (s *Session) respond(id json.RawMessage, method string) string {
 		return invalid
 	}
 	s.requests[identity] = true
+	if s.ended {
+		// A previous auxiliary POST got a 404. Validate the rest of the
+		// incoming stream, but never write to the expired session.
+		return ""
+	}
 	response := map[string]any{"jsonrpc": "2.0", "id": id}
 	if method == "ping" {
 		response["result"] = struct{}{}
@@ -131,6 +136,12 @@ func (s *Session) respond(id json.RawMessage, method string) string {
 		return invalid
 	}
 	_, cause := s.send(s.ctx, "POST", body, nil, nil)
+	if s.called {
+		// During tools/call, delivery of our reply is best effort. The
+		// action's answer may precede or follow this request; keep parsing
+		// so it must still be valid, complete and unique.
+		return ""
+	}
 	return cause
 }
 

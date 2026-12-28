@@ -30,7 +30,7 @@ func localList(t *testing.T, version string, serve func(http.ResponseWriter, str
 			t.Error("wrong endpoint, authorization or request headers")
 		}
 		v := req.Header.Get("MCP-Protocol-Version")
-		hasSession := req.Header.Get("MCP-Session-Id") == "fixture-session"
+		hasSession := req.Header.Get("MCP-Session-Id") == "fixture-session1"
 		t.Logf("wire: %s %s version=%q session=%t %s", req.Method, req.RequestURI, v, hasSession, raw)
 		if req.Method == "DELETE" {
 			if !hasSession || v != version || len(raw) != 0 {
@@ -60,7 +60,7 @@ func localList(t *testing.T, version string, serve func(http.ResponseWriter, str
 				t.Error("not a fresh June initialization")
 			}
 			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("MCP-Session-Id", "fixture-session")
+			w.Header().Set("MCP-Session-Id", "fixture-session1")
 			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":%q,"capabilities":{"tools":{}}}}`, m.ID, version)
 			return
 		}
@@ -119,6 +119,34 @@ func localList(t *testing.T, version string, serve func(http.ResponseWriter, str
 
 func TestOnlineClient(t *testing.T) {
 	t.Parallel()
+	t.Run("final before failed reply", func(t *testing.T) {
+		t.Parallel()
+		const result = `{"content":[{"type":"text","text":"recorded"}]}`
+		var calls, replies atomic.Int32
+		s, _, cause := localList(t, march, func(w http.ResponseWriter, method, id string, _ json.RawMessage) {
+			w.Header().Set("Content-Type", "application/json")
+			switch method {
+			case "tools/list":
+				fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":%s}`, id, firstPage)
+			case "tools/call":
+				calls.Add(1)
+				fmt.Fprintf(w, `[{"jsonrpc":"2.0","id":%s,"result":%s},{"jsonrpc":"2.0","id":17,"method":"sampling/createMessage"}]`, id, result)
+			case "reply":
+				replies.Add(1)
+				w.WriteHeader(http.StatusServiceUnavailable)
+			default:
+				t.Errorf("unexpected method %s", method)
+			}
+		})
+		if cause != "" {
+			t.Fatal(cause)
+		}
+		got := s.Call("read", []byte(`{}`), func() bool { return true })
+		if got.Outcome != "returned" || got.Cause != "" || got.ResponseKind != "tool_result" || got.RemoteError ||
+			string(got.Response) != result || calls.Load() != 1 || replies.Load() != 1 {
+			t.Fatalf("call: %+v, posts=%d replies=%d", got, calls.Load(), replies.Load())
+		}
+	})
 	for _, version := range []string{june, march} {
 		t.Run(version, func(t *testing.T) {
 			t.Parallel()
@@ -204,7 +232,7 @@ func TestOnlineClientRefusesIncompleteCatalogue(t *testing.T) {
 					case "repeated cursor":
 						page = `{"tools":[],"nextCursor":"more"}`
 					case "reflected member":
-						page = `{"tools":[{"name":"next","fixture\u002dsession":true}]}`
+						page = `{"tools":[{"name":"next","fixture\u002dsession1":true}]}`
 					case "stream budget":
 						// Individually below 2 MiB; together with initialization
 						// and the first page the comment exceeds the budget.
