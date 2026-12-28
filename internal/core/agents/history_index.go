@@ -919,8 +919,31 @@ type historySourceValue struct {
 
 func (h *historyIndex) source(sequence int64, through uint64, colony uuid.UUID) (ledger.Record, bool) {
 	record, hit := h.acceptedRecord(sequence, through, colony)
-	// Complete-commit payload reuse must not widen source eligibility.
-	if !hit || record.Type != ledger.TypePrivateRevision && record.Type != ledger.TypePrivateScopedRevision && record.Type != ledger.TypePrivateTurnRevision && len(record.BodyRefs) == 0 {
+	if !hit || len(record.BodyRefs) != 0 {
+		return record, hit
+	}
+	switch record.Type {
+	case ledger.TypePrivateRevision, ledger.TypePrivateScopedRevision, ledger.TypePrivateTurnRevision:
+		return record, true
+	}
+	// Pending children also cite bodyless records. Only these checked v1
+	// witnesses, not every cached commit member, qualify as sources.
+	if record.TypeVersion != 1 {
+		return ledger.Record{}, false
+	}
+	var err error
+	switch record.Type {
+	case ledger.TypeRuntimeToolStarted:
+		_, err = ledger.DecodeRuntimeToolStarted(record.Payload)
+	case ledger.TypeRuntimePaidReserved:
+		_, err = ledger.DecodeRuntimePaidReserved(record.Payload)
+	case ledger.TypeRuntimeWorkAdmitted:
+		_, err = ledger.DecodeRuntimeWorkAdmitted(record.Payload)
+	default:
+		return ledger.Record{}, false
+	}
+	if err != nil {
+		h.discard(historyKey{kind: historySource, sequence: uint64(sequence)})
 		return ledger.Record{}, false
 	}
 	return record, true
@@ -1176,12 +1199,18 @@ func (d *commandDirectory) advance(c ledger.Commit, generation uint64) {
 			key = directoryKey{kind: directoryContinuation, id: r.TurnID}
 			d.add(directoryKey{kind: directoryTurnStatus, id: r.TurnID}, row)
 			if err == nil {
+				// A tool and its native effect can promise the same command.
+				// Index the record once per command, not once per child.
+				seen := make(map[uuid.UUID]bool, len(v.Pending))
+				promised := row
+				promised.link = r.TurnID
 				for _, pending := range v.Pending {
-					if pending.CommandID != (uuid.UUID{}) {
-						promised := row
-						promised.link = r.TurnID
-						d.add(directoryKey{kind: directoryPromisedCommand, id: pending.CommandID}, promised)
+					id := pending.CommandID
+					if id == (uuid.UUID{}) || seen[id] {
+						continue
 					}
+					seen[id] = true
+					d.add(directoryKey{kind: directoryPromisedCommand, id: id}, promised)
 				}
 			}
 		case ledger.TypeLauncherCommandBound:

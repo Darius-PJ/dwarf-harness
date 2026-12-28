@@ -945,6 +945,35 @@ func TestHistoryIndexDescriptionWitness(t *testing.T) {
 
 func TestHistoryIndexCommandOccurrences(t *testing.T) {
 	t.Parallel()
+	t.Run("shared_pending_command", func(t *testing.T) {
+		t.Parallel()
+		f, owner := continuationReadyFixture(t)
+		s, turn, effect := f.service, owner.Snapshot.TurnID, uuid.NewV7()
+		next, err := s.updateContinuation(t.Context(), owner.Origin, turn, "owner.advance", nil, func(a *ledger.ContinuationArguments, old continuationState, command uuid.UUID) error {
+			a.State, a.OperationID, a.Generation = "tool_pending", command, old.Snapshot.Generation+1
+			a.Pending = []ledger.ContinuationPending{
+				{Kind: "local_work", ID: uuid.NewV7(), CommandID: effect, ExpectedVersion: 1},
+				{Kind: "tool", ID: uuid.NewV7(), CommandID: effect, ExpectedVersion: 1},
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		through := f.store.Durable()
+		rows, hit, err := s.history.occurrences(directoryKey{kind: directoryPromisedCommand, id: effect}, 0, through)
+		if err != nil || !hit || len(rows) != 1 || rows[0].sequence != next.Sequence {
+			t.Fatalf("shared promise at %d: rows=%+v hit=%v err=%v", next.Sequence, rows, hit, err)
+		}
+		s.deps.beforeRangeRead = func(after, through uint64) {
+			if after == 0 {
+				t.Errorf("shared promise forced a prefix scan through %d", through)
+			}
+		}
+		if got, err := s.promisedContinuation(t.Context(), nil, effect, through); err != nil || got != turn {
+			t.Fatalf("promised turn: got %v, want %v, err=%v", got, turn, err)
+		}
+	})
 	ctx := context.Background()
 	f := newServiceFixture(t, serviceDeps{})
 	b := registerPrivate(t, f.service, 10)
@@ -1545,6 +1574,33 @@ func TestHistoryIndexAcceptedSources(t *testing.T) {
 
 func TestHistoryIndexSourceEligibility(t *testing.T) {
 	t.Parallel()
+	t.Run("pending_sources", func(t *testing.T) {
+		t.Parallel()
+		f, commits := scopedGoldenFixture(t, "15", -1)
+		var err error
+		f.service, _, err = Open(t.Context(), f.store, f.root, DefaultLimits())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Compare Open's warm answers with the independent golden Reader.
+		// A cold lookup would suspend on the empty read set.
+		sources := make(map[string]ledger.Record)
+		for _, c := range commits {
+			for _, r := range c.Records {
+				sources[r.Type] = r
+			}
+		}
+		for _, kind := range []string{ledger.TypeRuntimeToolStarted, ledger.TypeRuntimePaidReserved, ledger.TypeRuntimeWorkAdmitted} {
+			want := sources[kind]
+			if want.Seq == 0 || len(want.BodyRefs) != 0 {
+				t.Fatalf("missing bodyless %s witness", kind)
+			}
+			got, found, err := f.service.sourceRecord(t.Context(), &historyReadSet{}, int64(want.Seq), f.store.Durable())
+			if err != nil || !found || !reflect.DeepEqual(got, want) {
+				t.Errorf("%s: warm source differs from reader: found=%v err=%v", kind, found, err)
+			}
+		}
+	})
 	for _, kind := range []string{"unconsumed-body-reference", "command-without-body-reference"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
