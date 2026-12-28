@@ -21,7 +21,7 @@ type ToolOwner interface {
 	ChangeTools(context.Context, uuid.UUID, launcher.ToolsChange) (launcher.ToolsChangeResult, error)
 }
 
-const toolsUsage = "Use /tools, /tools Agent, /tools give Agent RIGHT [in PROJECT] or /tools take Agent RIGHT [in PROJECT]. Rights: read, change, checks, tasks. Nothing was sent."
+var toolsUsage = "Use /tools, /tools Agent, /tools give Agent RIGHT [in PROJECT] or /tools take Agent RIGHT [in PROJECT]. Rights: " + strings.Join(launcher.ToolRights(), ", ") + ". Nothing was sent."
 
 func parseToolsChange(rest string, fields []string) (launcher.ToolsChange, bool) {
 	var a launcher.ToolsChange
@@ -29,10 +29,13 @@ func parseToolsChange(rest string, fields []string) (launcher.ToolsChange, bool)
 		return a, false
 	}
 	a.Action, a.Agent, a.Right = fields[0], fields[1], fields[2]
-	region, _, ok := ledger.ToolRightsBundle(a.Right)
-	if !ok || len(fields) == 3 {
-		return a, ok
+	if !slices.Contains(launcher.ToolRights(), a.Right) {
+		return a, false
 	}
+	if len(fields) == 3 {
+		return a, true
+	}
+	region, _, _ := ledger.ToolRightsBundle(a.Right)
 	if region != "workspace" || len(fields) < 5 || fields[3] != "in" {
 		return a, false
 	}
@@ -113,7 +116,7 @@ func (r *runner) lostTools(j job) {
 	agent := j.command.Arguments.(launcher.ToolsChange).Agent
 	r.unknownTools = &launcher.ToolsList{Agent: agent, Attempt: attempt}
 	r.toolsNotice(j.metadata(session.CommandResult{}), fmt.Sprintf("command_id=%s connection_id=%s agent=%q outcome=unknown", attempt.CommandID, attempt.ConnectionID, agent),
-		"The connection ended before the reply, so it is unknown whether "+escape(agent)+"'s rights changed. Type /reconnect to find out; this window won't send the command again.")
+		"No reply was received, so it is unknown whether "+escape(agent)+"'s rights changed. Type /reconnect to find out; this window won't send the command again.")
 }
 
 func (r *runner) toolsLookupFailed(a *launcher.ToolsAttempt, code launcher.Code, advice string) {

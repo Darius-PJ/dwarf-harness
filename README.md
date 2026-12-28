@@ -133,9 +133,10 @@ Use these commands while the host is running:
 ```
 
 `/tools` lists every registered agent. `/tools Scout` shows just Scout.
-Names ignore case. Each row says which contexts have the right. Brackets
-show a narrower path or only part of a right. `set up separately` lists
-other permissions; use `grant issue` with the host stopped for finer grants.
+Agent names ignore case. Project names must match exactly. Each row says
+which contexts have the right. Brackets show a narrower path or only part
+of a right. `set up separately` lists other permissions; use `grant issue`
+with the host stopped for finer grants.
 
 - `read` lets the agent read and search files in its copy of the project.
 - `change` lets it write and edit files. It doesn't give `read`.
@@ -148,6 +149,7 @@ project in all of Scout's contexts, including ones created later. Use the
 repository's folder name, or its full path if names collide. Double quotes
 are optional, even with spaces. You can omit the project when giving a
 right if there's only one project. The tool is offered from the next turn.
+An agent given a right in a project is told its folder name and project ID.
 Capacity and spending limits don't change.
 
 `/tools take Scout read` takes away reading and searching in **every**

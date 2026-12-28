@@ -112,6 +112,44 @@ func TestPlainCancelledSpeech(t *testing.T) {
 	}
 }
 
+func TestPlainRefusedToolCall(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, op, outcome string
+		receipt           int64
+		want              []string
+	}{
+		{"unknown_or_denied", "unrecognized", "denied", 0, []string{"before it ran", "doesn't exist", "/tools Scout"}},
+		{"correction", "invalid_argument", "invalid_argument", 0, []string{"wasn't valid", "told what to correct"}},
+		{"no_start", "", "denied", 0, []string{"operation details are missing"}},
+		{"withheld", "file.write", "denied", 12, []string{"write doc.txt", "it ran", "withheld", "stays changed"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, out, scout, _ := plainWindow()
+			id := uuid.NewV7()
+			if row.op != "" {
+				start := ledger.RuntimeToolStarted{ToolID: id, Operation: row.op}
+				if row.op == "file.write" {
+					start.Target = &ledger.Resource{PathPrefix: "doc.txt"}
+				}
+				r.event(plainEvent(scout, start))
+			}
+			r.event(plainEvent(scout, ledger.RuntimeToolResult{ToolID: id, Outcome: row.outcome, EffectReceiptSequence: row.receipt}))
+			text := out.String()
+			if !strings.Contains(text, "/cause @1") || strings.Contains(text, id.String()) || row.receipt != 0 && strings.Contains(text, "nothing was done") {
+				t.Fatalf("wrong effect or reference: %s", text)
+			}
+			for _, part := range row.want {
+				if !strings.Contains(text, part) {
+					t.Fatalf("missing %q: %s", part, text)
+				}
+			}
+			t.Log(text)
+		})
+	}
+}
+
 func TestPlainDeniedToolAndReference(t *testing.T) {
 	t.Parallel()
 	r, out, a, b := plainWindow()

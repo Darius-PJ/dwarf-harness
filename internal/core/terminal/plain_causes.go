@@ -175,7 +175,7 @@ func plainCause(code, service string, n uint64, turn bool) string {
 	case "checks_disabled":
 		return "In-turn checks are disabled. Configure mid_turn_checks.max_runs_per_turn, total_ms and stop_grace_ms before new work."
 	case "checks_invalid_names":
-		return "These check names aren't valid. Use exact declared qualified names from one allowed workspace."
+		return "The agent asked which checks are declared, or gave a name that isn't valid."
 	case "checks_undeclared":
 		return "A check isn't declared. Use only declared check names."
 	case "checks_read_scope":

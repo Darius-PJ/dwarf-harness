@@ -609,8 +609,14 @@ func validateValue(value any) error {
 	return nil
 }
 
+// ToolRights returns the rights supported by this launcher, in display order.
+// The ledger may already recognize rights the launcher cannot change yet.
+func ToolRights() []string {
+	return []string{"read", "change", "checks", "tasks"}
+}
+
 func toolRight(right string) bool {
-	return right == "read" || right == "change" || right == "checks" || right == "tasks"
+	return slices.Contains(ToolRights(), right)
 }
 
 func validHolds(count int64, micros string) bool {

@@ -26,13 +26,17 @@ func (c *connection) dispatchTools(r launcher.Request) {
 		h.mu.Unlock()
 		defer h.submissions.Done()
 
-		registered, err := h.composition.Workspace.ListWorkspaces()
-		if err != nil {
-			c.respondError(r, refusalCode(err), nil, err)
-			return
+		var projects projectNames
+		if list, ok := r.Arguments.(launcher.ToolsList); !ok || list.Attempt == nil {
+			registered, err := h.composition.Workspace.ListWorkspaces()
+			if err != nil {
+				c.respondError(r, refusalCode(err), nil, err)
+				return
+			}
+			projects = toolProjects(registered)
 		}
-		projects := toolProjects(registered)
 		var result any
+		var err error
 		switch a := r.Arguments.(type) {
 		case launcher.ToolsList:
 			result, err = c.listTools(a, projects)
@@ -148,7 +152,7 @@ func (c *connection) listTools(a launcher.ToolsList, projects projectNames) (lau
 	if err != nil {
 		return launcher.ToolsListResult{}, err
 	}
-	out := launcher.ToolsListResult{Agents: []launcher.ToolsAgent{}, AgentUnknown: page.AgentUnknown, NextAgentID: page.NextAgentID, ThroughSeq: int64(page.ThroughSequence)}
+	out := launcher.ToolsListResult{Agents: []launcher.ToolsAgent{}, AgentUnknown: page.AgentUnknown, ThroughSeq: int64(page.ThroughSequence)}
 	if a.Attempt != nil {
 		switch {
 		case page.Applied:
@@ -158,7 +162,11 @@ func (c *connection) listTools(a launcher.ToolsList, projects projectNames) (lau
 		default:
 			out.AttemptState = "not_applied"
 		}
+		// A lost reply must be resolvable even if one agent's rights
+		// alone would exceed the frame limit.
+		return out, nil
 	}
+	out.NextAgentID = page.NextAgentID
 	for _, agent := range page.Agents {
 		view := launcher.ToolsAgent{
 			AgentID: agent.AgentID, AgentName: agent.AgentName, ToolsCoverage: toolCoverage(agent.ToolRightsCoverage),

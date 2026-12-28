@@ -518,9 +518,21 @@ func (r *runner) toolResult(m message, v ledger.RuntimeToolResult) {
 	past, action := toolWords(start)
 	n := r.messages.count + 1
 	if action == "" {
-		text := "A tool returned a result without its operation details; its effect is unknown."
-		if v.Outcome == "denied" || v.Outcome == "invalid_argument" {
-			text = "A tool was refused; its operation details are missing."
+		var text string
+		switch start.Operation {
+		case "unrecognized":
+			command := "/tools"
+			if name := r.names[m.ids.agent]; name != "" {
+				command += " " + escape(name)
+			}
+			text = "A tool call was refused before it ran: the agent asked for a tool that doesn't exist, doesn't hold the right for it, or named something its rights don't cover. Nothing was done. " + command + " shows its rights."
+		case "invalid_argument":
+			text = "A tool call wasn't valid, so nothing was done; the agent was told what to correct."
+		default:
+			text = "A tool returned a result without its operation details; its effect is unknown."
+			if v.Outcome == "denied" || v.Outcome == "invalid_argument" {
+				text = "A tool was refused; its operation details are missing."
+			}
 		}
 		r.report(m, fmt.Sprintf("%s See /cause @%d.", text, n))
 		return
@@ -530,6 +542,10 @@ func (r *runner) toolResult(m message, v ledger.RuntimeToolResult) {
 		return
 	}
 	text := "couldn't " + action
+	if v.Outcome == "denied" && v.EffectReceiptSequence != 0 {
+		r.report(m, fmt.Sprintf("%s: it ran, but its result was withheld because the agent's rights or the turn changed meanwhile. Anything it changed stays changed. See /cause @%d.", text, n))
+		return
+	}
 	if start.Operation == "checks.run" {
 		text = "checks didn't finish"
 	}

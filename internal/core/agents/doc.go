@@ -1488,6 +1488,12 @@
 // and tools_invoke_v1 are offered together when any operation in the closed
 // catalogue is held. No tools means no tool choice. The offer stays fixed
 // for the turn; it neither grants authority nor constrains later grants.
+// For agent-wide workspace rights only, the matching descriptions name the
+// registered folders and workspace IDs in ID order. The provider gets no
+// parent paths, even for duplicate names. Missing registrations are omitted.
+// Each description has a conservative 1,024-byte bound; a count replaces
+// entries that do not fit. Checks include instructions for listing names.
+//
 // Every call is normalized first: a renderable correction is a static result
 // using one tool count and no model call, while unrenderable arguments stop
 // the turn. The authorizing chain is the byte-smallest qualifying current leaf;

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/Darius-PJ/dwarf-harness/internal/core/providers"
@@ -193,9 +194,39 @@ func (s *modelSchema) offered(held map[string]bool) bool {
 	return false
 }
 
-func modelToolDefinitions() []providers.Tool { return offeredDefinitions(nil) }
+func modelToolDefinitions() []providers.Tool { return offeredDefinitions(nil, nil) }
 
-func offeredDefinitions(held map[string]bool) []providers.Tool {
+func (tool modelTool) offeredDescription(projects []string) string {
+	if len(projects) == 0 {
+		return tool.description
+	}
+	const limit = 1024 // Conservative byte bound for the whole provider description.
+	text := tool.description + " Projects given to this agent for it: "
+	end := "."
+	if tool.schema.operation == "checks.run" {
+		end += ` A check's name is <workspace_id>:<check>. To list a project's declared checks, call with only "<workspace_id>:"; the error's "allowed" member lists them.`
+	}
+	for i, entry := range projects {
+		if i != 0 {
+			entry = "; " + entry
+		}
+		// Reserve room for the count before accepting a whole name and ID.
+		size := len(text) + len(entry) + len(end)
+		if left := len(projects) - i - 1; left > 0 {
+			size += len("; and " + strconv.Itoa(left) + " more")
+		}
+		if size > limit {
+			if i == 0 {
+				text += "none shown"
+			}
+			return text + "; and " + strconv.Itoa(len(projects)-i) + " more" + end
+		}
+		text += entry
+	}
+	return text + end
+}
+
+func offeredDefinitions(held map[string]bool, projects map[string][]string) []providers.Tool {
 	var out []providers.Tool
 	catalogue := false
 	for _, tool := range modelCatalogue {
@@ -210,7 +241,7 @@ func offeredDefinitions(held map[string]bool) []providers.Tool {
 			offer = catalogue
 		}
 		if held == nil || offer {
-			out = append(out, providers.Tool{Name: tool.name, Description: tool.description, InputSchema: modelSchemaJSON(tool.schema)})
+			out = append(out, providers.Tool{Name: tool.name, Description: tool.offeredDescription(projects[tool.schema.operation]), InputSchema: modelSchemaJSON(tool.schema)})
 		}
 	}
 	return out

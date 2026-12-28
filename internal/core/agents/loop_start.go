@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -493,8 +494,10 @@ func (r *loopRuntime) otherWork(t *loopTurn) []string {
 
 // offerTools takes one snapshot for this render only. It tests operations,
 // never the readiness of a target; every invocation still needs authority.
-func (s *Service) offerTools(ctx context.Context, ids submissionIDs, request *providers.Request) error {
+func (s *Service) offerTools(ctx context.Context, ids submissionIDs, ws *workspace.Service, request *providers.Request) error {
+	var given map[uuid.UUID]map[string]bool
 	held, err := queryHistory(ctx, s, &ids, func(reads *historyReadSet) (map[string]bool, error) {
+		given = make(map[uuid.UUID]map[string]bool)
 		origin := originOf(ids)
 		held := make(map[string]bool)
 		for _, id := range s.ownGrantIDs(origin) {
@@ -505,9 +508,18 @@ func (s *Service) offerTools(ctx context.Context, ids submissionIDs, request *pr
 			if err != nil {
 				return nil, err
 			}
-			for _, op := range chain[0].operations {
-				if chainHolds(chain, op) {
-					held[op] = true
+			leaf := chain[0]
+			for _, op := range leaf.operations {
+				if !chainHolds(chain, op) {
+					continue
+				}
+				held[op] = true
+				if leaf.region.Kind == "workspace" {
+					id := leaf.region.WorkspaceID
+					if given[id] == nil {
+						given[id] = make(map[string]bool)
+					}
+					given[id][op] = true
 				}
 			}
 			if chainHolds(chain, "checks.run") {
@@ -520,7 +532,28 @@ func (s *Service) offerTools(ctx context.Context, ids submissionIDs, request *pr
 	if err != nil {
 		return err
 	}
-	request.Tools, request.ToolChoice = offeredDefinitions(held), nil
+	// Resolve display names outside the agents lock. Registration is not
+	// authority, and a missing name must never prevent a turn.
+	projects := make(map[string][]string)
+	if ws != nil && len(given) != 0 {
+		if registered, err := ws.ListWorkspaces(); err == nil {
+			for _, w := range registered { // ascending workspace ID
+				if given[w.ID] == nil {
+					continue
+				}
+				// Never send the parent path, even for duplicate names.
+				dir := filepath.FromSlash(w.CommonDir)
+				if filepath.Base(dir) == ".git" {
+					dir = filepath.Dir(dir)
+				}
+				entry := string(modelJSON(filepath.Base(dir))) + " = workspace_id " + w.ID.String()
+				for op := range given[w.ID] {
+					projects[op] = append(projects[op], entry)
+				}
+			}
+		}
+	}
+	request.Tools, request.ToolChoice = offeredDefinitions(held, projects), nil
 	if len(request.Tools) != 0 {
 		request.ToolChoice = &providers.ToolChoice{Type: "auto"}
 	}
@@ -531,7 +564,7 @@ func (r *loopRuntime) render(ctx context.Context, t *loopTurn, input *loopInputO
 	s := r.service
 	agent := &Agent{service: s, ids: submissionIDs{t.origin.AgentID, t.origin.SessionID, t.origin.ContextID}}
 	request := providers.Request{MaxTokens: t.settings.MaxOutputTokens}
-	if err := s.offerTools(ctx, agent.ids, &request); err != nil {
+	if err := s.offerTools(ctx, agent.ids, r.workspace, &request); err != nil {
 		return request, nil, err
 	}
 	reads := &historyReadSet{}

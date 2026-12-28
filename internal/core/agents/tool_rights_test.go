@@ -3,6 +3,7 @@ package agents
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -250,7 +251,7 @@ func TestLoopOffersOnlyHeldTools(t *testing.T) {
 	offer := func() providers.Request {
 		t.Helper()
 		var request providers.Request
-		if err := f.service.offerTools(context.Background(), ids, &request); err != nil {
+		if err := f.service.offerTools(context.Background(), ids, nil, &request); err != nil {
 			t.Fatal(err)
 		}
 		return request
@@ -273,6 +274,93 @@ func TestLoopOffersOnlyHeldTools(t *testing.T) {
 	all := offer()
 	if !reflect.DeepEqual(all.Tools, modelToolDefinitions()) || all.ToolChoice == nil || all.ToolChoice.Type != "auto" {
 		t.Fatal("full offer changed tool order, definition bytes or choice")
+	}
+}
+
+func TestLoopNamesGivenProjects(t *testing.T) {
+	t.Parallel()
+	var offer atomic.Value
+	var read atomic.Bool
+	f := newTurnFixture(t, "anthropic", func(w http.ResponseWriter, r *http.Request) {
+		model, raw := turnRequest(t, r)
+		var request struct {
+			Tools []struct{ Name, Description string }
+		}
+		if err := json.Unmarshal(raw, &request); err != nil {
+			t.Error(err)
+		}
+		descriptions := make(map[string]string)
+		for _, tool := range request.Tools {
+			descriptions[tool.Name] = tool.Description
+		}
+		offer.Store(descriptions)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if read.Swap(false) {
+			// The provider knows the file name, but must learn the ID from
+			// this context's offer, not the owner's setup or a previous turn.
+			_, id, _ := strings.Cut(descriptions["file_read_v1"], " = workspace_id ")
+			args := fmt.Sprintf(`{"schema":1,"workspace_id":%q,"path":"seed.txt","max_bytes":1024}`, strings.TrimSuffix(id, "."))
+			_, _ = io.WriteString(w, turnAnthropic(model, turnCalls("file_read_v1", args), ""))
+			return
+		}
+		_, _ = io.WriteString(w, turnAnthropic(model, nil, "done"))
+	}, nil)
+	project := taskFileWorkspace(t, f)
+	general := bindingOf(f.origin)
+	taskFileGrant(t, f, project, general, general, "")
+	work := f.workSetting(t, 83100, "Later")
+	agent := f.service.p.agents[general.AgentID].directory
+	f.enable(t, work)
+	turn := func(b Binding, askRead bool) map[string]string {
+		t.Helper()
+		read.Store(askRead)
+		start, err := f.view.Do(t.Context(), turnMessage(b.ContextID, "Inspect seed.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, events := f.finished(t, start.TurnID)
+		if result.Outcome != "finished" || result.ModelCalls == 0 {
+			t.Fatalf("turn failed: %s/%s", result.Outcome, result.Reason)
+		}
+		if askRead {
+			results := taskFileResults(t, f, b, events)
+			if len(results) != 1 || results[0].Status != "ok" || !bytes.Contains(modelJSON(results[0].Data), []byte("canonical first-use sentinel")) {
+				t.Fatalf("could not read using only the offered project: %+v", results)
+			}
+			t.Logf("Later read with the offered ID: %s", modelJSON(results[0].Data))
+		}
+		return offer.Load().(map[string]string)
+	}
+	change := func(action string, want ToolRightsOutcome) {
+		t.Helper()
+		result, err := f.service.ChangeToolRights(t.Context(), ToolRightsChange{CommandID: uuid.NewV7(), Agent: agent, Action: action, Right: "read", WorkspaceID: project.ID})
+		if err != nil || result.Outcome != want {
+			t.Fatalf("%s: %+v %v", action, result, err)
+		}
+	}
+	for name, description := range turn(general, false) {
+		if strings.Contains(description, "workspace_id") {
+			t.Fatalf("setup-only %s named a project: %s", name, description)
+		}
+	}
+	change("give", ToolsGiven)
+	given := turn(general, false)
+	folder := filepath.Base(filepath.Dir(filepath.FromSlash(project.CommonDir)))
+	want := fmt.Sprintf(`Projects given to this agent for it: %q = workspace_id %s.`, folder, project.ID)
+	for _, name := range []string{"file_read_v1", "file_search_v1"} {
+		if !strings.HasSuffix(given[name], want) {
+			t.Fatalf("%s did not identify the granted folder and ID: %s", name, given[name])
+		}
+		t.Logf("%s: %s", name, given[name])
+	}
+	if write := given["file_write_v1"]; write == "" || strings.Contains(write, "workspace_id") {
+		t.Fatalf("setup write described an agent-wide project: %s", write)
+	}
+	turn(work.Binding, true)
+	change("take", ToolsTaken)
+	after := turn(work.Binding, false)
+	if after["file_read_v1"] != "" || after["file_search_v1"] != "" {
+		t.Fatalf("read tools still offered after take: %v", after)
 	}
 }
 

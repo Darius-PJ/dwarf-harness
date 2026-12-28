@@ -188,8 +188,9 @@
 // agent ID and through_seq. Pages stop at whole-agent frame boundaries.
 // A single agent too large to fit refuses too_large with reason agent_too_large
 // and the agent name. A changed prefix refuses stale_page. An optional
-// attempt names the original command and connection. Only then does the
-// result include attempt_state: applied for a recorded change, deciding for
+// attempt names the original command and connection. For a lookup the host
+// sends no agent rows or cursor. Only then does the result include
+// attempt_state: applied for a recorded change, deciding for
 // no receipt while the connection could still submit, not_applied otherwise.
 //
 // tools.change takes give or take and read, change, checks or tasks. Project
