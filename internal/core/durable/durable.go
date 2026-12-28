@@ -1,14 +1,11 @@
-// Package durable is Core's narrow adapter to the operating system's file
-// locking and directory durability (B3). Other recorded Core OS adapters may
-// also import golang.org/x/sys; this package owns only durability and locking.
+// Package durable is Core's adapter for file locking, directory durability
+// and handle-relative operations in a given folder.
 //
 // LockFile takes an exclusive, nonblocking lock that the operating system
 // releases when its holder closes it or dies. SyncDir flushes a directory's
 // entries, so that a file created or renamed in it survives a crash once the
 // call returns. Rename replaces its target atomically and then flushes the
-// target's directory. File data is flushed with os.File.Sync, which is the
-// platform flush on every supported system, so this package has no file
-// flush of its own.
+// target's directory. Callers flush their own file data with os.File.Sync.
 //
 // Windows uses LockFileEx on the file's first byte, FlushFileBuffers on a
 // directory handle opened with FILE_FLAG_BACKUP_SEMANTICS, and MoveFileEx
@@ -19,9 +16,15 @@
 // the extended-length \\?\ form, so neither is limited to MAX_PATH. LockFile
 // opens its file through package os, which handles long paths itself.
 //
-// Every error is returned; nothing falls back silently. None of this is a
-// power-loss guarantee: it relies on the file system and the device honouring
-// their flushes, and only Windows on NTFS has been exercised (B3).
+// Folder access requires local NTFS on Windows. Unlike SyncDir and Rename,
+// these operations use no backup intent. Each call opens the recorded
+// directory by identity and walks from there without following links.
+// A write flushes a new sibling before one atomic rename. Replacing an
+// existing file excludes in-place writers but cannot exclude an external
+// delete or replacement between the final identity check and the rename.
+//
+// Nothing falls back silently. There is no power-loss guarantee: durability
+// relies on the file system and device honouring their flushes (B3).
 package durable
 
 import (
