@@ -44,6 +44,7 @@ DwarfHarness: Help
   /land [Agent/Title]    land a context's change if its required checks pass
   /land cancel [Agent/Title]   ask to cancel a running landing
   /tools [Agent]         list rights, or /tools give|take Agent RIGHT [in PROJECT]
+                         Rights: read, change, checks, tasks, finish.
   /continue on Agent 8 30m $2.50   work through assigned tasks within all three limits
   /continue off Agent    finish this turn only; /continue stop Agent cancels it
   /continue resume Agent   go on with what is left
@@ -146,7 +147,16 @@ with the host stopped for finer grants.
 - `change` lets it write and edit files. It doesn't give `read`.
 - `checks` lets it run the project's configured checks.
 - `tasks` lets it inspect, start, wait on, resume, submit and cancel assigned
-  tasks. Don't name a project for `tasks`.
+  tasks.
+- `finish` lets it mark its own submitted tasks as done. That is the agent's
+  word, not a review; a review asked for first must still pass.
+
+Don't name a project for `tasks` or `finish`. With `finish`, Scout can
+close a task before anyone asks for a review. `/tools take Scout finish`
+also removes the right to complete tasks from grants made during setup.
+Scout can no longer decide a pending review it owns. If Scout requested
+the review or must decide it, the task stays blocked until you replace
+the review, cancel the task or reassign it.
 
 For example, `/tools give Scout read in "Field notes"` covers the whole
 project in all of Scout's contexts, including ones created later. Use the
@@ -172,9 +182,13 @@ marks these as `comes with reading`. Taking `read` stops those checks
 unless another grant allows them. A new `read` right doesn't give `checks`.
 
 **The first change upgrades the colony.** Older versions of dwarf-harness
-can no longer open it. Listing rights doesn't upgrade it. If a reply is
-lost, type `/reconnect` in the same window. It checks what happened without
-sending the change again.
+can no longer open it. Listing rights doesn't upgrade it. The first time
+you give `finish`, versions that don't know `finish` can no longer open
+the colony either. If an earlier `/tools` or `/continue` change already
+upgraded the colony, there's no second warning.
+
+If a reply is lost, type `/reconnect` in the same window. It checks what
+happened without sending the change again.
 
 **Until landing checks are sandboxed, code an agent writes in a Git
 project runs under your account at landing.**
@@ -211,9 +225,9 @@ Supply all three limits in any order, each above zero:
 Scout works in `/tasks` order, each task in its own work context. New
 assignments join a running list but don't restart a stopped one. Scout
 needs the settings and rights to do the work, submit it and mark it done.
-`/tools give Scout tasks` doesn't include `task.complete`, the separate
-right to mark submitted tasks done. You can give it with `grant issue`
-while the host is stopped.
+Use `/tools give Scout tasks` to let it start and submit its tasks and
+`/tools give Scout finish` to let it mark submitted tasks done.
+
 `/continue` gives no rights and raises no spending ceiling. The first
 change here or in `/tools` upgrades the colony: older versions can no
 longer open it.

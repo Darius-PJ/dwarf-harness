@@ -18,9 +18,12 @@ func TestContinueStopIsNotFailure(t *testing.T) {
 	r.event(session.Event{Type: "continue.changed", AgentID: scout.agent, ContextID: uuid.NewV7(), Data: session.TaskListChange{
 		Change: ledger.RuntimeTaskListChanged{RunID: uuid.NewV7(), Action: "end", State: "stopped", TurnID: scout.turn, TaskBinding: &binding, Reason: "answer_needed"}, TaskContextID: scout.context,
 	}})
+	r.event(session.Event{Type: "continue.changed", AgentID: scout.agent, ContextID: uuid.NewV7(), Data: session.TaskListChange{
+		Change: ledger.RuntimeTaskListChanged{RunID: uuid.NewV7(), Action: "end", State: "stopped", TaskBinding: &binding, Reason: "prerequisite_missing", Cause: "right_task_complete"}, TaskContextID: scout.context,
+	}})
 	r.event(session.Event{Type: "task.completed", AgentID: scout.agent, ContextID: scout.context, Data: binding})
 	got := out.String()
-	for _, want := range []string{"Turn ended at the task boundary", "There is no final answer.", "Continuing for Scout paused: Work needs an answer from you", "/context Scout/Work", "/continue resume Scout", "Scout marked Work done. That is the agent's word, not a check result or a landing."} {
+	for _, want := range []string{"Turn ended at the task boundary", "There is no final answer.", "Continuing for Scout paused: Work needs an answer from you", "/context Scout/Work", "/continue resume Scout", "/tools give Scout finish", "Scout marked Work done. That is the agent's word, not a check result or a landing."} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q in %s", want, got)
 		}

@@ -183,6 +183,68 @@ func TestToolRightsChecksFollowRead(t *testing.T) {
 	}
 }
 
+func TestToolRightsFinishCompletesOwnTask(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	// One assignment is under review; another is waiting in a different
+	// context of the same agent and has no setup grant for completion.
+	f, _ := openReviewFixture(t, 18)
+	s := f.service
+	change := func(action, right string, want ToolRightsOutcome) {
+		t.Helper()
+		result, err := s.ChangeToolRights(ctx, ToolRightsChange{CommandID: uuid.NewV7(), Agent: "Worker-a1", Action: action, Right: right})
+		if err != nil || result.Outcome != want {
+			t.Fatalf("%s %s: got %s, want %s: %v", action, right, result.Outcome, want, err)
+		}
+	}
+	view, err := s.TaskStatus(ctx, TaskLookup{TaskID: reviewGoldenID(0x201)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := view.Task.Assignment
+	work := Binding(a.Assignee)
+	worker := scopedBound(t, s, work)
+	issueScopedRoot(t, s, reviewOwner(), 400, privateScopedGrant(work, 401, scopedCapacity(), "turn.start"))
+	change("give", "tasks", ToolsGiven)
+	target := ledger.Resource{Kind: "task", TaskID: view.Task.TaskID}
+	tasks := toolDecision(t, s, work, "task.start", target, true)
+	m := TaskMutation{CommandID: uuid.NewV7(), GrantID: tasks, TaskID: target.TaskID, ExpectedVersion: 1, ExpectedAssignmentID: a.AssignmentID, ExpectedGeneration: a.Generation, Action: "start"}
+	if _, err := worker.TransitionTask(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	m.CommandID, m.ExpectedVersion, m.Action = uuid.NewV7(), 2, "submit"
+	m.Submission = &ledger.SubjectRef{Kind: "artifact", Artifact: view.DescriptionRef}
+	if _, err := worker.TransitionTask(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	m.CommandID, m.ExpectedVersion, m.Action = uuid.NewV7(), 3, "complete"
+	if _, err := worker.TransitionTask(ctx, m); !errors.Is(err, ErrDenied) {
+		t.Fatalf("tasks alone allowed completion: %v", err)
+	}
+
+	change("give", "finish", ToolsGiven)
+	m.GrantID = toolDecision(t, s, work, "task.complete", target, true)
+	pending := reviewTaskMutation(t, s, "complete")
+	pending.GrantID = m.GrantID
+	other := scopedBound(t, s, Binding{reviewOwner().AgentID, reviewGoldenID(0xd3)})
+	if _, err := other.TransitionTask(ctx, pending); !errors.Is(err, ErrReviewRequired) {
+		t.Fatalf("finish bypassed a pending review: %v", err)
+	}
+	change("take", "finish", ToolsTaken)
+	m.CommandID = uuid.NewV7()
+	if _, err := worker.TransitionTask(ctx, m); !errors.Is(err, ErrDenied) {
+		t.Fatalf("finish survived take: %v", err)
+	}
+	change("give", "finish", ToolsGiven)
+	m.CommandID, m.GrantID = uuid.NewV7(), toolDecision(t, s, work, "task.complete", target, true)
+	if _, err := worker.TransitionTask(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := s.TaskStatus(ctx, TaskLookup{TaskID: m.TaskID}); err != nil || done.Task.State != "completed" {
+		t.Fatalf("task state after finish: %s, %v", done.Task.State, err)
+	}
+}
+
 func TestToolRightsSurviveRestart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

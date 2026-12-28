@@ -122,7 +122,7 @@ func TestPlainRefusedToolCall(t *testing.T) {
 		{"unknown_or_denied", "unrecognized", "denied", 0, []string{"before it ran", "doesn't exist", "/tools Scout"}},
 		{"correction", "invalid_argument", "invalid_argument", 0, []string{"wasn't valid", "told what to correct"}},
 		{"no_start", "", "denied", 0, []string{"operation details are missing"}},
-		{"withheld", "file.write", "denied", 12, []string{"write doc.txt", "it ran", "withheld", "stays changed"}},
+		{"withheld", "file.write", "denied", 12, []string{"write doc.txt", "may already have run", "stays changed"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

@@ -27,6 +27,7 @@ var toolRightsBundles = map[string]struct {
 	"change": {"workspace", []string{"file.edit", "file.write"}},
 	"checks": {"workspace", []string{"checks.run"}},
 	"tasks":  {"assigned_task", []string{"task.cancel", "task.inspect", "task.resume", "task.start", "task.submit", "task.wait"}},
+	"finish": {"assigned_task", []string{"task.complete"}},
 	"web":    {"web", []string{"web.read"}},
 }
 

@@ -130,6 +130,36 @@ func TestToolRightsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestToolRightsFinishRoundTrip(t *testing.T) {
+	if !*update {
+		t.Parallel()
+	}
+	// Changing the tasks bundle would invalidate earlier grants on replay.
+	kind, ops, ok := ToolRightsBundle("tasks")
+	if !ok || kind != "assigned_task" || !slices.Equal(ops, []string{"task.cancel", "task.inspect", "task.resume", "task.start", "task.submit", "task.wait"}) {
+		t.Fatalf("tasks bundle changed: %s %v", kind, ops)
+	}
+
+	agent, grant := fid("a1"), fid("65")
+	give := ToolRightsSubmission{Schema: 15, Actor: "owner", AgentID: agent, Action: "give", Right: "finish"}
+	take := give
+	take.Action = "take"
+	kind, ops, ok = ToolRightsBundle("finish")
+	if !ok || kind != "assigned_task" || !slices.Equal(ops, []string{"task.complete"}) {
+		t.Fatalf("wrong finish bundle: %s %v", kind, ops)
+	}
+	issue := RuntimeGrantIssuedV2{grant, 0, 1, ToolRightsGrantee{"agent", agent}, ops, ToolRightsRegion{Kind: kind}}
+	revoke := RuntimeGrantRevokedV2{1, 2, agent, []ToolRightsMask{{grant, ops}}}
+	roundTripToolRights(t, "testdata/f3/160/finish/log",
+		toolRightsGroup(fid("c6"), fid("f6"), 1, give, TypeRuntimeGrantIssued, issue),
+		toolRightsGroup(fid("c7"), fid("f7"), 2, take, TypeRuntimeGrantRevoked, revoke),
+	)
+	give.WorkspaceID = fid("61")
+	if _, err := give.Encode(); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("finish give with a workspace: %v", err)
+	}
+}
+
 func TestWebRightsRoundTrip(t *testing.T) {
 	if !*update {
 		t.Parallel()

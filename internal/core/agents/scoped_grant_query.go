@@ -166,7 +166,7 @@ func (s *Service) toolRightsAgent(ctx context.Context, reads *historyReadSet, id
 		}
 		leaf := chain[0]
 		other := heldBundle(chain, leaf.operations)
-		for _, right := range []string{"read", "change", "checks", "tasks"} {
+		for _, right := range []string{"read", "change", "checks", "tasks", "finish"} {
 			_, bundle, _ := ledger.ToolRightsBundle(right)
 			ops := heldBundle(chain, bundle)
 			if len(ops) == 0 {

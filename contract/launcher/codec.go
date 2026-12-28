@@ -458,7 +458,8 @@ func validateValue(value any) error {
 			return ErrProtocol
 		}
 	case ToolsChange:
-		if p.Agent == "" || p.Action != "give" && p.Action != "take" || !toolRight(p.Right) || p.Right == "tasks" && p.Project != "" {
+		if p.Agent == "" || p.Action != "give" && p.Action != "take" || !toolRight(p.Right) ||
+			p.Project != "" && (p.Right == "tasks" || p.Right == "finish") {
 			return ErrProtocol
 		}
 	case ToolsChangeResult:
@@ -641,7 +642,7 @@ func validateValue(value any) error {
 // ToolRights returns the rights supported by this launcher, in display order.
 // The ledger may already recognize rights the launcher cannot change yet.
 func ToolRights() []string {
-	return []string{"read", "change", "checks", "tasks"}
+	return []string{"read", "change", "checks", "tasks", "finish"}
 }
 
 func toolRight(right string) bool {

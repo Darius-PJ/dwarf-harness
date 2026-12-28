@@ -7,6 +7,7 @@ import (
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
+	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/agents"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/workspace"
 )
@@ -190,7 +191,9 @@ func (c *connection) changeTools(id uuid.UUID, a launcher.ToolsChange, projects 
 		AgentName: a.Agent, Right: a.Right, Project: a.Project, Projects: projects.names,
 		ToolsCoverage: launcher.ToolsCoverage{Contexts: []launcher.ToolsContext{}}, ChecksStopped: []launcher.ToolsChecksStopped{},
 	}
-	if len(projects.names) == 0 && (a.Project != "" || a.Action == "give" && a.Right != "tasks") {
+	region, _, _ := ledger.ToolRightsBundle(a.Right)
+	needsProject := a.Action == "give" && region == "workspace"
+	if len(projects.names) == 0 && (a.Project != "" || needsProject) {
 		out.Outcome = "project_required"
 		return out, nil
 	}
@@ -200,7 +203,7 @@ func (c *connection) changeTools(id uuid.UUID, a launcher.ToolsChange, projects 
 			out.Outcome = "project_unknown"
 			return out, nil
 		}
-	} else if a.Action == "give" && a.Right != "tasks" {
+	} else if needsProject {
 		if len(projects.names) != 1 {
 			out.Outcome = "project_required"
 			return out, nil

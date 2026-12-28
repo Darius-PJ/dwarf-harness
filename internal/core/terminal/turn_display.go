@@ -549,7 +549,7 @@ func (r *runner) toolResult(m message, v ledger.RuntimeToolResult) {
 	}
 	text := "couldn't " + action
 	if v.Outcome == "denied" && v.EffectReceiptSequence != 0 {
-		r.report(m, fmt.Sprintf("%s: it ran, but its result was withheld because the agent's rights or the turn changed meanwhile. Anything it changed stays changed. See /cause @%d.", text, n))
+		r.report(m, fmt.Sprintf("%s: it was refused after it started, because the agent's rights, the turn or the working copy changed meanwhile. It may already have run; anything it changed stays changed. See /cause @%d.", text, n))
 		return
 	}
 	if start.Operation == "checks.run" {

@@ -197,8 +197,8 @@
 // attempt_state: applied for a recorded change, deciding for
 // no receipt while the connection could still submit, not_applied otherwise.
 //
-// tools.change takes give or take and read, change, checks or tasks. Project
-// names apply only to the first three. Only given and taken write receipts.
+// tools.change takes give or take and read, change, checks, tasks or finish.
+// Only the first three take a project. Only given and taken write receipts.
 // A replay identifies the original effect, not current coverage or a new
 // report of stopped checks. A lost reply is checked with tools.list.
 //

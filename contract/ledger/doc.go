@@ -4985,6 +4985,7 @@
 //	checks  workspace       checks.run
 //	tasks   assigned_task   task.cancel, task.inspect, task.resume,
 //	                        task.start, task.submit, task.wait
+//	finish  assigned_task   task.complete
 //
 // A workspace region requires workspace_id and means the whole tree of the
 // calling context's own working copy of that project, never a sibling's.
@@ -4992,7 +4993,7 @@
 // to the calling context at the time of the call. The schema-15 submission
 // is embedded only in the receipt. Its action is give or take. For workspace
 // rights, workspace_id is required on give and optional on take (absence
-// means every project); tasks omits it for both. The outcome is applied.
+// means every project); tasks and finish omit it for both. The outcome is applied.
 // submission_sha256 is SHA-256 of the canonical compact submission alone.
 //
 // Each change is exactly one commit in this order:
@@ -5045,7 +5046,9 @@
 //
 // TestToolRightsRoundTrip -update writes testdata/f3/160/log's two example
 // commits: a read give in one project and a read take across all projects.
-// They illustrate the groups, not an agent and workspace registration log.
+// TestToolRightsFinishRoundTrip -update writes the finish give and take in
+// testdata/f3/160/finish/log. These illustrate the groups, not an agent
+// and workspace registration log.
 //
 // # F3-166: continuing through an agent's task list
 //

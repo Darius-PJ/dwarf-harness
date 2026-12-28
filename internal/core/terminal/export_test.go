@@ -21,7 +21,7 @@ type exportTransport struct{ reader, writer *os.File }
 
 func (p exportTransport) ReadFrame(bool) ([]byte, error) { return launcher.ReadFrame(p.reader) }
 func (p exportTransport) WriteFrame(raw []byte) error    { return launcher.WriteFrame(p.writer, raw) }
-func (p exportTransport) Close() error                   { return errors.Join(p.reader.Close(), p.writer.Close()) }
+func (p exportTransport) Close() error                   { return errors.Join(p.writer.Close(), p.reader.Close()) }
 
 // This adversarial peer uses the real framed codec/client over OS pipes. The
 // malformed evidence is transport-valid, so only the view's format boundary can

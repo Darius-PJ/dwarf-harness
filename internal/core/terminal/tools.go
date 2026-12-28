@@ -21,7 +21,8 @@ type ToolOwner interface {
 	ChangeTools(context.Context, uuid.UUID, launcher.ToolsChange) (launcher.ToolsChangeResult, error)
 }
 
-var toolsUsage = "Use /tools, /tools Agent, /tools give Agent RIGHT [in PROJECT] or /tools take Agent RIGHT [in PROJECT]. Rights: " + strings.Join(launcher.ToolRights(), ", ") + ". Nothing was sent."
+var toolsRightsLine = "Rights: " + strings.Join(launcher.ToolRights(), ", ") + "."
+var toolsUsage = "Use /tools, /tools Agent, /tools give Agent RIGHT [in PROJECT] or /tools take Agent RIGHT [in PROJECT]. " + toolsRightsLine + " Nothing was sent."
 
 func parseToolsChange(rest string, fields []string) (launcher.ToolsChange, bool) {
 	var a launcher.ToolsChange
