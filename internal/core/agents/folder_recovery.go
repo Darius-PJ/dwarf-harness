@@ -22,6 +22,12 @@ type folderStatus struct {
 }
 
 func (s *Service) folderIntentAt(ctx context.Context, reads *historyReadSet, seq int64, through uint64) (*folderGroup, error) {
+	if m, hit := s.history.fileCommand(uint64(seq), through); hit && ctx.Err() == nil {
+		if m.folder != nil && m.folder.sub.Operation != "folder.finish" {
+			return m.folder, nil
+		}
+		return nil, nil
+	}
 	r, found, err := s.sourceRecord(ctx, reads, seq, through)
 	if err != nil || !found || r.Type != ledger.TypeRuntimeFolderChangeIntended {
 		return nil, err
@@ -38,11 +44,7 @@ func (s *Service) folderIntentAt(ctx context.Context, reads *historyReadSet, seq
 
 func (s *Service) folderResult(ctx context.Context, reads *historyReadSet, intent *folderGroup, through uint64) (folderDecision, error) {
 	k := directoryKey{kind: directoryFolderResult, id: intent.command.CommandID}
-	return foldDirectory(ctx, s, reads, k, intent.sequence, through, directoryReadSelection{Purpose: "folder_result"}, func(out *folderDecision, c ledger.Commit) error {
-		g, err := decodeFolderFamily(draftsOf(c), c.First)
-		if err != nil || g == nil {
-			return err
-		}
+	apply := func(out *folderDecision, g *folderGroup) error {
 		result, ok := g.sub.Arguments.(ledger.FolderResultArguments)
 		if !ok || result.IntentSequence != int64(intent.sequence) {
 			return nil
@@ -52,6 +54,22 @@ func (s *Service) folderResult(ctx context.Context, reads *historyReadSet, inten
 		}
 		*out = folderDecision{Sequence: g.sequence, Outcome: result.Outcome, Reason: result.Reason}
 		return nil
+	}
+	if matches, ok := s.history.fileProgress(ctx, k, intent.sequence, through); ok {
+		var out folderDecision
+		for _, m := range matches {
+			if err := apply(&out, m.folder); err != nil {
+				return out, err
+			}
+		}
+		return out, nil
+	}
+	return foldDirectory(ctx, s, reads, k, intent.sequence, through, directoryReadSelection{Purpose: "folder_result"}, func(out *folderDecision, c ledger.Commit) error {
+		g, err := decodeFolderFamily(draftsOf(c), c.First)
+		if err != nil || g == nil {
+			return err
+		}
+		return apply(out, g)
 	})
 }
 

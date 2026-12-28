@@ -150,7 +150,18 @@ func (r *loopRuntime) manifest(t *loopTurn, outcome, reason string, final *ledge
 	s.mu.Lock()
 	through := s.p.through
 	s.mu.Unlock()
-	err := s.scanDirectory(context.Background(), directoryKey{kind: directoryTurn, id: t.id}, t.binding.first-1, through, func(c ledger.Commit) error {
+	err := s.scanFileDirectory(context.Background(), directoryKey{kind: directoryTurn, id: t.id}, t.binding.first-1, through, func(m commandMatch) (bool, error) {
+		// Neither record contributes an entry. Both envelopes were bound to
+		// this origin and turn by the accepted family decoder.
+		var origin ledger.Origin
+		var turn uuid.UUID
+		if m.folder != nil {
+			origin, turn = m.folder.sub.Origin, m.folder.sub.TurnID
+		} else {
+			origin, turn = m.sandbox.sub.Origin, m.sandbox.sub.TurnID
+		}
+		return turn == t.id && origin == t.origin, nil
+	}, func(c ledger.Commit) error {
 		for _, record := range c.Records {
 			if record.TurnID != t.id {
 				continue

@@ -907,6 +907,12 @@ func (s *Service) findCommand(ctx context.Context, reads *historyReadSet, id uui
 		if match, cached := s.history.command(id, after, through); cached && match.found {
 			return match, nil
 		}
+		row := rows[0]
+		if row.first+1 == row.last {
+			if m, ok := s.history.fileCommand(row.last, through); ok && m.command.CommandID == id && m.command.SubmissionSHA256 == row.digest {
+				return m, nil
+			}
+		}
 		commit, err := s.directoryCommit(ctx, reads, rows[0], through)
 		if err != nil {
 			return commandMatch{}, err
@@ -1075,6 +1081,12 @@ func (s *Service) directoryCommit(ctx context.Context, reads *historyReadSet, ro
 // Selected consumers keep their existing visitor, validation and lock scope.
 // Missing, stale or damaged metadata always uses the original range scan.
 func (s *Service) scanDirectory(ctx context.Context, key directoryKey, after, through uint64, visit func(ledger.Commit) error) error {
+	return s.scanFileDirectory(ctx, key, after, through, nil, visit)
+}
+
+// Only file-aware visitors can consume a checked command/effect pair in
+// place of the complete commit. Eviction affects only that pair.
+func (s *Service) scanFileDirectory(ctx context.Context, key directoryKey, after, through uint64, file func(commandMatch) (bool, error), visit func(ledger.Commit) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -1089,6 +1101,21 @@ func (s *Service) scanDirectory(ctx context.Context, key directoryKey, after, th
 	for _, row := range rows {
 		if row.last == last {
 			continue
+		}
+		if file != nil && row.first+1 == row.last {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if m, ok := s.history.fileCommand(row.last, through); ok {
+				used, err := file(m)
+				if err != nil {
+					return err
+				}
+				if used {
+					last = row.last
+					continue
+				}
+			}
 		}
 		c, err := s.directoryCommit(ctx, nil, row, through)
 		if err != nil {

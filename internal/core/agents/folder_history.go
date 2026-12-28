@@ -240,7 +240,12 @@ func (s *Service) folderRow(status folderStatus) FolderChangeRow {
 }
 
 func (s *Service) visitFolderIntents(ctx context.Context, through uint64, visit func(*folderGroup) error) error {
-	return s.scanDirectory(ctx, directoryKey{kind: directoryFolderIntent}, 0, through, func(c ledger.Commit) error {
+	return s.scanFileDirectory(ctx, directoryKey{kind: directoryFolderIntent}, 0, through, func(m commandMatch) (bool, error) {
+		if m.folder == nil || m.folder.sub.Operation == "folder.finish" {
+			return false, nil
+		}
+		return true, visit(m.folder)
+	}, func(c ledger.Commit) error {
 		g, err := decodeFolderFamily(draftsOf(c), c.First)
 		if err != nil || g == nil || g.sub.Operation == "folder.finish" {
 			return err

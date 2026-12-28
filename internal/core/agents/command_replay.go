@@ -127,6 +127,12 @@ func (s *Service) planCommand(ctx context.Context, reads *historyReadSet, g *com
 }
 
 func (s *Service) commandAt(ctx context.Context, reads *historyReadSet, seq int64, through uint64) (*commandGroup, error) {
+	if m, hit := s.history.fileCommand(uint64(seq), through); hit && ctx.Err() == nil {
+		if m.sandbox != nil && m.sandbox.typ == ledger.TypeRuntimeCommandRequested {
+			return m.sandbox, nil
+		}
+		return nil, nil
+	}
 	r, ok, err := s.sourceRecord(ctx, reads, seq, through)
 	if err != nil || !ok || r.Type != ledger.TypeRuntimeCommandRequested {
 		return nil, err
@@ -147,11 +153,7 @@ type commandProgress struct {
 
 func (s *Service) commandProgress(ctx context.Context, reads *historyReadSet, seq, through uint64) (commandProgress, error) {
 	k := directoryKey{kind: directoryCommandProgress, version: int64(seq)}
-	return foldDirectory(ctx, s, reads, k, seq, through, directoryReadSelection{Purpose: "command_progress"}, func(out *commandProgress, c ledger.Commit) error {
-		g, err := decodeCommandFamily(draftsOf(c), c.First)
-		if err != nil || g == nil {
-			return err
-		}
+	apply := func(out *commandProgress, g *commandGroup) {
 		switch a := g.sub.Arguments.(type) {
 		case ledger.CommandReturnArguments:
 			if a.RequestSequence == int64(seq) {
@@ -162,6 +164,20 @@ func (s *Service) commandProgress(ctx context.Context, reads *historyReadSet, se
 				out.End, out.EndSequence = &a, g.sequence
 			}
 		}
+	}
+	if matches, ok := s.history.fileProgress(ctx, k, seq, through); ok {
+		var out commandProgress
+		for _, m := range matches {
+			apply(&out, m.sandbox)
+		}
+		return out, nil
+	}
+	return foldDirectory(ctx, s, reads, k, seq, through, directoryReadSelection{Purpose: "command_progress"}, func(out *commandProgress, c ledger.Commit) error {
+		g, err := decodeCommandFamily(draftsOf(c), c.First)
+		if err != nil || g == nil {
+			return err
+		}
+		apply(out, g)
 		return nil
 	})
 }

@@ -735,7 +735,15 @@ func (s *Service) commandCounts(ctx context.Context, origin ledger.Origin, ref *
 
 func (s *Service) commandToolResult(ctx context.Context, request *commandGroup, through uint64) (ledger.RuntimeToolResult, error) {
 	var result ledger.RuntimeToolResult
-	err := s.scanDirectory(ctx, directoryKey{kind: directoryToolResult, id: request.request().ToolID}, request.sequence, through, func(c ledger.Commit) error {
+	key := directoryKey{kind: directoryToolResult, id: request.request().ToolID}
+	if rows, hit, err := s.history.occurrences(key, request.sequence, through); hit && err == nil && len(rows) == 1 && ctx.Err() == nil {
+		if f, row, ok := s.history.fileFact(rows[0].sequence, through); ok && f.key == key && row.link == request.sub.TurnID {
+			if v, err := ledger.DecodeRuntimeToolResult(f.payload); err == nil && v.ToolID == key.id {
+				return v, nil
+			}
+		}
+	}
+	err := s.scanDirectory(ctx, key, request.sequence, through, func(c ledger.Commit) error {
 		for _, record := range c.Records {
 			if record.Type != ledger.TypeRuntimeToolResult || record.TurnID != request.sub.TurnID {
 				continue

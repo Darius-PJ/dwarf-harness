@@ -705,6 +705,15 @@
 // disabled or damaged directory metadata falls back, never poisons or erases
 // committed state. Exact positions may serve only fully covered commits.
 //
+// File lookbacks also keep up to 8 MiB of checked metadata in sequence order,
+// separate from the source and checkpoint LRUs. Each intent and finish costs
+// 96 bytes plus its type and exact effect payload (two such charges per change);
+// each sandbox command step and its tool result costs the same per record.
+// Container overhead is separate. No file, program arguments, output, manifest
+// or result object is kept. Hits require an intact selector and boundary, the
+// metadata digest and the frozen decoder. Evicted or damaged facts take the
+// original read path. Today's permissions and all comparison checks still apply.
+//
 // Fully accepted commits warm interpreted source records using copied metadata,
 // not retained reader commits, private object bytes or prior permissions.
 // Witnesses reuse exact source identity and complete-commit prefix proofs.

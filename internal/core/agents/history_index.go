@@ -1163,6 +1163,9 @@ type commandDirectory struct {
 	boundaryCount       int
 	chargedBytes        int // Excludes map/slice/container overhead and the LRU.
 	checksum            uint32
+	files               map[uint64]fileFact
+	fileBytes           int
+	fileFloor           uint64
 }
 
 func newCommandDirectory(generation uint64) commandDirectory {
@@ -1172,13 +1175,15 @@ func newCommandDirectory(generation uint64) commandDirectory {
 }
 
 func (d *commandDirectory) sum() uint32 {
-	var data [48]byte
+	var data [64]byte
 	binary.LittleEndian.PutUint64(data[:8], d.through)
 	binary.LittleEndian.PutUint64(data[8:16], d.generation)
 	binary.LittleEndian.PutUint64(data[16:24], uint64(d.rowCount))
 	binary.LittleEndian.PutUint64(data[24:32], uint64(d.keyCount))
 	binary.LittleEndian.PutUint64(data[32:40], uint64(d.boundaryCount))
-	binary.LittleEndian.PutUint64(data[40:], uint64(d.chargedBytes))
+	binary.LittleEndian.PutUint64(data[40:48], uint64(d.chargedBytes))
+	binary.LittleEndian.PutUint64(data[48:56], uint64(d.fileBytes))
+	binary.LittleEndian.PutUint64(data[56:], d.fileFloor)
 	return crc32.ChecksumIEEE(data[:])
 }
 
@@ -1335,7 +1340,6 @@ func (d *commandDirectory) advance(c ledger.Commit, generation uint64) {
 			}
 		case ledger.TypeRuntimeFolderChangeIntended:
 			key = directoryKey{kind: directoryFolderIntent}
-			row.link = r.OperationID
 		case ledger.TypeRuntimeFolderChangeResult:
 			result, decodeErr := ledger.DecodeRuntimeFolderChangeResult(r.Payload)
 			if decodeErr != nil {
@@ -1364,6 +1368,10 @@ func (d *commandDirectory) advance(c ledger.Commit, generation uint64) {
 			v, err = ledger.DecodeRuntimeToolResult(r.Payload)
 			key = directoryKey{kind: directoryToolResult, id: v.ToolID}
 			d.add(directoryKey{kind: directoryContinuation, id: r.TurnID}, row)
+			if err == nil && d.files[uint64(v.EffectReceiptSequence)].key.kind == directoryCommandProgress {
+				row.link = r.TurnID
+				d.rememberFile(key, &row, r)
+			}
 			if err == nil && v.EffectReceiptSequence == 0 {
 				startKey := directoryKey{kind: directoryToolStart, id: v.ToolID}
 				starts := d.rows[startKey]
@@ -1406,6 +1414,11 @@ func (d *commandDirectory) advance(c ledger.Commit, generation uint64) {
 		if err != nil {
 			d.known = false
 			return
+		}
+		switch key.kind {
+		case directoryFolderIntent, directoryFolderResult, directoryCommandRequest, directoryCommandProgress:
+			row.link = r.OperationID
+			d.rememberFile(key, &row, r)
 		}
 		if key.kind != 0 {
 			d.add(key, row)

@@ -30,7 +30,12 @@ func (s *Service) lookupCommand(ctx context.Context, id uuid.UUID) (commandProgr
 }
 
 func (s *Service) visitCommands(ctx context.Context, through uint64, visit func(*commandGroup) error) error {
-	return s.scanDirectory(ctx, directoryKey{kind: directoryCommandRequest}, 0, through, func(c ledger.Commit) error {
+	return s.scanFileDirectory(ctx, directoryKey{kind: directoryCommandRequest}, 0, through, func(m commandMatch) (bool, error) {
+		if m.sandbox == nil || m.sandbox.typ != ledger.TypeRuntimeCommandRequested {
+			return false, nil
+		}
+		return true, visit(m.sandbox)
+	}, func(c ledger.Commit) error {
 		g, err := decodeCommandFamily(draftsOf(c), c.First)
 		if err != nil || g == nil || g.typ != ledger.TypeRuntimeCommandRequested {
 			return err

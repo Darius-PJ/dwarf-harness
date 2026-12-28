@@ -966,6 +966,187 @@ func TestHistoryIndexWitnessIdentity(t *testing.T) {
 	}
 }
 
+func TestHistoryIndexFolderJoins(t *testing.T) {
+	t.Parallel()
+	f := newChangeFixture(t, nil)
+	if f == nil {
+		return
+	}
+	_, notice := f.applied(t, f.call("create", "write", "original", "absent", `,"text":"body"`))
+	f.reopen(t)
+	s, ctx := f.service, t.Context()
+	through := f.store.Durable()
+	intent, err := s.folderIntentAt(ctx, nil, int64(notice.Change), through)
+	if err != nil || intent == nil {
+		t.Fatalf("original intent: %v", err)
+	}
+	entries := intent.intent().Entries
+	before, err := s.folderResult(ctx, nil, intent, notice.Change)
+	if err != nil || before.Sequence != 0 {
+		t.Fatalf("future finish leaked: %+v %v", before, err)
+	}
+
+	plan := func(sub ledger.FolderChangeSubmission, prefix uint64) error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.planFolder(ctx, nil, &folderGroup{sequence: prefix + 2, command: ledger.Command{CommandID: uuid.NewV7()}, sub: sub})
+	}
+	restore := ledger.FolderChangeSubmission{Schema: 17, Actor: "owner", Origin: intent.sub.Origin, Operation: "folder.restore"}
+	restore.Origin.ContextID = s.p.agents[restore.Origin.AgentID].general
+	args := ledger.FolderIntentArguments{FolderID: f.id, RestoreOf: int64(notice.Change), Entries: []ledger.FolderChangeEntry{{Path: entries[0].Path, Before: entries[0].After, After: entries[0].Before}}}
+	restore.Arguments = args
+	finish := ledger.FolderChangeSubmission{Schema: 17, Actor: "core", Origin: intent.sub.Origin, TurnID: intent.sub.TurnID, Operation: "folder.finish", Arguments: ledger.FolderResultArguments{IntentSequence: int64(notice.Change), Outcome: "applied"}}
+	var reads int
+	s.deps.beforeRangeRead = func(_, _ uint64) { reads++ }
+	for _, mode := range []string{"evicted", "directory-row"} {
+		damageHistoryCache(s, mode)
+		reads = 0
+		if err := plan(restore, through); err != nil {
+			t.Fatalf("%s restore: %v", mode, err)
+		}
+		if (reads != 0) != (mode == "directory-row") {
+			t.Errorf("%s restore read %d ranges", mode, reads)
+		}
+		args.Entries[0].Path = "unrelated"
+		if err := plan(restore, through); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%s restored another path: %v", mode, err)
+		}
+		args.Entries[0].Path = entries[0].Path
+		// Before the recorded finish, only the turn distinguishes these.
+		if err := plan(finish, notice.Change); err != nil {
+			t.Fatalf("%s valid finish: %v", mode, err)
+		}
+		wrong := finish
+		wrong.TurnID = uuid.NewV7()
+		if err := plan(wrong, notice.Change); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%s finished another turn: %v", mode, err)
+		}
+		damageHistoryCache(s, "evicted")
+		reads = 0
+		if err := plan(finish, through); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%s duplicate finish: %v", mode, err)
+		}
+		if (reads != 0) != (mode == "directory-row") {
+			t.Errorf("%s finish read %d ranges", mode, reads)
+		}
+	}
+}
+
+func TestHistoryIndexFolderCommand(t *testing.T) {
+	t.Parallel()
+	f := newChangeFixture(t, nil)
+	if f == nil {
+		return
+	}
+	f.right(t, "give", "folder_read", ToolsGiven)
+	commandRight(t, f, "give", ToolsGiven)
+	_, notice := runFolderCommand(t, f, folderCommand(f.id, "echo returned>one.txt"))
+	if notice.Applied != 1 {
+		t.Fatalf("file not returned: %+v", notice)
+	}
+	f.reopen(t)
+	s, ctx := f.service, t.Context()
+	through := f.store.Durable()
+	request, err := s.commandAt(ctx, nil, int64(notice.Sequence), through)
+	if err != nil || request == nil {
+		t.Fatalf("command request: %v", err)
+	}
+	turn := &loopTurn{origin: request.sub.Origin, id: request.sub.TurnID}
+	var fileFirst uint64
+	if err := s.scan(ctx, 0, through, func(c ledger.Commit) error {
+		for _, r := range c.Records {
+			if r.TurnID != turn.id {
+				continue
+			}
+			switch r.Type {
+			case ledger.TypeRuntimeTurnBound:
+				turn.binding, err = decodeLoopGroup(draftsOf(c), c.First)
+				return err
+			case ledger.TypeRuntimeFolderChangeIntended:
+				fileFirst = c.First
+			}
+		}
+		return nil
+	}); err != nil || turn.binding == nil || fileFirst == 0 {
+		t.Fatalf("command turn: %v", err)
+	}
+	damageHistoryCache(s, "evicted")
+	s.deps.beforeRangeRead = func(after, _ uint64) {
+		if after == fileFirst-1 {
+			t.Error("manifest reread the returned file's commit")
+		}
+	}
+	runtime := loopRuntime{service: s}
+	manifest, err := runtime.manifest(turn, "finished", "", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reads int
+	s.deps.beforeRangeRead = func(after, _ uint64) {
+		// The two new commits on restore still require acknowledgement.
+		if after < through {
+			reads++
+		}
+	}
+	check := func(name string, operation func()) {
+		t.Helper()
+		damageHistoryCache(s, "evicted")
+		reads = 0
+		operation()
+		if reads != 0 {
+			t.Errorf("cold %s reread %d historical ranges", name, reads)
+		}
+	}
+	check("command receipt", func() {
+		m, err := s.findCommand(ctx, nil, request.command.CommandID, 0, through)
+		if err != nil || !reflect.DeepEqual(m.sandbox, request) {
+			t.Fatalf("receipt: %+v %v", m.sandbox, err)
+		}
+	})
+	check("recovery", func() {
+		if reports, err := s.RecoverFolderChanges(ctx); err != nil || len(reports) != 0 {
+			t.Fatalf("finished change reopened: %+v %v", reports, err)
+		}
+	})
+	check("changes", func() {
+		page, err := s.ListFolderChanges(ctx, FolderChangesQuery{})
+		if err != nil || len(page.Rows) != 1 || page.Rows[0].Applied != 1 || page.Rows[0].Sequence != notice.Sequence {
+			t.Fatalf("command row: %+v %v", page, err)
+		}
+	})
+	check("command changes", func() {
+		page, err := s.ListFolderChanges(ctx, FolderChangesQuery{CommandSequence: notice.Sequence})
+		if err != nil || len(page.Rows) != 1 || page.Rows[0].Path != "one.txt" || page.Rows[0].Outcome != "applied" {
+			t.Fatalf("file row: %+v %v", page, err)
+		}
+	})
+	check("command restore", func() {
+		result, err := s.RestoreFolderChange(ctx, uuid.NewV7(), notice.Sequence)
+		if err != nil || result.Restored != 1 {
+			t.Fatalf("restore: %+v %v", result, err)
+		}
+		f.absent(t, "one.txt")
+	})
+	damageCommandDirectory(s, "missing")
+	reads = 0
+	got, err := s.commandAt(ctx, nil, int64(notice.Sequence), through)
+	if err != nil || !reflect.DeepEqual(got, request) || reads == 0 {
+		t.Fatalf("lost request after directory loss: %+v %v (%d reads)", got, err, reads)
+	}
+	replayed, err := runtime.manifest(turn, "finished", "", nil, nil)
+	if err != nil || !reflect.DeepEqual(replayed, manifest) {
+		t.Fatalf("manifest differs after directory loss: %+v %v", replayed, err)
+	}
+	row, err := s.commandRow(ctx, got, through)
+	if err != nil || row.Applied != 1 || row.Sequence != notice.Sequence {
+		t.Fatalf("lost command results after directory loss: %+v %v", row, err)
+	}
+	m, err := s.findCommand(ctx, nil, request.command.CommandID, 0, through)
+	if err != nil || !reflect.DeepEqual(m.sandbox, request) {
+		t.Fatalf("lost receipt after directory loss: %+v %v", m.sandbox, err)
+	}
+}
+
 func TestHistoryIndexDescriptionWitness(t *testing.T) {
 	t.Parallel()
 	t.Run("cold_after_midturn", func(t *testing.T) {
