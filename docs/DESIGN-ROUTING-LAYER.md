@@ -700,7 +700,8 @@ The harness keeps everything it needs to continue each context's conversation on
 | Tool narrowing | The harness gate (R4) and a small, stable tool surface | OpenAI `allowed_tools`, which keeps the prefix cached; Anthropic `tool_addition`/`tool_removal` (beta) | `allowed_tools` on; the beta off |
 | Large tool catalogs | lazy-mcp-style meta-tools | Anthropic's tool search tool; OpenAI `tool_search` | Off |
 | Effort changes within a context | Required upgrades immediately; optional cache-breaking changes priced by §9.5 | OpenAI `configuration_update`; Anthropic per-message effort (beta) | `configuration_update` on; the beta off |
-| Web search, code execution | The harness's own tools | Provider-hosted tools | Off |
+| Web search | Core's own search request, separate from an agent's turn (D213, ticket 162) | OpenAI's hosted search tool, forced and limited to one tool call in that request; never offered in an agent's own request | Off until the owner installs a search profile and gives the right |
+| Code execution | The harness's own tools | Provider-hosted tools | Off |
 | Token counts | Calibrated local estimates (§9.2) | Counting endpoints | Optional for fit/calibration only; never required for cost admission |
 | Spend tracking | Core-owned per-attempt reported usage × pinned capability tariff, with durable reservation/settlement (§11) | Usage/cost APIs requiring admin credentials | Not an admission or per-attempt settlement substitute |
 | Reasoning continuity | Context ownership checked before replay | Thinking blocks and encrypted reasoning items, kept as opaque attachments (R1) and replayed within the same model family and owning context | On |
@@ -1136,7 +1137,7 @@ The initial hard-bound direct-text allowlist below uses vendor documentation ver
 
 ### Current hard-bound direct text allowlist (verified 2026-10-05)
 
-Supported requests are standard Anthropic Messages and OpenAI Responses text calls only. Unsupported media, billable dimensions outside documented token maxima, provider-hosted tools/iterations, unbounded features, Batch/Flex endpoints and unknown service tiers are rejected before dispatch. Reserve the independent inclusive maxima in §9.4; token counting is an optional fit/calibration aid only.
+Supported requests are standard Anthropic Messages and OpenAI Responses text calls, and Core's own web search (D213, ticket 162): one OpenAI Responses call with the hosted search tool forced and limited to one tool call. Unsupported media, billable dimensions outside documented token maxima, provider-hosted tools/iterations, unbounded features, Batch/Flex endpoints and unknown service tiers are rejected before dispatch. Reserve the independent inclusive maxima in §9.4; token counting is an optional fit/calibration aid only.
 
 | Anthropic model | Context | Maximum input | Maximum output |
 |---|---:|---:|---:|
