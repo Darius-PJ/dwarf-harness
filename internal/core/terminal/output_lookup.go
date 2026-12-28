@@ -89,7 +89,7 @@ func (r *runner) outputChoices(m message, lookup landingLookup) {
 		r.report(m, "Several checks have output. Choose one:")
 	}
 	for _, choice := range lookup.choices {
-		text := fmt.Sprintf("Check %s: /output @%d", quoteValue(choice.name), r.messages.count+1)
+		text := "Check " + quoteValue(choice.name) + ": " + r.outputFileCommand(r.messages.count+1, choice.output.Artifact)
 		if r.cfg.Format == Log {
 			text += fmt.Sprintf(" landing=%s source_sequence=%d artifact=%s", lookup.request, choice.output.Sequence, choice.output.Artifact)
 		}

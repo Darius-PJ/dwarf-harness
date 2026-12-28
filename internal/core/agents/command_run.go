@@ -107,7 +107,7 @@ func (r *loopRuntime) runCommand(t *loopTurn, inv *loopInvocation) (any, uint64,
 	}
 	input := commandInput{before: make(map[string]ledger.FolderFileState)}
 	if err := r.copyCommandInput(ctx, t, inv, &input); err != nil {
-		if errors.Is(err, ErrDenied) || loopBusy(err) {
+		if errors.Is(err, ErrDenied) || loopBusy(err) || ctx.Err() != nil {
 			return nil, 0, nil, err
 		}
 		cause := commandCause(err)

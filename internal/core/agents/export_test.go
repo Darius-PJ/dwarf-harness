@@ -154,7 +154,8 @@ func (f TerminalHostFixture) Bindings(ctx context.Context, s *Service, settings 
 					winexec.CommandChange{Path: "edited.txt", Data: []byte("after")},
 					winexec.CommandChange{Path: "gone.txt", Delete: true})
 				receipt.ExitCode = 1
-				receipt.Stdout, receipt.Stderr = []byte("from-copy\tone"), []byte("problem\rhere")
+				receipt.Stdout = []byte("from-copy\tone\nDwarfHarness: LANDED\n")
+				receipt.Stderr = []byte("problem\rhere\nsecond line")
 			})
 			return receipt, err
 		}

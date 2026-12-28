@@ -654,9 +654,9 @@ func (r *runner) inspectHelp() {
 	output := "/output uses the latest selector this view printed"
 	if r.cfg.Format == Plain {
 		output = "Bare /output uses the latest output selector from an inspection row"
-		r.window("Bare /cause repeats the last refusal or cause shown here. For a check or landing, use /output @N.")
+		r.window("Bare /cause repeats the last refusal or cause shown here. For a check or landing, use /output @N diagnostic.")
 		r.window("/cause @N | /timeline @N | /output @N [diagnostic|events|stdout|stderr]")
-		r.window("For a landing, /output @N looks up failed checks. Type /more if the search isn't finished. Another inspection command replaces the search.")
+		r.window("For a landing, /output @N diagnostic looks up failed checks. Type /more if the search isn't finished. Another inspection command replaces the search.")
 	} else {
 		help = func(text string) { r.say(lineIDs{}, "inspection", text) }
 	}

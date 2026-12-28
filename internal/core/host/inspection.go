@@ -247,8 +247,11 @@ func (c *connection) inspect(r launcher.Request, store inspection.Store) (any, e
 			case err != nil:
 				return nil, err
 			}
+			if len(stdout) == 0 || stdout[len(stdout)-1] != '\n' {
+				stdout += "\n"
+			}
 			s.query = &commandOutput{id: uuid.NewV7(), sequence: args.Sequence, through: int64(store.Durable()),
-				diagnostic: s.diagnostic, veto: s.veto, text: "stdout: " + stdout + "  stderr: " + stderr}
+				diagnostic: s.diagnostic, veto: s.veto, text: "stdout: " + stdout + "stderr: " + stderr}
 			break
 		}
 		bodies, ok := store.(inspection.BodyStore)

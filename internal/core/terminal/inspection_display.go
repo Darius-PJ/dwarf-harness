@@ -110,7 +110,7 @@ func (r *runner) inspectionAdvice(code string, n uint64, m message) string {
 	case "unsupported_body":
 		text := "This output can't be safely decoded; a raw view isn't available. Another output file may still be readable."
 		if m.canReadOutput() && (m.output.Artifact == "events" || m.output.Artifact == "diagnostic") {
-			return text + " Try " + r.outputCommand(n) + " stderr."
+			return text + " Try " + r.outputFileCommand(n, "stderr") + "."
 		}
 		return text
 	}
@@ -208,17 +208,16 @@ func (r *runner) inspectionRow(row launcher.TimelineRow, page launcher.Inspectio
 	}
 	if row.Command != nil {
 		m.sequence("command", row.Command.Sequence)
-		r.showCommand(m, row, true)
+		r.showCommand(m, row)
 		return
 	}
+	var text string
 	if row.Output != nil && row.Output.Artifact == "command" && row.Withheld == "" {
-		text := fmt.Sprintf("Untrusted command output (command @%d):\n%s", row.Sequence, escape(row.Text))
+		text = fmt.Sprintf("Untrusted command output (command @%d):", row.Sequence)
 		if r.cfg.Format == Log {
-			r.logMessage(m, m.ids, "output", text)
-		} else {
-			r.report(m, text)
+			r.logMessage(m, m.ids, "output", text+"\n"+row.Text)
+			return
 		}
-		return
 	}
 	if row.Cause != nil || row.Web != nil {
 		copy := row
@@ -237,7 +236,6 @@ func (r *runner) inspectionRow(row launcher.TimelineRow, page launcher.Inspectio
 		r.report(m, folderText(r.agentName(row.AgentID), *row.Folder, true))
 		return
 	}
-	var text string
 	n := r.messages.count + 1
 	if c := row.Cause; c != nil {
 		code := c.Code
@@ -261,7 +259,9 @@ func (r *runner) inspectionRow(row launcher.TimelineRow, page launcher.Inspectio
 	} else {
 		body := row.Text
 		row.Text = ""
-		text = escape(strings.TrimSpace(timelineFields(row, Plain, func(code string) string { return r.inspectionAdvice(code, n, m) })))
+		if text == "" {
+			text = escape(strings.TrimSpace(timelineFields(row, Plain, func(code string) string { return r.inspectionAdvice(code, n, m) })))
+		}
 		if row.Storage != nil && row.Withheld != "" {
 			text += "; " + r.inspectionAdvice(row.Withheld, n, m)
 		}

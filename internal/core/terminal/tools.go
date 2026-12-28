@@ -478,7 +478,7 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 			text += " What was changed stays changed; /changes and /restore still work."
 		}
 		if v.CommandStopped {
-			text += " " + a + "'s running command was stopped; none of its files were returned."
+			text += " " + a + "'s command was cancelled; none of its files were returned."
 		}
 		if len(v.ChecksStopped) != 0 {
 			var stopped launcher.ToolsCoverage

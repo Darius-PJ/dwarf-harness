@@ -659,13 +659,16 @@ func (s *Service) commandEnvelope(ctx context.Context, origin ledger.Origin, res
 func (s *Service) commandFinished(ctx context.Context, origin ledger.Origin, start ledger.RuntimeToolStarted, result ledger.RuntimeToolResult, through uint64) (*session.CommandNotice, error) {
 	output, _ := s.commandEnvelope(ctx, origin, result)
 	if result.EffectReceiptSequence == 0 {
-		if output.Error == nil || output.Error.Command == nil {
+		if result.Outcome == "denied" {
 			return nil, nil
 		}
 		s.mu.Lock()
 		agent := s.p.agents[origin.AgentID].directory
 		s.mu.Unlock()
-		n := session.CommandNotice{ToolID: start.ToolID, Agent: agent, Outcome: "not_started", Reason: output.Error.Command.Cause}
+		n := session.CommandNotice{ToolID: start.ToolID, Agent: agent, Outcome: "not_started"}
+		if output.Error != nil && output.Error.Command != nil {
+			n.Reason = output.Error.Command.Cause
+		}
 		if n.Reason == "command_storage_exposed" || n.Reason == "command_storage_location" {
 			n.Directory = s.colony
 		}

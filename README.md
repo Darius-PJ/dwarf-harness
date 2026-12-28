@@ -398,7 +398,8 @@ The right applies to every context of Scout, including future ones. **The
 first give upgrades the colony.** Older builds that don't know this right
 can't reopen it, even after a take. Give `read` separately for a project or
 an ordinary folder. `change` is needed to bring files back. Taking a needed
-right stops a running command. Closing the window doesn't.
+right cancels a command that's being prepared or running. Closing the window
+doesn't.
 
 **The sandbox is not yet qualified against hostile programs (ticket 46).**
 Until landing checks run in the sandbox, code an agent writes in a Git project
@@ -480,9 +481,9 @@ ordinary folder changes can create them.
 #### Looking up a command
 
 The start and end lines name the command `@N`. Find them again with
-`/timeline` and `/more`, even in another window. Use the message reference
-shown after `See /cause` for the reason. `/output @N` shows both streams as
-the agent received them, labelled untrusted and escaped. It doesn't need
+`/timeline` and `/more`, even in another window. The end line says why a
+command stopped. `/output @N` shows both streams as the agent received them,
+labelled untrusted, with each line marked as output. It doesn't need
 diagnostic mode, but the credential guard still checks the whole source.
 Output cut from the agent's result isn't kept. A cancelled command or one
 stopped by taking a right can have no saved output at all.
@@ -603,15 +604,14 @@ message (the whole colony's history if there's no agent). Detailed inspection
 and raw `/send` replies can include technical fields and IDs in either format.
 
 For a check or failed landing, use its message number with `/cause @N`.
-For the output, type `/diagnostic on`, then `/output @N`. A command number
-takes precedence over this window's message number. If they coincide,
-use `/output @N diagnostic` for the check or landing. Explicit artifact
-names always select a window reference.
+For the output, type `/diagnostic on`, then `/output @N diagnostic`.
+An explicit artifact name selects this window's message even when a
+command has the same number. With just `/output @N`, the command wins.
 A check result points directly to its saved output. A landing looks up the
 failed or incomplete checks, including those of an earlier landing that
 blocked it. On a long history, use `/more` to continue the lookup; another
 inspection query replaces it. One match with nothing withheld opens the
-output; several matches give separate `/output @N` choices. To select an
+output; several matches give separate `/output @N diagnostic` choices. To select an
 artifact, use `/output @N [diagnostic|events|stdout|stderr]`, for example
 `/output @N stderr`, even if another one is unavailable.
 

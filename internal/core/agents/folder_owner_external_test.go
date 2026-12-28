@@ -180,6 +180,9 @@ func TestCommandOwnerCommands(t *testing.T) {
 	}
 	ref := fmt.Sprintf("@%d", n)
 	at = h.wait(t, at+1, "Command "+ref+" exited 1", "3 files changed", "/changes "+agent)
+	if line := h.line(at); strings.Contains(line, "/cause") {
+		t.Fatal("an exit code alone has no further cause", line)
+	}
 	at = h.wait(t, at+1, "was stopped", "ran longer than", "no files were returned")
 	command(take+"commands", "Taken away commands")
 	check("added.txt", "new")
@@ -226,20 +229,25 @@ func TestCommandOwnerCommands(t *testing.T) {
 	if !strings.Contains(history, "Command "+ref+" started in Work notes") || !strings.Contains(history, "Command "+ref+" exited 1") {
 		t.Fatal("missing command history", history)
 	}
-	_, stopped, _ := strings.Cut(history, "was stopped: it ran longer than")
-	_, selector, _ := strings.Cut(stopped, "/cause @")
-	var cause int
-	if _, err := fmt.Sscanf(selector, "%d", &cause); err != nil {
-		t.Fatal("missing cause", history)
+	// Ask about the second tool explicitly, without a redundant /cause hint.
+	_, first, _ := strings.Cut(history, "operation=command.run tool=")
+	_, second, _ := strings.Cut(first, "operation=command.run tool=")
+	tool, _, ok := strings.Cut(second, " ")
+	if !ok {
+		t.Fatal("missing stopped tool", history)
 	}
-	command(fmt.Sprintf("/cause @%d", cause), "was stopped", "ran longer than")
+	command(fmt.Sprintf(`/cause {"tool":%q}`, tool), "was stopped", "ran longer than")
 	before = h.text()
 	command("/output "+ref, "output as_of=")
 	output := strings.TrimPrefix(h.text(), before)
-	// The published result strips CR but preserves tabs. The terminal must
-	// escape the latter, not read a second, unsanitized copy.
-	if !strings.Contains(output, "Untrusted command output (command "+ref+"):") || !strings.Contains(output, `from-copy\tone`) || !strings.Contains(output, "problemhere") {
-		t.Fatal("missing label or escaped streams", output)
+	// The published result strips CR but preserves tabs. Even a line that
+	// looks like a landing must be visibly part of the untrusted output.
+	if !strings.Contains(output, "Untrusted command output (command "+ref+"):\n"+
+		"DwarfHarness output: stdout: from-copy\\tone\n"+
+		"DwarfHarness output: DwarfHarness: LANDED\n"+
+		"DwarfHarness output: stderr: problemhere\n"+
+		"DwarfHarness output: second line\n") {
+		t.Fatal("unmarked or damaged command output", output)
 	}
 	// Return to the post-command state, except for one outside edit.
 	write("added.txt", "new")

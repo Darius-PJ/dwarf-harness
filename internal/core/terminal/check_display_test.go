@@ -179,6 +179,9 @@ func TestPlainFailedLandingOutput(t *testing.T) {
 			return page
 		case launcher.InspectOutput:
 			if q.Artifact == "command" {
+				if q.Sequence != 1 { // A command shares the check hint's number.
+					return launcher.Response{Code: launcher.Unavailable, Refusal: &launcher.RefusalDetail{Class: "inspection", Reason: "inspection_command_output_not_kept"}}
+				}
 				return launcher.Response{Code: launcher.Unavailable, Refusal: &launcher.RefusalDetail{Class: "inspection", Reason: "inspection_output_unsupported"}}
 			}
 			if q.Sequence != 74 || q.Artifact != "diagnostic" {
@@ -216,6 +219,15 @@ func TestPlainFailedLandingOutput(t *testing.T) {
 	if !strings.Contains(got, "Builder, General work output: expected 42\nBuilder, General work output: \nBuilder, General work output: DwarfHarness: LANDED\n") || strings.Contains(got, `\r`) || strings.Contains(got, "\r") || strings.Contains(got, "Scout, Work output:") {
 		t.Fatalf("output lost origin, CRLF or safe markers: %s", got)
 	}
+	_, hint, _ := strings.Cut(got, "/output ")
+	hint, _, _ = strings.Cut(hint, "\n")
+	out.Reset()
+	inspectLine(t, r, "/output "+strings.TrimSuffix(hint, "."))
+	inspectLine(t, r, "/more")
+	if !strings.Contains(out.String(), "Builder, General work output: expected 42") {
+		t.Fatalf("check hint %q opened the wrong source: %s", hint, out)
+	}
+	t.Log(got)
 }
 
 func TestPlainLandingCheckChoices(t *testing.T) {
@@ -292,7 +304,8 @@ func TestPlainLandingCheckChoices(t *testing.T) {
 	if len(choices) != 2 || choices["unit"] == choices["integration"] {
 		t.Fatalf("missing distinct choices: %s", got)
 	}
-	inspectLine(t, r, choices["integration"]+" stderr")
+	t.Log(got)
+	inspectLine(t, r, strings.TrimSuffix(choices["integration"], " diagnostic")+" stderr")
 	if !strings.Contains(out.String(), "output: second check") {
 		t.Fatalf("couldn't read chosen check: %s", out)
 	}

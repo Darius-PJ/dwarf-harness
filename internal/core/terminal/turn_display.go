@@ -551,12 +551,12 @@ func (r *runner) commandEvent(m message, v session.CommandNotice) {
 	notice := launcher.CommandNotice(v)
 	row := launcher.TimelineRow{Kind: "cause", Sequence: int64(m.record), AgentID: m.ids.agent,
 		ContextID: m.ids.context, TurnID: m.ids.turn, ToolID: v.ToolID, Command: &notice}
-	r.showCommand(m, row, false)
+	r.showCommand(m, row)
 }
 
-func (r *runner) showCommand(m message, row launcher.TimelineRow, historical bool) {
+func (r *runner) showCommand(m message, row launcher.TimelineRow) {
 	v := *row.Command
-	problem := v.Reason != "" || v.Withheld || v.ReturnStopped || v.NotReturned != 0 || v.Unknown != 0 ||
+	problem := v.Outcome == "not_started" || v.Reason != "" || v.Withheld || v.ReturnStopped || v.NotReturned != 0 || v.Unknown != 0 ||
 		v.Cleanup == "pending" || v.ExitCode != nil && *v.ExitCode != 0
 	if problem {
 		r.lastRefusal = &row
@@ -569,11 +569,7 @@ func (r *runner) showCommand(m message, row launcher.TimelineRow, historical boo
 		r.logMessage(m, m.ids, "event", kind+" "+escape(toolsLogList(v))+" "+commandText(v))
 		return
 	}
-	text := commandText(v)
-	if problem && (!historical || row.Kind != "cause") {
-		text += fmt.Sprintf(" See /cause @%d.", r.messages.count+1)
-	}
-	r.report(m, text)
+	r.report(m, commandText(v))
 }
 
 func commandText(v launcher.CommandNotice) string {
@@ -594,7 +590,7 @@ func commandText(v launcher.CommandNotice) string {
 	seconds := strconv.FormatFloat(float64(v.LimitMS)/1000, 'f', -1, 64)
 	if v.Reason == "host_lost" {
 		return commandRecoveryText(session.CommandRecovery{Sequence: v.Sequence, Agent: v.Agent, Directory: v.Directory,
-			Closure: v.Closure, Cleanup: v.Cleanup, Interrupted: true, Project: v.Project, Applied: v.Applied, Unknown: v.Unknown})
+			Closure: v.Closure, Cleanup: v.Cleanup, Interrupted: true, Project: v.Project, Applied: v.Applied, Unknown: v.Unknown}, true)
 	}
 	var text string
 	switch {

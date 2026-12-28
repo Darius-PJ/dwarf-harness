@@ -296,7 +296,12 @@ func plainCause(code, service string, n uint64, turn bool) string {
 }
 
 func (r *runner) outputCommand(n uint64) string {
-	command := fmt.Sprintf("/output @%d", n)
+	return r.outputFileCommand(n, "diagnostic")
+}
+
+func (r *runner) outputFileCommand(n uint64, artifact string) string {
+	// A bare @N could open a command with the same number instead.
+	command := fmt.Sprintf("/output @%d %s", n, artifact)
 	if !r.diagnosticOn {
 		command = "/diagnostic on, then " + command
 	}

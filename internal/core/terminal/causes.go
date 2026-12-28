@@ -11,7 +11,7 @@ import (
 // WriteCommandRecovery distinguishes an interrupted call from a later
 // cleanup attempt. A quarantine is never described as a successful stop.
 func WriteCommandRecovery(w io.Writer, r session.CommandRecovery) error {
-	_, err := fmt.Fprintln(w, commandRecoveryText(r))
+	_, err := fmt.Fprintln(w, commandRecoveryText(r, false))
 	return err
 }
 
@@ -19,11 +19,11 @@ func (r *runner) commandRecovery(reports []launcher.CommandRecovery) {
 	for _, v := range reports {
 		m := message{}
 		m.sequence("command", v.Sequence)
-		r.folderMessage(m, "command.recovery="+toolsLogList(v), commandRecoveryText(session.CommandRecovery(v)))
+		r.folderMessage(m, "command.recovery="+toolsLogList(v), commandRecoveryText(session.CommandRecovery(v), false))
 	}
 }
 
-func commandRecoveryText(r session.CommandRecovery) string {
+func commandRecoveryText(r session.CommandRecovery, historical bool) string {
 	line := fmt.Sprintf("Command @%d (%s)", r.Sequence, escape(r.Agent))
 	if r.Interrupted {
 		line += " was cut off when the host stopped."
@@ -31,10 +31,16 @@ func commandRecoveryText(r session.CommandRecovery) string {
 		line += "."
 	}
 	switch {
+	case historical && r.Closure == "unconfirmed":
+		line += " At recovery, the host couldn't confirm that its processes had ended. It kept the working copy at " + folderQuote(r.Directory) + "."
 	case r.Closure == "unconfirmed":
 		line += " This start couldn't confirm that its processes ended; its working copy is kept at " + folderQuote(r.Directory) + " and checked again at the next start."
+	case historical && r.Cleanup == "pending":
+		line += " Every process had ended, but the host couldn't remove the working copy at " + folderQuote(r.Directory) + " during recovery."
 	case r.Cleanup == "pending":
 		line += " Every process has ended, but its working copy at " + folderQuote(r.Directory) + " couldn't be removed yet. The next start tries again."
+	case historical:
+		line += " Every process had ended and the working copy was removed."
 	default:
 		line += " Every process has ended and its working copy is removed."
 	}
