@@ -26,21 +26,23 @@ type openAIFunction struct {
 	Strict      bool            `json:"strict"`
 }
 
+type openAICacheOptions struct {
+	Mode    string `json:"mode"`
+	Prewarm bool   `json:"prewarm"`
+	TTL     string `json:"ttl"`
+}
+
 type openAIRequest struct {
 	// The leading fields and input are encoded separately to preserve replay.
-	Stream             bool     `json:"stream"`
-	Store              bool     `json:"store"`
-	ServiceTier        string   `json:"service_tier"`
-	Truncation         string   `json:"truncation"`
-	Background         bool     `json:"background"`
-	Include            []string `json:"include"`
-	PromptCacheOptions struct {
-		Mode    string `json:"mode"`
-		Prewarm bool   `json:"prewarm"`
-		TTL     string `json:"ttl"`
-	} `json:"prompt_cache_options"`
-	Instructions string `json:"instructions,omitempty"`
-	Text         struct {
+	Stream             bool               `json:"stream"`
+	Store              bool               `json:"store"`
+	ServiceTier        string             `json:"service_tier"`
+	Truncation         string             `json:"truncation"`
+	Background         bool               `json:"background"`
+	Include            []string           `json:"include"`
+	PromptCacheOptions openAICacheOptions `json:"prompt_cache_options"`
+	Instructions       string             `json:"instructions,omitempty"`
+	Text               struct {
 		Format struct {
 			Type string `json:"type"`
 		} `json:"format"`
@@ -54,7 +56,7 @@ type openAIRequest struct {
 // Hosted tools, previous-response IDs and cache markers remain unsupported.
 func CompileOpenAI(p Profile, r Request) (Compiled, error) {
 	var c Compiled
-	if p.Provider != "openai" {
+	if p.Provider != "openai" || p.UsageSchema == OpenAISearchSchema {
 		return c, ErrUnsupported
 	}
 	if err := p.Validate(); err != nil {

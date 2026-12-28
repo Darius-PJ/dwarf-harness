@@ -15,6 +15,7 @@ type openAIStreamState struct {
 	result                                  StreamResult
 	profile                                 Profile
 	compiled                                Compiled
+	search                                  *SearchAnswer
 	sequence                                int64
 	hasSequence, hasUsage, unknown, refused bool
 	items                                   map[int64]string
@@ -41,6 +42,9 @@ func readOpenAIStream(r io.Reader, p Profile, c Compiled, observe func(string) e
 	if c.profile != digest {
 		return s.result, ErrInvalid
 	}
+	if p.UsageSchema == OpenAISearchSchema {
+		s.observe = nil // never present provider prose or model-written JSON
+	}
 	err := readEvents(r, s.event)
 	if err != errOpenAITerminal {
 		s.result.Blocks = nil
@@ -57,11 +61,17 @@ func readOpenAIStream(r io.Reader, p Profile, c Compiled, observe func(string) e
 		return s.result, ErrProtocol
 	}
 	tier, tierOK := stringField(map[string]json.RawMessage{"tier": s.result.ServedTier}, "tier")
-	if !tierOK || tier != "default" || !emptyOpenAIToolUsage(s.result.ToolUsage) {
-		s.result.ProfileViolation = tierOK && tier != "default" || !emptyOpenAIToolUsage(s.result.ToolUsage)
+	unexpectedTools := p.UsageSchema != OpenAISearchSchema && !emptyOpenAIToolUsage(s.result.ToolUsage)
+	if !tierOK || tier != "default" || unexpectedTools {
+		s.result.ProfileViolation = tierOK && tier != "default" || unexpectedTools
 		s.result.Blocks = nil
 		s.result.Replay = nil
 		return s.result, ErrUsage
+	}
+	if p.UsageSchema == OpenAISearchSchema {
+		if err := JoinSearchToolUsage(s.result.RawUsageMerged, s.result.ToolUsage); err != nil {
+			return s.result, err
+		}
 	}
 	units, violation, err := NormalizeUsage(p, c, s.result.RawUsageMerged)
 	s.result.ProfileViolation = s.result.ProfileViolation || violation
@@ -71,6 +81,7 @@ func readOpenAIStream(r io.Reader, p Profile, c Compiled, observe func(string) e
 		return s.result, err
 	}
 	s.result.Units, s.result.Priceable = units, true
+	s.result.Search = s.search
 	return s.result, nil
 }
 
@@ -86,6 +97,27 @@ func (s *openAIStreamState) associate(index int64, id string) error {
 	}
 	s.items[index], s.itemIndexes[id] = id, index
 	return nil
+}
+
+func (s *openAIStreamState) terminalItem(index int64, raw json.RawMessage) (map[string]json.RawMessage, error) {
+	item, err := rawObject(raw)
+	if err != nil {
+		return nil, err
+	}
+	if _, present := item["id"]; present {
+		id, ok := stringField(item, "id")
+		if !ok || s.associate(index, id) != nil {
+			return nil, ErrProtocol
+		}
+	} else if _, witnessed := s.items[index]; witnessed {
+		return nil, ErrProtocol
+	}
+	return item, nil
+}
+
+func (s *openAIStreamState) knownItem(kind string) bool {
+	return kind == "message" || kind == "reasoning" || kind == "function_call" ||
+		kind == "web_search_call" && s.profile.UsageSchema == OpenAISearchSchema
 }
 
 func (s *openAIStreamState) event(name string, data []byte) error {
@@ -147,7 +179,7 @@ func (s *openAIStreamState) event(name string, data []byte) error {
 		if !ok {
 			return ErrProtocol
 		}
-		if !slices.Contains([]string{"message", "reasoning", "function_call"}, kind) {
+		if !s.knownItem(kind) {
 			s.unknown, s.result.ProfileViolation = true, true
 		}
 	}
@@ -156,6 +188,13 @@ func (s *openAIStreamState) event(name string, data []byte) error {
 			if !ok || s.associate(index, id) != nil {
 				return ErrProtocol
 			}
+		}
+	}
+	if s.profile.UsageSchema == OpenAISearchSchema {
+		switch typ {
+		case "response.web_search_call.in_progress", "response.web_search_call.searching", "response.web_search_call.completed", "response.output_text.annotation.added":
+			s.result.OutputStarted = true
+			return nil
 		}
 	}
 	switch typ {
@@ -260,8 +299,11 @@ func (s *openAIStreamState) snapshot(raw json.RawMessage, terminal string) error
 	}
 	var output []json.RawMessage
 	if value, present := m["output"]; present {
-		if json.Unmarshal(value, &output) != nil || bytes.Equal(bytes.TrimSpace(value), []byte("null")) || len(output) > streamBlockLimit {
-			return ErrProtocol
+		if json.Unmarshal(value, &output) != nil || output == nil || len(output) > streamBlockLimit {
+			if terminal == "" || s.profile.UsageSchema != OpenAISearchSchema {
+				return ErrProtocol
+			}
+			s.result.ContentError = true
 		}
 		s.result.OutputStarted = s.result.OutputStarted || len(output) != 0
 	}
@@ -281,7 +323,7 @@ func (s *openAIStreamState) snapshot(raw json.RawMessage, terminal string) error
 			if !ok {
 				return ErrProtocol
 			}
-			if !slices.Contains([]string{"message", "reasoning", "function_call"}, kind) {
+			if !s.knownItem(kind) {
 				s.unknown, s.result.ProfileViolation = true, true
 			}
 		}
@@ -312,6 +354,14 @@ func (s *openAIStreamState) snapshot(raw json.RawMessage, terminal string) error
 		}
 		s.result.ProviderError = bytes.Clone(value)
 	}
+	if s.profile.UsageSchema == OpenAISearchSchema {
+		s.result.ContentBlocks = len(output)
+		if status == "completed" && !s.result.ContentError && len(s.result.ProviderError) == 0 {
+			s.search = s.searchAnswer(output)
+		}
+		s.result.ContentError = s.search == nil
+		return nil
+	}
 	if status == "incomplete" {
 		details, err := rawObject(m["incomplete_details"])
 		reason, ok := stringField(details, "reason")
@@ -326,17 +376,9 @@ func (s *openAIStreamState) snapshot(raw json.RawMessage, terminal string) error
 	calls := map[string]bool{}
 	renderable := true
 	for i, raw := range output {
-		item, err := rawObject(raw)
+		item, err := s.terminalItem(int64(i), raw)
 		if err != nil {
 			return err
-		}
-		if _, present := item["id"]; present {
-			id, ok := stringField(item, "id")
-			if !ok || s.associate(int64(i), id) != nil {
-				return ErrProtocol
-			}
-		} else if _, witnessed := s.items[int64(i)]; witnessed {
-			return ErrProtocol
 		}
 		kind, ok := stringField(item, "type")
 		if !ok {

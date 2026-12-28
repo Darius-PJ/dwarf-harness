@@ -133,6 +133,8 @@ func (p Profile) validate(historical bool) error {
 	if _, err := endpoint(p.Provider, p.Authority, p.Path); err != nil {
 		return err
 	}
+	choices := []string{"auto", "none"}
+	required := requiredTopics
 	switch p.Provider {
 	case "anthropic":
 		if p.APIVersion != APIVersion || p.UsageSchema != "anthropic-messages-text/v1" || p.ModelID != Haiku && p.ModelID != Sonnet && p.ModelID != Opus {
@@ -152,7 +154,21 @@ func (p Profile) validate(historical bool) error {
 			return ErrUnsupported
 		}
 	case "openai":
-		if p.APIVersion != "v1" || !slices.Contains([]string{openAIUsageSchema, openAIUsageSchemaV2}, p.UsageSchema) || !slices.Contains([]string{"gpt-6-luna", "gpt-6-sol", "gpt-6-astra"}, p.ModelID) {
+		switch p.UsageSchema {
+		case OpenAISearchSchema:
+			if p.ModelID != "gpt-6-luna" || p.OutputMax < searchOutputTokens {
+				return ErrUnsupported
+			}
+			choices = []string{"required"}
+			required = append(slices.Clone(requiredTopics), "search_tool", "search_limits", "search_billing", "search_lifecycle")
+		case openAIUsageSchema, openAIUsageSchemaV2:
+			if !slices.Contains([]string{"gpt-6-luna", "gpt-6-sol", "gpt-6-astra"}, p.ModelID) {
+				return ErrUnsupported
+			}
+		default:
+			return ErrUnsupported
+		}
+		if p.APIVersion != "v1" {
 			return ErrUnsupported
 		}
 		if p.Region != "global" || p.Speed != "standard" || p.RequestedTier != "default" || !slices.Equal(p.AllowedServedTiers, []string{"default"}) || len(p.NoChargeRules) != 0 || !slices.Equal(p.CacheClasses, []string{"input.cached.long", "input.cached.short", "input.write.long", "input.write.short"}) {
@@ -168,7 +184,7 @@ func (p Profile) validate(historical bool) error {
 	if p.ContextMax <= 0 || p.InputMax <= 0 || p.OutputMax <= 0 || !historical && (p.VerifiedUTCNS <= 0 || p.ExpiresUTCNS <= p.VerifiedUTCNS) {
 		return ErrInvalid
 	}
-	if !slices.Equal(p.ToolChoices, []string{"auto", "none"}) || !sortedSet(p.NoChargeRules) {
+	if !slices.Equal(p.ToolChoices, choices) || !sortedSet(p.NoChargeRules) {
 		return ErrUnsupported
 	}
 	for _, rule := range p.NoChargeRules {
@@ -176,7 +192,7 @@ func (p Profile) validate(historical bool) error {
 			return ErrInvalid
 		}
 	}
-	_, _, classes, err := providerClasses(p.Provider)
+	_, _, classes, err := providerClasses(p)
 	if err != nil {
 		return err
 	}
@@ -214,7 +230,7 @@ func (p Profile) validate(historical bool) error {
 		}
 		topics[s.Topic] = true
 	}
-	for _, topic := range requiredTopics {
+	for _, topic := range required {
 		if !topics[topic] {
 			return ErrInvalid
 		}

@@ -41,6 +41,9 @@ type StreamResult struct {
 	MessageID string
 	Model     string
 	Blocks    []OutputBlock
+	// Search is untrusted and pending Core's source, site and grant checks.
+	// A search never produces Blocks or Replay.
+	Search *SearchAnswer
 	// Replay is a complete validated assistant array. It is absent when tool
 	// arguments cannot safely be rendered, even though a correction can be made.
 	Replay                   json.RawMessage

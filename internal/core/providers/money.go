@@ -18,7 +18,7 @@ const (
 var inputClasses = []string{CacheRead, CacheWrite1h, CacheWrite5m, Uncached}
 var allClasses = []string{CacheRead, CacheWrite1h, CacheWrite5m, Uncached, Generated}
 
-// Rate is an exact USD-per-million-token rational, not a floating-point price.
+// Rate is an exact USD-per-million-unit rational, not a floating-point price.
 type Rate struct {
 	Class       string `json:"class"`
 	Numerator   string `json:"numerator"`
@@ -105,8 +105,8 @@ func Maximum(components []Component) (int64, error) {
 		return 0, ErrInvalid
 	}
 	classes := allClasses
-	if slices.Contains(openAIClasses, components[0].Classes[0]) {
-		classes = openAIClasses
+	if slices.Contains(openAISearchClasses, components[0].Classes[0]) {
+		classes = openAISearchClasses
 	}
 	if len(components) > len(classes) {
 		return 0, ErrInvalid
@@ -163,7 +163,7 @@ func BoundHistorical(p Profile, requestedOutput int64, eligible []string) ([]Com
 }
 
 func bound(p Profile, requestedOutput int64, eligible []string) ([]Component, int64, error) {
-	inputs, outputs, _, err := providerClasses(p.Provider)
+	inputs, outputs, _, err := providerClasses(p)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -201,6 +201,19 @@ func bound(p Profile, requestedOutput int64, eligible []string) ([]Component, in
 		}
 	}
 	cs := []Component{{classes, min(p.InputMax, p.ContextMax), best.Numerator, best.Denominator}, {slices.Clone(outputs), requestedOutput, output.Numerator, output.Denominator}}
+	if p.UsageSchema == OpenAISearchSchema {
+		if requestedOutput != searchOutputTokens {
+			return nil, 0, ErrInvalid
+		}
+		// One pass to call search, one to read its result. This is an
+		// assumption of the schema, not a provider guarantee.
+		if cs[0].MaxUnits > (1<<63-1)/2 {
+			return nil, 0, ErrOverflow
+		}
+		cs[0].MaxUnits *= 2
+		fee := p.Tariff.Rates[len(p.Tariff.Rates)-1] // validated class order
+		cs = append(cs, Component{[]string{SearchRequests}, 1, fee.Numerator, fee.Denominator})
+	}
 	n, err := Maximum(cs)
 	return cs, n, err
 }

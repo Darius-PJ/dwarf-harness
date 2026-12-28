@@ -211,7 +211,7 @@ func NormalizeUsage(p Profile, c Compiled, raw Usage) (units []Units, violation 
 // It is the late-evidence counterpart of NormalizeUsage, without retaining or
 // recompiling a request body. It performs the identical normalization.
 func NormalizeSealedUsage(p Profile, inputClasses []string, raw Usage) ([]Units, bool, error) {
-	allowed, _, _, err := providerClasses(p.Provider)
+	allowed, _, _, err := providerClasses(p)
 	if err != nil {
 		return nil, false, err
 	}
@@ -251,7 +251,7 @@ func PriceHistoricalUsage(p Profile, units []Units) (int64, error) {
 }
 
 func priceUsage(p Profile, units []Units) (int64, error) {
-	_, _, classes, err := providerClasses(p.Provider)
+	_, _, classes, err := providerClasses(p)
 	if err != nil {
 		return 0, err
 	}

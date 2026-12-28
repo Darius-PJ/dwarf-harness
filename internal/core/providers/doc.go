@@ -58,8 +58,8 @@
 // byte-exact replay is not established by loopback tests.
 //
 // OpenAI tool_result blocks contain one text value, encoded as a
-// function_call_output string, at most 64 KiB. Media, hosted tools, cache markers
-// and provider-side continuation state stay unsupported. The compiler pins
+// function_call_output string, at most 64 KiB. The text compiler refuses media,
+// hosted tools, cache markers and provider-side continuation state. It pins
 // default/global service, store:false and implicit 30m caching with no prewarm.
 // The Responses reader takes output and usage only from the first validated
 // completed/incomplete/failed terminal; earlier snapshots never add counters or
@@ -75,7 +75,7 @@
 // check; callers supply that gate. Observer errors disable presentation and
 // content publication while independent terminal usage still drains.
 //
-// OpenAI's eight classes split cached, uncached, write and generated units into
+// OpenAI's eight token classes split cached, uncached, write and generated units into
 // short/long bands. The versioned kguard schema selects short through 272000 and
 // long above 278528 inclusive input tokens. The intervening interval returns
 // ErrTariffAmbiguous with no bound violation and has no release path under this
@@ -100,6 +100,24 @@
 // at any depth; arrays and other values retain the hold with a profile violation.
 // Tool usage keeps its separate zero-only rule. v1 retains its shipped
 // scalar-only extension tolerance, so the split object still holds under v1.
+//
+// CompileWebSearch takes only an openai-responses-web-two-pass/v1 profile,
+// a query and sorted distinct DNS names (nil for all websites). It forces one
+// hosted search on gpt-6-luna, with no history. The domain filter also covers
+// subdomains. The quote assumes at most two full input passes, not a documented
+// billing guarantee, plus 1024 output tokens and one search.requests unit.
+// Actual usage is not clamped. The search schema uses v2 token accounting and
+// requires terminal tool_usage.web_search.num_requests, including explicit zero.
+// JoinSearchToolUsage joins response-level and nested tool usage for both live
+// and sealed normalization; conflicting counts retain the hold.
+//
+// Search streams never emit deltas, Blocks or Replay. StreamResult.Search is
+// present only for a priceable completed answer with exactly one completed
+// search action, its source array and one message containing results JSON.
+// Bad content sets ContentError without discarding independent billing evidence.
+// Of the first five rows, those without a string URL count as dropped. Core
+// must check the remaining addresses against Sources and current rights, and
+// apply its character and size limits before disclosing any untrusted row.
 //
 // Core's caller sequence is explicit: install a sourced profile, bind a fresh
 // credential version and configure all spend scopes, start an authorized parent
