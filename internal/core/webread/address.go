@@ -40,6 +40,16 @@ func interfaces() []netip.Prefix {
 	}
 	prefixes := make([]netip.Prefix, 0, len(addrs))
 	for _, addr := range addrs {
+		// Windows also reports anycast addresses without a network mask.
+		if host, ok := addr.(*net.IPAddr); ok {
+			ip, ok := netip.AddrFromSlice(host.IP)
+			if !ok {
+				return nil
+			}
+			ip = ip.Unmap()
+			prefixes = append(prefixes, netip.PrefixFrom(ip, ip.BitLen()))
+			continue
+		}
 		p, err := netip.ParsePrefix(addr.String())
 		if err != nil {
 			return nil

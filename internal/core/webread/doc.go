@@ -7,8 +7,16 @@
 // Only an exact listing can reach a nonpublic literal or localhost (127.0.0.1).
 // Every other name, even an exact listing, must have only public answers. One
 // absolute lookup selects one numeric peer; there is no fallback, proxy, cookie
-// jar, credential, connection reuse or automatic redirect. HTTPS uses system
-// roots and the site's host name. The response must be uncompressed text.
+// jar, credential, connection reuse or automatic redirect. The response must
+// be uncompressed text.
+//
+// Certificate verification must not contact an address named by a certificate.
+// On Windows we reject cross-certificate distribution points before calling
+// the system chain engine, disable issuer fetching, then verify the chain and
+// site name in Go against only the root Windows chose. Missing intermediates
+// must already be available locally. Windows may update its own root list
+// from Microsoft. On macOS and iOS we refuse HTTPS before lookup because the
+// system verifier can fetch issuers. Elsewhere Go verifies with system roots.
 //
 // The closed blocks in address.go were checked against the IANA IPv4 and IPv6
 // Special-Purpose Address Registries on 2026-12-28. This is deliberately more

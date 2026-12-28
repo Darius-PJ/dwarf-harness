@@ -124,6 +124,13 @@ func (r reader) hop(ctx context.Context, a Address, hop int, allow func(ledger.W
 	if failure := check(); failure != nil {
 		return Page{}, Address{}, failure
 	}
+	var config *tls.Config
+	if a.site.Scheme == "https" {
+		config = serverTLS(a.site.Host)
+		if config == nil {
+			return Page{}, Address{}, &Failure{Cause: TLSFailed, Site: a.site}
+		}
+	}
 	ip, failure := r.resolve(ctx, a.site)
 	if failure != nil {
 		return Page{}, Address{}, failure
@@ -136,7 +143,7 @@ func (r reader) hop(ctx context.Context, a Address, hop int, allow func(ledger.W
 			"Accept-Encoding": {"identity"},
 		},
 	}).WithContext(ctx)
-	conn, failure := r.connect(ctx, a.site, ip, check)
+	conn, failure := r.connect(ctx, a.site, ip, config, check)
 	if failure != nil {
 		return Page{}, Address{}, failure
 	}
@@ -166,7 +173,7 @@ func (r reader) hop(ctx context.Context, a Address, hop int, allow func(ledger.W
 
 // Keep both authorization calls on Read's goroutine. A transport-owned dial
 // can outlive cancellation of the request that caused it.
-func (r reader) connect(ctx context.Context, site ledger.WebSite, ip netip.Addr, check func() *Failure) (net.Conn, *Failure) {
+func (r reader) connect(ctx context.Context, site ledger.WebSite, ip netip.Addr, config *tls.Config, check func() *Failure) (net.Conn, *Failure) {
 	dial := r.dial
 	if dial == nil {
 		dial = (&net.Dialer{}).DialContext
@@ -183,10 +190,8 @@ func (r reader) connect(ctx context.Context, site ledger.WebSite, ip netip.Addr,
 		conn.Close()
 		return nil, &Failure{Cause: Unreachable, Site: site}
 	}
-	if site.Scheme == "https" {
-		secure := tls.Client(conn, &tls.Config{
-			MinVersion: tls.VersionTLS12, ServerName: site.Host, NextProtos: []string{"http/1.1"},
-		})
+	if config != nil {
+		secure := tls.Client(conn, config)
 		handshakeCtx, cancel := context.WithTimeout(ctx, phaseTimeout)
 		err := secure.HandshakeContext(handshakeCtx)
 		ended := handshakeCtx.Err() != nil
