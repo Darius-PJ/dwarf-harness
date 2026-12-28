@@ -163,7 +163,7 @@ func (s *Service) InspectionToolNotice(ctx context.Context, sequence, through in
 	case session.FolderNotice:
 		v.FolderPath = "" // Historical label only, never the root path.
 		notice = v
-	case session.WebNotice, session.CommandNotice:
+	case session.WebNotice, session.WebSearched, session.CommandNotice:
 	default:
 		return nil
 	}
@@ -372,8 +372,8 @@ func (s *inspectionSpend) Visit(c ledger.Commit, agent uuid.UUID) error {
 
 func (s *inspectionSpend) Rows() []inspection.SpendRow {
 	type groupKey struct {
-		agent         uuid.UUID
-		provider, day string
+		agent                  uuid.UUID
+		provider, purpose, day string
 	}
 	type totals struct {
 		settled, held big.Int
@@ -383,7 +383,10 @@ func (s *inspectionSpend) Rows() []inspection.SpendRow {
 	var holds []inspection.SpendRow
 	total := totals{}
 	for id, a := range s.attempts {
-		key := groupKey{a.origin.AgentID, a.admission.Request.Provider, time.Unix(0, a.admission.AdmissionUTCNS).UTC().Format("2006-01-02")}
+		key := groupKey{agent: a.origin.AgentID, provider: a.admission.Request.Provider, day: time.Unix(0, a.admission.AdmissionUTCNS).UTC().Format("2006-01-02")}
+		if searchProfile(a.profile) {
+			key.purpose = "search"
+		}
 		g := groups[key]
 		if g == nil {
 			g = &totals{}
@@ -406,7 +409,7 @@ func (s *inspectionSpend) Rows() []inspection.SpendRow {
 			if state == "reserved" && a.intent != nil {
 				state = "sent"
 			}
-			holds = append(holds, inspection.SpendRow{Kind: kind, AgentID: key.agent, AttemptID: id, Provider: key.provider, Day: key.day, State: state, AdmissionUTCNS: a.admission.AdmissionUTCNS, SettledMicros: big.NewInt(a.cost).String(), HeldMicros: maximum.String(), Attempts: 1})
+			holds = append(holds, inspection.SpendRow{Kind: kind, AgentID: key.agent, AttemptID: id, Provider: key.provider, Purpose: key.purpose, Day: key.day, State: state, AdmissionUTCNS: a.admission.AdmissionUTCNS, SettledMicros: big.NewInt(a.cost).String(), HeldMicros: maximum.String(), Attempts: 1})
 		}
 	}
 	keys := make([]groupKey, 0, len(groups))
@@ -420,12 +423,15 @@ func (s *inspectionSpend) Rows() []inspection.SpendRow {
 		if n := strings.Compare(a.provider, b.provider); n != 0 {
 			return n
 		}
+		if n := strings.Compare(a.purpose, b.purpose); n != 0 {
+			return n
+		}
 		return strings.Compare(a.day, b.day)
 	})
 	rows := make([]inspection.SpendRow, 0, len(keys)+len(holds)+1)
 	for _, key := range keys {
 		g := groups[key]
-		rows = append(rows, inspection.SpendRow{Kind: "group", AgentID: key.agent, Provider: key.provider, Day: key.day, SettledMicros: g.settled.String(), HeldMicros: g.held.String(), Attempts: g.attempts})
+		rows = append(rows, inspection.SpendRow{Kind: "group", AgentID: key.agent, Provider: key.provider, Purpose: key.purpose, Day: key.day, SettledMicros: g.settled.String(), HeldMicros: g.held.String(), Attempts: g.attempts})
 	}
 	slices.SortFunc(holds, func(a, b inspection.SpendRow) int { return bytes.Compare(a.AttemptID[:], b.AttemptID[:]) })
 	rows = append(rows, holds...)

@@ -24,7 +24,7 @@ func (a *Agent) AdmitPaid(ctx context.Context, request PaidAdmission) (PaidRecei
 	}
 	p := request.Prepared.state
 	s.mu.Lock()
-	if !paidAdmissionMatches(p, a.ids, request) {
+	if !paidAdmissionMatches(p, a.ids, request) || p.search != nil && p.search.command != request.CommandID {
 		s.mu.Unlock()
 		return PaidReceipt{}, nil, ErrDenied
 	}
@@ -265,6 +265,6 @@ func (s *Service) admissionGuardsLocked(ctx context.Context, reads *historyReadS
 	p.admission.AuthorityVersion = s.p.authority
 	p.admission.AdmissionUTCNS = sample
 	p.admission.AdmissionPeriod = paidPeriod(s.p.book.paidPeriodKind, sample)
-	_, _, err = s.paidCurrent(ctx, reads, paidAttempt{admission: p.admission, origin: p.origin}, sample, s.p.through, p.admission.Quote.MaximumMicros)
+	_, _, err = s.paidCurrent(ctx, reads, p.authorityAttempt(), sample, s.p.through, p.admission.Quote.MaximumMicros)
 	return err
 }

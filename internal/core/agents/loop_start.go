@@ -191,6 +191,9 @@ func (r *loopRuntime) start(ctx context.Context, reads *historyReadSet, ids subm
 			err = ErrInvalid
 		}
 		route = s.p.paidRoutes[setting.RouteID]
+		if err == nil && searchProfile(route.Profile) {
+			err = &RefusalCause{Code: "route_invalid", RouteID: setting.RouteID, class: ErrUnavailable}
+		}
 		if err == nil && !route.Enabled {
 			err = &RefusalCause{Code: "route_missing", RouteID: setting.RouteID, class: ErrUnavailable}
 		}

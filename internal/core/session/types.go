@@ -83,10 +83,20 @@ type WebNotice struct {
 	Cause   WebCause  `json:"cause"`
 }
 
+type WebSearched struct {
+	ToolID        uuid.UUID `json:"tool_id"`
+	Results       int       `json:"results"`
+	Withheld      int       `json:"withheld"`
+	WithheldSites []string  `json:"withheld_sites,omitempty"`
+}
+
 type WebCause struct {
-	Code       string `json:"code"`
-	Site       string `json:"site,omitempty"`
-	HTTPStatus *int   `json:"http_status,omitempty"`
+	Refusal      string `json:"refusal,omitempty"`
+	NeededMicros *int64 `json:"needed_micros,omitempty"`
+	Sent         bool   `json:"sent,omitempty"`
+	Code         string `json:"code"`
+	Site         string `json:"site,omitempty"`
+	HTTPStatus   *int   `json:"http_status,omitempty"`
 }
 
 // ChecksCause contains only Core-selected tokens and validated identities;

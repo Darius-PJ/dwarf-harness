@@ -241,7 +241,7 @@ func (s *Service) planLoop(ctx context.Context, reads *historyReadSet, g *loopGr
 		if err != nil {
 			return plan, err
 		}
-		if !found || attempt.origin != sub.Origin || attempt.admission.ParentTurnID != sub.TurnID || attempt.result == nil || attempt.result.Kind != "usage" {
+		if !found || attempt.origin != sub.Origin || attempt.admission.ParentTurnID != sub.TurnID || searchProfile(attempt.profile) || attempt.result == nil || attempt.result.Kind != "usage" {
 			return plan, ErrInvalid
 		}
 		if a.GrantID != (uuid.UUID{}) {
@@ -346,6 +346,9 @@ func loopSupportedTool(start ledger.RuntimeToolStarted) bool {
 	}
 	if start.Operation == "command.run" {
 		return start.ToolName == "command_run_v1" && start.EffectCommandID != (uuid.UUID{}) && start.GrantID == (uuid.UUID{}) && start.Target == nil
+	}
+	if start.Operation == "web.search" {
+		return start.ToolName == "web_search_v1" && start.EffectCommandID != (uuid.UUID{}) && start.GrantID == (uuid.UUID{}) && start.Target == nil
 	}
 	if start.Operation == "web.read" {
 		return start.ToolName == "web_read_v1" && start.GrantID != (uuid.UUID{}) && start.Target == nil && start.EffectCommandID == (uuid.UUID{})

@@ -112,6 +112,18 @@ func (s *Service) loopEffectReceipt(ctx context.Context, reads *historyReadSet, 
 		}
 		return nil
 	}
+	if start.Operation == "web.search" {
+		end, err := s.searchEffect(ctx, reads, tool, m.paid, through)
+		if err != nil {
+			return err
+		}
+		if int64(end.receipt) != result.EffectReceiptSequence ||
+			result.Outcome == "ok" && end.kind != "usage" ||
+			result.Outcome == "unknown_effect" && end.kind != "unknown" {
+			return ErrInvalid
+		}
+		return nil
+	}
 	if start.Operation == "command.run" {
 		if m.sandbox == nil || m.sandbox.typ != ledger.TypeRuntimeCommandRequested || m.sandbox.request().ToolID != start.ToolID {
 			return ErrInvalid

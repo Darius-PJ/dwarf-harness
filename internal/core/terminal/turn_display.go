@@ -654,7 +654,7 @@ func commandText(v launcher.CommandNotice) string {
 
 func (r *runner) webEvent(m message, v session.WebNotice) {
 	m = toolMessage(m, r.finishTool(m.ids, v.ToolID).start, v.ToolID)
-	notice := launcher.WebNotice{ToolID: v.ToolID, Outcome: v.Outcome, Cause: launcher.WebCause(v.Cause)}
+	notice := launcher.WebNotice{ToolID: v.ToolID, Outcome: v.Outcome, Cause: launcher.WebCause{Code: v.Cause.Code, Site: v.Cause.Site, HTTPStatus: v.Cause.HTTPStatus}}
 	r.lastRefusal = &launcher.TimelineRow{
 		Kind: "cause", Sequence: int64(m.record), AgentID: m.ids.agent, ContextID: m.ids.context,
 		TurnID: m.ids.turn, ToolID: v.ToolID, Web: &notice,

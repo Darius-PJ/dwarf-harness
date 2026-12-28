@@ -159,6 +159,9 @@ func (p *projection) installToolRights(g *toolRightsGroup, next []grantState) {
 		if g.issue.Region.Kind == "command" && p.firstCommandUpgrade == 0 {
 			p.firstCommandUpgrade = g.first
 		}
+		if g.issue.Region.Kind == "search" && p.firstSearchUpgrade == 0 {
+			p.firstSearchUpgrade = g.first
+		}
 		if g.issue.Region.Kind == "web" && p.firstWebUpgrade == 0 {
 			p.firstWebUpgrade = g.first
 		}
@@ -230,7 +233,7 @@ func heldBundle(chain []grantRules, bundle []string) []string {
 }
 
 func toolRegion(kind string, sub ledger.ToolRightsSubmission) ledger.ToolRightsRegion {
-	return ledger.ToolRightsRegion{Kind: kind, WorkspaceID: sub.WorkspaceID, ToolRightsWeb: sub.Web, Folder: sub.Folder}
+	return ledger.ToolRightsRegion{Kind: kind, WorkspaceID: sub.WorkspaceID, ToolRightsWeb: sub.Web, ToolRightsSearch: sub.Search, Folder: sub.Folder}
 }
 
 // toolRightsEffect selects the complete mask before building a single
@@ -363,7 +366,17 @@ func (s *Service) ChangeToolRights(ctx context.Context, request ToolRightsChange
 				}
 				return err
 			}
+			if request.Search != nil && (sub.Right != "search" || sub.Action != "give") ||
+				sub.Right == "search" && (request.FolderPath != "" || request.WorkspaceID != (uuid.UUID{})) {
+				return ErrInvalid
+			}
 			if match.found {
+				if sub.Right == "search" && match.rights != nil {
+					sub.Search = match.rights.receipt.Submission.Search
+					if request.Search != nil && request.Search.Model != "" && request.Search.Model != s.p.paidRoutes[sub.Search.RouteID].Profile.ModelID {
+						return ErrCommandMismatch
+					}
+				}
 				if match.rights == nil || !sameToolRequest(match.rights.receipt.Submission, sub, request.FolderPath) {
 					return ErrCommandMismatch
 				}
@@ -389,6 +402,11 @@ func (s *Service) ChangeToolRights(ctx context.Context, request ToolRightsChange
 				}
 			} else if request.FolderPath != "" {
 				return ErrInvalid
+			}
+			if sub.Right == "search" && sub.Action == "give" {
+				if err := s.selectSearch(request.Search, &sub, &result); err != nil || result.Outcome != "" {
+					return err
+				}
 			}
 			digest, err := sub.Digest()
 			if err != nil {

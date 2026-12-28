@@ -1020,6 +1020,16 @@
 // context's private.read grant; status uses its turn.inspect grant. Text and
 // opaque provider artifacts share that original-context boundary.
 //
+// A web.search tool uses its own route and credential but spends against the
+// calling model's grant chain. The promised tool command admits one attempt.
+// Only the trimmed query and the sorted listed DNS names are supplied to the
+// search compiler; all-public omits the filter. Before intent the producer
+// checks the same grant and filter again. A search has no delta sink, model
+// message or replay object. Its observation is not readable by a bound Agent.
+// Only a usage ending can supply rows; each address must match a provider
+// source and pass current web authority. An unknown ending retains the hold
+// and stops the turn. Reconciliation never calls the provider.
+//
 // Close the service before the store. Plain Open after reopening the store
 // reconstructs status without network, source rebinding or paid-artifact reads.
 // Explicit ReconcilePaid releases only never-sent reservations; sent attempts

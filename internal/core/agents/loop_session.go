@@ -575,6 +575,8 @@ func (s *Service) toolNotice(ctx context.Context, event *session.Event, through 
 		if notice := s.folderNotice(ctx, origin, start, result, through); notice != nil {
 			event.Type, event.Data = "folder.finished", *notice
 		}
+	} else if start.Operation == "web.search" {
+		s.searchNotice(ctx, event, origin, result, through)
 	} else if result.Outcome != "ok" && (start.Operation == "web.read" || start.Operation == "unrecognized") {
 		if notice := s.webNotice(ctx, origin, start, result); notice != nil {
 			event.Type, event.Data = "web.refused", *notice
@@ -793,6 +795,85 @@ func (s *Service) CommandOutput(ctx context.Context, sequence uint64) (stdout, s
 	return output.Data.Stdout, output.Data.Stderr, nil
 }
 
+// Never put the query, provider output or the text of a refusal on the
+// event channel. A stopped search may have only a fixed result object.
+func (s *Service) searchNotice(ctx context.Context, event *session.Event, origin ledger.Origin, result ledger.RuntimeToolResult, through uint64) {
+	raw, err := s.readLoopObject(ctx, origin, result.ResultObject)
+	var output struct {
+		Schema int                  `json:"schema"`
+		ToolID uuid.UUID            `json:"tool_id"`
+		Status string               `json:"status"`
+		Data   *searchData          `json:"data,omitempty"`
+		Error  *modelToolCorrection `json:"error,omitempty"`
+	}
+	if err != nil || decodeLoopJSON(raw, &output) != nil || output.Schema != 1 || output.ToolID != result.ToolID {
+		return
+	}
+	if result.Outcome == "ok" {
+		d := output.Data
+		if output.Status != "ok" || output.Error != nil || d == nil || d.Trust != "untrusted_web" || d.Results == nil || d.Withheld < 0 || d.Withheld+len(d.Results) > 5 || len(d.Sites) > 3 || len(d.Sites) > d.Withheld {
+			return
+		}
+		for _, site := range d.Sites {
+			if parsed, ok := webread.ParseSite(site); !ok || webread.SiteText(parsed) != site {
+				return
+			}
+		}
+		event.Type, event.Data = "web.searched", session.WebSearched{ToolID: result.ToolID, Results: len(d.Results), Withheld: d.Withheld, WithheldSites: d.Sites}
+		return
+	}
+	if output.Status != "error" || output.Data != nil || output.Error == nil || output.Error.Code != result.Outcome {
+		return
+	}
+	var cause session.WebCause
+	if result.EffectReceiptSequence > 0 {
+		record, found, err := s.sourceRecord(ctx, nil, result.EffectReceiptSequence-1, through)
+		if err != nil || !found || record.Type != ledger.TypeRuntimePaidResult {
+			return
+		}
+		ending, err := ledger.DecodeRuntimePaidResult(record.Payload)
+		if err != nil {
+			return
+		}
+		cause.Sent = ending.Kind != "released_unsent"
+		if ending.Kind == "unknown" {
+			a, err := queryHistory(ctx, s, nil, func(reads *historyReadSet) (paidAttempt, error) {
+				a, _, err := s.loadPaid(ctx, reads, ending.AttemptID, s.p.through, ledger.Digest{})
+				return a, err
+			})
+			if err != nil || !searchProfile(a.profile) {
+				return
+			}
+			cause.NeededMicros = &a.admission.Quote.MaximumMicros
+		}
+	}
+	if failure := output.Error.Web; failure != nil {
+		switch failure.Cause {
+		case "search_money":
+			if !slices.Contains([]string{"budget_exposure", "spend_ceiling_missing", "spend_disabled", "paid_violation", "limit_used"}, failure.Refusal) || failure.NeededMicros == nil || *failure.NeededMicros < 0 {
+				return
+			}
+			cause.Refusal, cause.NeededMicros = failure.Refusal, failure.NeededMicros
+		case "search_no_sites", "search_site_limit", "search_route_unavailable", "search_answer_invalid", "search_unresolved":
+		default:
+			return
+		}
+		cause.Code = failure.Cause
+	} else {
+		switch result.Outcome {
+		case "denied":
+			cause.Code = "search_right_taken"
+		case "unavailable":
+			cause.Code = "search_stopped"
+		case "unknown_effect":
+			cause.Code = "search_unresolved"
+		default:
+			return
+		}
+	}
+	event.Type, event.Data = "web.refused", session.WebNotice{ToolID: result.ToolID, Outcome: result.Outcome, Cause: cause}
+}
+
 func (s *Service) webNotice(ctx context.Context, origin ledger.Origin, start ledger.RuntimeToolStarted, result ledger.RuntimeToolResult) *session.WebNotice {
 	raw, err := s.readLoopObject(ctx, origin, result.ResultObject)
 	var output loopToolEnvelope
@@ -900,7 +981,7 @@ func (v *loopSession) Since(ctx context.Context, cursor uint64, limit int) (sess
 		return session.EventPage{}, err
 	}
 	through, firstFolder, firstWeb := s.p.through, s.p.firstFolderUpgrade, s.p.firstWebUpgrade
-	firstCommand := s.p.firstCommandUpgrade
+	firstCommand, firstSearch := s.p.firstCommandUpgrade, s.p.firstSearchUpgrade
 	ids, err := s.bindingLocked(Binding{v.ids.agent, v.ids.context}, false)
 	s.mu.Unlock()
 	if err != nil || ids.session != v.ids.session {
@@ -966,7 +1047,7 @@ func (v *loopSession) Since(ctx context.Context, cursor uint64, limit int) (sess
 				events[0].WebSite = s.webStartSite(ctx, events[0])
 			}
 			if record.Type == ledger.TypeRuntimeToolResult && (firstFolder != 0 && record.Seq > firstFolder || firstCommand != 0 && record.Seq > firstCommand ||
-				firstWeb != 0 && record.Seq > firstWeb && events[0].Data.(ledger.RuntimeToolResult).Outcome != "ok") {
+				firstSearch != 0 && record.Seq > firstSearch || firstWeb != 0 && record.Seq > firstWeb && events[0].Data.(ledger.RuntimeToolResult).Outcome != "ok") {
 				if err := s.toolNotice(ctx, &events[0], through); err != nil {
 					return err
 				}

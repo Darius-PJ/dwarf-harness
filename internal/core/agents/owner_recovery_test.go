@@ -145,6 +145,13 @@ func TestContinuationCrashChild(t *testing.T) {
 			t.Fatal("kill barrier unexpectedly released")
 		})
 	}
+	if boundary == "search_sent" || boundary == "search_unsent" {
+		searchCrashChild(t, boundary, func(child *turnFixture, id uuid.UUID, posts int) {
+			f, turn, captureCalls = child, id, posts
+			barrier()
+		})
+		return
+	}
 	if site, ok := strings.CutPrefix(boundary, "web_read:"); ok {
 		webCrashChild(t, site, func(child *turnFixture, id uuid.UUID) { f, turn = child, id; barrier() })
 		return

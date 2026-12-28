@@ -225,7 +225,12 @@ type ToolRightsChange struct {
 	WorkspaceID          uuid.UUID
 	FolderPath           string
 	Web                  *ToolWebSelector
+	Search               *ToolSearchSelector
 	AllWebsitesConfirmed bool
+}
+
+type ToolSearchSelector struct {
+	Model string
 }
 
 type ToolWebSelector struct {
@@ -249,6 +254,9 @@ const (
 	ToolsFolderNotAllowed     ToolRightsOutcome = "folder_not_allowed"
 	ToolsSiteInvalid          ToolRightsOutcome = "site_invalid"
 	ToolsConfirmationRequired ToolRightsOutcome = "confirmation_required"
+	ToolsSearchRouteMissing   ToolRightsOutcome = "search_route_missing"
+	ToolsSearchRouteChoice    ToolRightsOutcome = "search_route_choice"
+	ToolsSearchRouteHeld      ToolRightsOutcome = "search_route_held"
 )
 
 type ToolRightsContext struct {
@@ -267,18 +275,21 @@ type ToolChecksStopped struct {
 }
 
 type ToolRightsResult struct {
-	Outcome              ToolRightsOutcome
-	AgentID, WorkspaceID uuid.UUID
-	AgentName, Right     string
-	Folder               ledger.ToolRightsFolder
-	FolderName           string
-	FolderReason         string // protected or unsupported for folder_not_allowed
-	Site, SuggestedSite  string
-	AllPublicHeld        bool
-	SitesLeft            int
-	Receipt              ledger.RuntimeToolRightsReceipt
-	Sequence             uint64
-	ColonyUpgraded       bool
+	Outcome               ToolRightsOutcome
+	AgentID, WorkspaceID  uuid.UUID
+	AgentName, Right      string
+	Folder                ledger.ToolRightsFolder
+	FolderName            string
+	FolderReason          string // protected or unsupported for folder_not_allowed
+	Site, SuggestedSite   string
+	AllPublicHeld         bool
+	SitesLeft             int
+	Provider, Model       string
+	HoldMicros, FeeMicros int64
+	Candidates            []string
+	Receipt               ledger.RuntimeToolRightsReceipt
+	Sequence              uint64
+	ColonyUpgraded        bool
 	// Replays return the original receipt, not today's context coverage
 	// or a reconstruction of the original display-only checks notice.
 	Replayed bool
@@ -313,6 +324,7 @@ type ToolRightsAgent struct {
 // A row describes one grant region. AgentWide uses the agent's coverage,
 // including contexts created later. Other rows carry the named context.
 type ToolRightRow struct {
+	Provider, Model                                          string
 	GrantID, WorkspaceID, TaskID, ContextID, TargetContextID uuid.UUID
 	Right, PathPrefix                                        string
 	Operations                                               []string

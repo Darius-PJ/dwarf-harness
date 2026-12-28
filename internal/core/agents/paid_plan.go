@@ -38,7 +38,12 @@ func (s *Service) planPaid(ctx context.Context, reads *historyReadSet, g *paidGr
 		if !found {
 			return paidPlan{}, ErrUnavailable
 		}
-		if err := s.guardedContinuation(ctx, reads, attempt.origin, attempt.admission.ParentTurnID, "paid_attempt", args.AttemptID, attempt.receipt.CommandID, first-1); err != nil {
+		if searchProfile(attempt.profile) {
+			err = s.guardPromisedCommand(ctx, reads, attempt.origin, attempt.receipt.CommandID, first-1)
+		} else {
+			err = s.guardedContinuation(ctx, reads, attempt.origin, attempt.admission.ParentTurnID, "paid_attempt", args.AttemptID, attempt.receipt.CommandID, first-1)
+		}
+		if err != nil {
 			return paidPlan{}, err
 		}
 	}

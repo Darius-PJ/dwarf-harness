@@ -332,6 +332,9 @@ func (s *Service) resumeLocalClaim(ctx context.Context, origin ledger.Origin, co
 func (s *Service) resumePaidClaim(ctx context.Context, attempt paidAttempt) error {
 	ids := submissionIDs{attempt.origin.AgentID, attempt.origin.SessionID, attempt.origin.ContextID}
 	owner, err := queryHistory(ctx, s, &ids, func(reads *historyReadSet) (continuationState, error) {
+		if searchProfile(attempt.profile) {
+			return continuationState{}, s.guardPromisedCommand(ctx, reads, attempt.origin, attempt.receipt.CommandID, s.p.through)
+		}
 		o, err := s.loadContinuation(ctx, reads, attempt.admission.ParentTurnID, s.p.through)
 		if err != nil || o.Snapshot.Version == 0 {
 			return o, err

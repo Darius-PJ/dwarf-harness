@@ -48,7 +48,7 @@ var errServiceSnapshotStale = errors.New("agents: service completion snapshot is
 // servicePaidEvidence returns nil unless the live call is a qualifying success
 // or a diagnosed provider failure. Only the live branch with a token reaches it.
 func servicePaidEvidence(a paidAttempt, o paidObservationObject, ref ledger.ObjectRef, provenance string) *servicePaidLive {
-	if provenance == "" {
+	if provenance == "" || searchProfile(a.profile) {
 		return nil
 	}
 	live := &servicePaidLive{attempt: a.admission.AttemptID, evidence: ref, provenance: provenance}

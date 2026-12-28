@@ -2598,6 +2598,17 @@
 // only the cap. Delegation changes no hold and cannot expand parent terms.
 // External resource_key is paid-route/<route UUIDv7>; no F3-11 kind is changed.
 //
+// F3-162 reading of F3-13. A paid.admit on a route whose pinned profile
+// carries the search usage schema is a search admission.
+// Its command is promised by a live web.search start of the same turn and origin.
+// grant_id is the grant of the attempt that start names, still current for
+// model.call on that attempt's route. The origin's agent holds web.search in a
+// current search grant whose region names route_id. Scopes, quote, credential,
+// period, task and eligibility follow the frozen rules. Any other admission on
+// such a route is invalid, and text routes keep every rule.
+// A search attempt is never service-loss evidence: a failed search is a tool
+// failure, not the loss of the agent's model. The money-refusal path is unchanged.
+//
 // Admission and intent check current authority, caps, credential, exact seal,
 // route/profile identity and trusted nonregressing time strictly before expiry.
 // One shared observation floor includes prior envelope times, review and paid
@@ -2998,6 +3009,13 @@
 // exact unmatched tool start.
 // No native command reuses the outer loop command ID.
 //
+// F3-162 reading of F3-15. A web.search start is native: effect_command_id
+// is the command of its paid.admit, with no grant_id and no target; tool name
+// web_search_v1. Its result names the receipt of that attempt's first ending.
+// It is ok only if that ending is usage, and unknown_effect only if it is
+// unknown. A refusal before admission follows the existing rule for an absent
+// command.
+//
 // Current tool-result writer outcomes: ok, invalid_argument, denied, busy,
 // conflict, too_large, unavailable, unknown_effect. busy describes only
 // workspace-reported context_busy/merge_back_pending/scratch-busy facts.
@@ -3178,6 +3196,10 @@
 // source. An entry with no source is pre-minted, never dispatched at recovery,
 // and is dropped by owner.reconcile. Source, child, command and originating
 // context identity are checked against actual history, not a predicted cursor.
+//
+// F3-162 reading of F3-16. The dispatch of a search attempt is guarded by the
+// promising tool's pending entry in tool_pending, in place of a paid_attempt
+// entry in model_pending. Recovery lists the attempt as paid_attempt, as now.
 //
 // States, expected states, resume states, wait/stop reasons, pending kinds and
 // receipt outcomes are open ^[a-z][a-z0-9_]*$ tokens of at most 64 bytes.

@@ -195,7 +195,7 @@ func (r *loopRuntime) manifest(t *loopTurn, outcome, reason string, final *ledge
 				if json.Unmarshal(raw, &observation) != nil || observation.AttemptID != result.AttemptID || observation.Origin != t.origin || observation.ParentTurnID != t.id {
 					return ErrIntegrity
 				}
-				if observation.ReplayObject != nil && observation.Complete && !observation.ContentError {
+				if observation.Kind == "paid_observation" && observation.ReplayObject != nil && observation.Complete && !observation.ContentError {
 					appendEntry("model_response", result.AttemptID, uuid.UUID{}, loopResponseRefs{result.MessageObjects, *observation.ReplayObject})
 				}
 			case ledger.TypeRuntimeToolStarted:

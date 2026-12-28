@@ -370,7 +370,7 @@ func (p serviceProjection) validServiceCoverage(claim int64, first uint64) bool 
 }
 
 func servicePaidScopeMatches(c ledger.ServiceCauseSpec, a paidAttempt) bool {
-	return c.Provider == a.profile.Provider &&
+	return !searchProfile(a.profile) && c.Provider == a.profile.Provider &&
 		(c.CredentialScopeID == (uuid.UUID{}) || c.CredentialScopeID == a.admission.Request.Credential.ScopeID) &&
 		(c.CredentialVersion == (uuid.UUID{}) || c.CredentialVersion == a.admission.Request.Credential.Version) &&
 		(c.Model == "" || c.Model == a.profile.ModelID) &&

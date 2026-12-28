@@ -23,6 +23,7 @@ type SpendFold interface {
 	Rows() []SpendRow
 }
 type SpendRow struct {
+	Purpose                    string
 	Kind, Provider, Day, State string
 	AgentID, AttemptID         uuid.UUID
 	AdmissionUTCNS             int64

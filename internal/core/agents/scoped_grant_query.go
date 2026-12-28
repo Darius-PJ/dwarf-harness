@@ -57,8 +57,20 @@ func (s *Service) toolRightsResult(result *ToolRightsResult, g *toolRightsGroup)
 	if g.receipt.Submission.Right == "commands" {
 		result.ColonyUpgraded = g.first == s.p.firstCommandUpgrade
 	}
-	if g.receipt.Submission.Right == "web" {
-		result.ColonyUpgraded = g.first == s.p.firstWebUpgrade
+	if g.receipt.Submission.Right == "search" {
+		result.ColonyUpgraded = g.first == s.p.firstSearchUpgrade
+		if g.issue != nil && result.Replayed {
+			p := s.p.paidRoutes[g.issue.Region.RouteID].Profile
+			result.Provider, result.Model = p.Provider, p.ModelID
+			if searchProfile(p) {
+				result.HoldMicros, result.FeeMicros, _ = searchPrice(p)
+			}
+		}
+	}
+	if g.receipt.Submission.Right == "web" || g.receipt.Submission.Right == "search" && g.issue != nil {
+		if g.receipt.Submission.Right == "web" {
+			result.ColonyUpgraded = g.first == s.p.firstWebUpgrade
+		}
 		if !result.Replayed {
 			for _, grant := range s.p.grants {
 				p := grant.agentGrant
@@ -198,7 +210,7 @@ func (s *Service) toolRightsAgent(ctx context.Context, reads *historyReadSet, id
 		}
 		leaf := chain[0]
 		other := heldBundle(chain, leaf.operations)
-		for _, right := range []string{"read", "change", "checks", "tasks", "finish", "folder_read", "folder_change", "web", "commands"} {
+		for _, right := range []string{"read", "change", "checks", "tasks", "finish", "folder_read", "folder_change", "web", "search", "commands"} {
 			kind, bundle, _ := ledger.ToolRightsBundle(right)
 			if grant.agentGrant != nil && leaf.region.Kind != kind {
 				continue
@@ -215,6 +227,10 @@ func (s *Service) toolRightsAgent(ctx context.Context, reads *historyReadSet, id
 					row.Site = webread.SiteText(leaf.region.Origin)
 				}
 				row.AllPublic = leaf.region.Access == "all_public"
+				if leaf.region.Kind == "search" {
+					p := s.p.paidRoutes[leaf.region.RouteID].Profile
+					row.Provider, row.Model = p.Provider, p.ModelID
+				}
 				row.Folder = leaf.region.Folder
 				row.FolderName = labels[row.Folder.FolderID]
 				view.Rights = append(view.Rights, row)

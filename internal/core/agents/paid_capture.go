@@ -156,9 +156,16 @@ func paidContainsSecret(raw, key []byte) bool {
 	}
 }
 
+func paidObservationKind(a paidAttempt) string {
+	if searchProfile(a.profile) {
+		return "web_search_observation"
+	}
+	return "paid_observation"
+}
+
 func paidObservation(a paidAttempt, evidence providers.ResponseEvidence) paidObservationObject {
 	r := evidence.Stream
-	o := paidObservationObject{Schema: 1, Kind: "paid_observation", AttemptID: a.admission.AttemptID, Origin: a.origin, ParentTurnID: a.admission.ParentTurnID, RequestSHA256: a.admission.Quote.RequestSHA256, ProviderMessageID: r.MessageID, Model: r.Model, HTTPStatus: evidence.Status, Headers: []paidResponseHeader{}, StopReason: r.StopReason, StopSequence: r.StopSequence, StopDetails: r.StopDetails, RawUsageStart: r.RawUsageStart, RawUsageFinal: r.RawUsageFinal, RawUsageMerged: r.RawUsageMerged, OutputStarted: r.OutputStarted, Complete: r.Complete, MessageObjects: []ledger.ObjectRef{}, UnknownEventTypes: slices.Clone(r.UnknownEventTypes), UnknownEventTypeOverflow: r.UnknownEventTypeOverflow, ContentBlocks: r.ContentBlocks, ContentError: r.ContentError, ProfileViolation: r.ProfileViolation, ErrorClass: evidence.ErrorClass}
+	o := paidObservationObject{Schema: 1, Kind: paidObservationKind(a), AttemptID: a.admission.AttemptID, Origin: a.origin, ParentTurnID: a.admission.ParentTurnID, RequestSHA256: a.admission.Quote.RequestSHA256, ProviderMessageID: r.MessageID, Model: r.Model, HTTPStatus: evidence.Status, Headers: []paidResponseHeader{}, StopReason: r.StopReason, StopSequence: r.StopSequence, StopDetails: r.StopDetails, RawUsageStart: r.RawUsageStart, RawUsageFinal: r.RawUsageFinal, RawUsageMerged: r.RawUsageMerged, OutputStarted: r.OutputStarted, Complete: r.Complete, MessageObjects: []ledger.ObjectRef{}, UnknownEventTypes: slices.Clone(r.UnknownEventTypes), UnknownEventTypeOverflow: r.UnknownEventTypeOverflow, ContentBlocks: r.ContentBlocks, ContentError: r.ContentError, ProfileViolation: r.ProfileViolation, ErrorClass: evidence.ErrorClass}
 	o.ServedTier, o.ToolUsage = r.ServedTier, r.ToolUsage
 	requestHeader := ""
 	switch a.profile.Provider {
@@ -314,8 +321,17 @@ func (s *Service) publishDispatchObservation(ctx context.Context, a paidAttempt,
 		return nil, err
 	}
 	o := paidObservation(a, evidence)
+	var answer *providers.SearchAnswer
 	if !paidCaptureAllowed(o, evidence.Stream.Blocks, key) || len(evidence.Stream.Replay) > maxObjectBytes || evidence.Stream.Replay != nil && len(key) > 0 && (bytes.Contains(evidence.Stream.Replay, key) || paidContainsSecret(evidence.Stream.Replay, key)) {
 		o, provenance = paidCaptureFailure(a, o.OutputStarted, "capture_refused"), ""
+	} else if searchProfile(a.profile) {
+		// No raw model output is published, even when billing is complete.
+		if !o.ContentError && o.StopReason == "completed" && derivePaidResult(a, o).Kind == "usage" {
+			answer = evidence.Stream.Search
+			if searchEcho(answer, key) {
+				answer, o.ContentError = nil, true
+			}
+		}
 	} else {
 		result := derivePaidResult(a, o)
 		if result.Kind == "usage" && !evidence.Stream.ContentError {
@@ -337,7 +353,7 @@ func (s *Service) publishDispatchObservation(ctx context.Context, a paidAttempt,
 	}
 	raw, err := json.Marshal(o)
 	if err != nil || len(raw) > maxObjectBytes {
-		o, provenance = paidCaptureFailure(a, o.OutputStarted, "observation_capture_failed"), ""
+		o, provenance, answer = paidCaptureFailure(a, o.OutputStarted, "observation_capture_failed"), "", nil
 		raw, err = json.Marshal(o)
 	}
 	if err != nil {
@@ -355,7 +371,7 @@ func (s *Service) publishDispatchObservation(ctx context.Context, a paidAttempt,
 	if s.deps.afterPublish != nil {
 		s.deps.afterPublish(bindingOf(a.origin), "paid_observation")
 	}
-	return &ObservedPaidCall{service: s, attempt: a.admission.AttemptID, origin: a.origin, evidence: ledger.ObjectRef{SHA256: digest, Bytes: int64(len(raw))}, provenance: provenance}, nil
+	return &ObservedPaidCall{service: s, attempt: a.admission.AttemptID, origin: a.origin, evidence: ledger.ObjectRef{SHA256: digest, Bytes: int64(len(raw))}, provenance: provenance, search: answer}, nil
 }
 
 func (s *Service) publishPaidOutputs(scope privateScope, a paidAttempt, blocks []providers.OutputBlock) ([]ledger.ObjectRef, error) {

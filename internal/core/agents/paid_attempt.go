@@ -50,15 +50,7 @@ func checkPaidQuote(p ledger.RuntimePaidReserved, profile ledger.Profile) error 
 	if pp.ValidateHistorical() != nil {
 		return nil
 	} // Unsupported history grants no financial release.
-	var inputs []string
-	var output int64
-	for _, c := range components {
-		if slices.Equal(c.Classes, paidOutputClasses(pp.Provider)) {
-			output = c.MaxUnits
-		} else {
-			inputs = append(inputs, c.Classes...)
-		}
-	}
+	inputs, output := paidTokenDimensions(pp, components)
 	bound, maximum, err := providers.BoundHistorical(pp, output, inputs)
 	if err != nil || maximum != q.MaximumMicros || len(bound) != len(components) {
 		return ErrInvalid
@@ -69,6 +61,20 @@ func checkPaidQuote(p ledger.RuntimePaidReserved, profile ledger.Profile) error 
 		}
 	}
 	return nil
+}
+
+func paidTokenDimensions(profile providers.Profile, components []providers.Component) (inputs []string, output int64) {
+	for _, c := range components {
+		switch {
+		case slices.Equal(c.Classes, paidOutputClasses(profile.Provider)):
+			output = c.MaxUnits
+		case profile.UsageSchema == providers.OpenAISearchSchema && slices.Equal(c.Classes, []string{providers.SearchRequests}):
+			// The fee is a separate dimension, never a token class.
+		default:
+			inputs = append(inputs, c.Classes...)
+		}
+	}
+	return inputs, output
 }
 
 func paidOutputClasses(provider string) []string {
@@ -103,7 +109,7 @@ func (s *Service) paidAuthority(ctx context.Context, reads *historyReadSet, a pa
 	if !found || credential.ScopeID != route.CredentialScopeID || credential.Provider != p.Request.Provider {
 		return nil, nil, ErrDenied
 	}
-	chain, err := s.authorize(ctx, reads, a.origin, p.GrantID, "model.call", []ledger.Resource{{Kind: "external", ResourceKey: "paid-route/" + p.RouteID.String()}}, nil, 0, through)
+	chain, err := s.paidGrantChain(ctx, reads, a, through)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -168,7 +174,7 @@ func (s *Service) planPaidAttempt(ctx context.Context, reads *historyReadSet, g 
 			return plan, ErrInvalid
 		}
 		route := s.p.paidRoutes[p.RouteID]
-		a = paidAttempt{admission: *p, profile: route.Profile, origin: sub.Origin, version: 1, sequence: first + 1, held: true, state: "reserved"}
+		a = paidAttempt{admission: *p, profile: route.Profile, origin: sub.Origin, version: 1, sequence: first + 1, held: true, state: "reserved", receipt: g.receipt}
 		if err := checkPaidQuote(*p, a.profile); err != nil {
 			return plan, err
 		}
@@ -352,6 +358,9 @@ func paidResultState(a paidAttempt, v ledger.RuntimePaidResult, sequence uint64,
 }
 
 func paidResultCost(a paidAttempt, v ledger.RuntimePaidResult) (bool, int64, bool, error) {
+	if searchProfile(a.profile) && len(v.MessageObjects) != 0 {
+		return false, 0, false, ErrInvalid
+	}
 	if v.Kind == "unknown" {
 		return true, a.cost, v.BoundViolation, nil
 	}
@@ -386,6 +395,9 @@ func paidResultCost(a paidAttempt, v ledger.RuntimePaidResult) (bool, int64, boo
 			return false, 0, false, nil
 		}
 		classes = []string{"input.cached.long", "input.cached.short", "input.uncached.long", "input.uncached.short", "input.write.long", "input.write.short", "output.generated.long", "output.generated.short"}
+		if searchProfile(a.profile) {
+			classes = append(classes, providers.SearchRequests)
+		}
 	default:
 		return false, 0, false, nil
 	}

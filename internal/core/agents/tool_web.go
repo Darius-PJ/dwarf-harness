@@ -141,10 +141,12 @@ func (s *Service) webDisclosure(ctx context.Context, t *loopTurn, inv *loopInvoc
 }
 
 type webFailure struct {
-	Trust      string `json:"trust"`
-	Cause      string `json:"cause"`
-	Site       string `json:"site"`
-	HTTPStatus *int   `json:"http_status,omitempty"`
+	Trust        string `json:"trust,omitempty"`
+	Cause        string `json:"cause"`
+	Site         string `json:"site,omitempty"`
+	Refusal      string `json:"refusal,omitempty"`
+	NeededMicros *int64 `json:"needed_micros,omitempty"`
+	HTTPStatus   *int   `json:"http_status,omitempty"`
 }
 
 func webOutcome(cause string) string {

@@ -66,6 +66,8 @@ type loopInvocation struct {
 	normalized       modelToolInvocation
 	folder           ledger.ToolRightsFolder
 	webSites         []ledger.WebSite // contacted origins, only for disclosure
+	search           *loopWebSearch
+	searchCounted    bool
 	command          ledger.CommandRunArguments
 	correction       *modelToolCorrection
 	rawSHA256        ledger.Digest

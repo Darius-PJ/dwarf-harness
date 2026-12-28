@@ -198,7 +198,8 @@ func deriveOpenAIResult(a paidAttempt, o paidObservationObject, v ledger.Runtime
 	if !slices.Contains([]string{"completed", "incomplete", "failed"}, o.StopReason) || len(o.UnknownEventTypes) != 0 || o.UnknownEventTypeOverflow != 0 || o.ProfileViolation {
 		return v
 	}
-	if o.StopReason == "incomplete" {
+	search := searchProfile(a.profile)
+	if !search && o.StopReason == "incomplete" {
 		var details struct {
 			Reason string `json:"reason"`
 		}
@@ -211,7 +212,7 @@ func deriveOpenAIResult(a paidAttempt, o paidObservationObject, v ledger.Runtime
 		v.BoundViolation = tier != ""
 		return v
 	}
-	if !paidEmptyToolUsage(o.ToolUsage) {
+	if !search && !paidEmptyToolUsage(o.ToolUsage) {
 		v.BoundViolation = true
 		return v
 	}
@@ -219,13 +220,11 @@ func deriveOpenAIResult(a paidAttempt, o paidObservationObject, v ledger.Runtime
 	if json.Unmarshal(o.RawUsageFinal, &final) != nil {
 		return v
 	}
-	var classes []string
-	for _, component := range a.admission.Quote.Components {
-		if !slices.Equal(component.Classes, paidOutputClasses("openai")) {
-			classes = append(classes, component.Classes...)
-		}
+	if search && providers.JoinSearchToolUsage(final, o.ToolUsage) != nil {
+		return v
 	}
 	profile := providerProfile(a.profile)
+	classes, _ := paidTokenDimensions(profile, paidComponents(a.admission.Quote))
 	units, violation, err := providers.NormalizeSealedUsage(profile, classes, final)
 	v.BoundViolation = v.BoundViolation || violation
 	if errors.Is(err, providers.ErrTariffAmbiguous) {
@@ -249,7 +248,7 @@ func deriveOpenAIResult(a paidAttempt, o paidObservationObject, v ledger.Runtime
 	v.ErrorClass = o.ErrorClass
 	if o.ContentError {
 		v.ErrorClass = "protocol_error"
-	} else if len(o.MessageObjects) != 0 {
+	} else if !search && len(o.MessageObjects) != 0 {
 		// The OpenAI reader retains only complete opaque reasoning for a
 		// non-success terminal; these are evidence, not assistant commands.
 		v.MessageObjects = slices.Clone(o.MessageObjects)
@@ -359,7 +358,8 @@ func (s *Service) recordPaidEvidence(ctx context.Context, request PaidObservatio
 	}
 	raw, err := readObject(scope, Head{SHA256: ref.SHA256, Bytes: ref.Bytes})
 	var object paidObservationObject
-	if err != nil || json.Unmarshal(raw, &object) != nil || object.Schema != 1 || object.Kind != "paid_observation" || object.AttemptID != a.admission.AttemptID || object.Origin != a.origin || object.ParentTurnID != a.admission.ParentTurnID || object.RequestSHA256 != a.admission.Quote.RequestSHA256 {
+	if err != nil || json.Unmarshal(raw, &object) != nil || object.Schema != 1 || object.Kind != paidObservationKind(a) || object.AttemptID != a.admission.AttemptID || object.Origin != a.origin || object.ParentTurnID != a.admission.ParentTurnID || object.RequestSHA256 != a.admission.Quote.RequestSHA256 ||
+		searchProfile(a.profile) && (len(object.MessageObjects) != 0 || object.ReplayObject != nil) {
 		return PaidReceipt{}, ErrIntegrity
 	}
 	total := int64(0)

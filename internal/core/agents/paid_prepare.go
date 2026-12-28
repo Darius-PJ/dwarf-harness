@@ -57,11 +57,22 @@ func requestStorageBound(r providers.Request) (int64, error) {
 	return n, nil
 }
 
+func (p *preparedPaid) authorityAttempt() paidAttempt {
+	a := paidAttempt{origin: p.origin, admission: p.admission}
+	if p.search != nil {
+		a.receipt.CommandID = p.search.command
+	}
+	return a
+}
+
 func (s *Service) livePaidAuthority(ctx context.Context, reads *historyReadSet, p *preparedPaid) ([]grantRules, error) {
 	if s.paid == nil {
 		return nil, ErrUnavailable
 	}
-	chain, _, err := s.paidAuthority(ctx, reads, paidAttempt{origin: p.origin, admission: p.admission}, s.p.through)
+	chain, _, err := s.paidAuthority(ctx, reads, p.authorityAttempt(), s.p.through)
+	if err == nil && p.search != nil {
+		err = s.checkSearchRequest(ctx, reads, p.origin, p.search)
+	}
 	if err == nil && s.paid.secrets[p.admission.Request.Credential.Version] == nil {
 		err = ErrUnavailable
 	}
@@ -69,14 +80,14 @@ func (s *Service) livePaidAuthority(ctx context.Context, reads *historyReadSet, 
 }
 
 func (s *Service) PrepareAnthropic(ctx context.Context, origin Binding, input AnthropicInput) (*PreparedPaidCall, error) {
-	return s.preparePaid(ctx, origin, input, "anthropic")
+	return s.preparePaid(ctx, origin, input, "anthropic", nil)
 }
 
 func (s *Service) PrepareOpenAI(ctx context.Context, origin Binding, input OpenAIInput) (*PreparedPaidCall, error) {
-	return s.preparePaid(ctx, origin, AnthropicInput(input), "openai")
+	return s.preparePaid(ctx, origin, AnthropicInput(input), "openai", nil)
 }
 
-func (s *Service) preparePaid(ctx context.Context, origin Binding, input AnthropicInput, provider string) (*PreparedPaidCall, error) {
+func (s *Service) preparePaid(ctx context.Context, origin Binding, input AnthropicInput, provider string, search *searchRequest) (*PreparedPaidCall, error) {
 	if s == nil {
 		return nil, ErrNotBound
 	}
@@ -94,7 +105,7 @@ func (s *Service) preparePaid(ctx context.Context, origin Binding, input Anthrop
 	}
 	s.mu.Lock()
 	var route ledger.RuntimePaidRouteConfigured
-	p := &preparedPaid{origin: originOf(ids)}
+	p := &preparedPaid{origin: originOf(ids), search: search}
 	var bound int64
 	var scopes []ledger.ScopeKey
 	err = s.prepareHistoryLocked(ctx, reads, &ids, true, func(reads *historyReadSet) error {
@@ -108,7 +119,10 @@ func (s *Service) preparePaid(ctx context.Context, origin Binding, input Anthrop
 			p.admission.TaskBinding = new(*input.TaskBinding)
 		}
 		p.admission.Request = ledger.SealedDescriptor{Provider: route.Profile.Provider, Credential: ledger.CredentialRef{ScopeID: route.CredentialScopeID, Version: input.CredentialVersion}}
-		chain, err := s.authorize(ctx, reads, p.origin, input.GrantID, "model.call", []ledger.Resource{{Kind: "external", ResourceKey: "paid-route/" + input.RouteID.String()}}, nil, 0, s.p.through)
+		if searchProfile(route.Profile) != (search != nil) {
+			return providers.ErrUnsupported
+		}
+		chain, err := s.paidGrantChain(ctx, reads, p.authorityAttempt(), s.p.through)
 		if err != nil {
 			return err
 		}
@@ -132,9 +146,14 @@ func (s *Service) preparePaid(ctx context.Context, origin Binding, input Anthrop
 		if len(s.paid.prepared) >= s.paid.limits.MaxPreparedPaid || len(p.admission.Scopes) > s.paid.limits.MaxPaidScopes {
 			return &BusyError{Reason: "paid_preparing"}
 		}
-		bound, err = requestStorageBound(input.Request)
-		if err != nil {
-			return err
+		if search != nil {
+			// Fixed instructions, doubly escaped query and bare DNS names.
+			bound = 4096 + 12*int64(len(search.query)) + 256*int64(len(search.domains))
+		} else {
+			bound, err = requestStorageBound(input.Request)
+			if err != nil {
+				return err
+			}
 		}
 		scopes, err = chainScopes(p.origin, chain)
 		if err != nil {
@@ -170,7 +189,12 @@ func (s *Service) preparePaid(ctx context.Context, origin Binding, input Anthrop
 
 	profile := providerProfile(route.Profile)
 	var compiled providers.Compiled
-	raw, err := json.Marshal(input.Request)
+	var raw []byte
+	if search != nil {
+		raw, err = json.Marshal([]any{search.query, search.domains})
+	} else {
+		raw, err = json.Marshal(input.Request)
+	}
 	if err == nil {
 		err = secret.WithBytes(func(key []byte) error {
 			if paidContainsSecret(raw, key) {
@@ -184,7 +208,11 @@ func (s *Service) preparePaid(ctx context.Context, origin Binding, input Anthrop
 		case "anthropic":
 			compiled, err = providers.CompileAnthropic(profile, input.Request)
 		case "openai":
-			compiled, err = providers.CompileOpenAI(profile, input.Request)
+			if search != nil {
+				compiled, err = providers.CompileWebSearch(profile, search.query, search.domains)
+			} else {
+				compiled, err = providers.CompileOpenAI(profile, input.Request)
+			}
 		default:
 			err = providers.ErrUnsupported
 		}

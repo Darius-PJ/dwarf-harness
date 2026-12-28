@@ -646,15 +646,7 @@ func loopFailureReason(err error) string {
 func (s *Service) loopBoundary(t *loopTurn) string {
 	r := s.loop
 	r.mu.Lock()
-	reason, calls, tools := t.reason, t.modelCalls, t.toolCalls
-	pending, answer := len(t.tools), t.answer != nil
-	counted := t.paid != nil && t.paid.counted
-	unadmitted := int64(0)
-	for i := range t.tools {
-		if !t.tools[i].counted {
-			unadmitted++
-		}
-	}
+	reason := t.reason
 	r.mu.Unlock()
 	if reason == "cancelled" || reason == "shutdown" {
 		return reason
@@ -671,13 +663,17 @@ func (s *Service) loopBoundary(t *loopTurn) string {
 		// Established order: Service.mu before runtime.mu. Only copy runtime
 		// fields here; no service call or wait occurs while runtime.mu is held.
 		r.mu.Lock()
-		reason, calls, tools = t.reason, t.modelCalls, t.toolCalls
-		pending, answer = len(t.tools), t.answer != nil
-		counted = t.paid != nil && t.paid.counted
-		unadmitted = 0
+		reason, calls, tools := t.reason, t.modelCalls, t.toolCalls
+		pending, answer := len(t.tools), t.answer != nil
+		counted := t.paid != nil && t.paid.counted
+		var unadmitted, searches int64
 		for i := range t.tools {
-			if !t.tools[i].counted {
+			inv := &t.tools[i]
+			if !inv.counted {
 				unadmitted++
+				if inv.normalized.Operation == "web.search" && !inv.searchCounted {
+					searches++
+				}
 			}
 		}
 		r.mu.Unlock()
@@ -748,7 +744,7 @@ func (s *Service) loopBoundary(t *loopTurn) string {
 			stop = "deadline"
 		} else if reason != "" {
 			stop = reason
-		} else if pending > 0 && (unadmitted > t.policy.MaxToolCalls-tools || calls >= t.policy.MaxModelCalls) || pending == 0 && !answer && calls >= t.policy.MaxModelCalls && !counted {
+		} else if pending > 0 && (unadmitted > t.policy.MaxToolCalls-tools || calls+searches >= t.policy.MaxModelCalls) || pending == 0 && !answer && calls >= t.policy.MaxModelCalls && !counted {
 			stop = "loop_limit"
 		}
 		return nil

@@ -25,7 +25,7 @@ type loopToolEnvelope struct {
 }
 
 func loopNativeOperation(operation string) bool {
-	return isFolderChange(operation) || operation == "command.run" || operation == "checks.run" || strings.HasPrefix(operation, "file.") || strings.HasPrefix(operation, "task.") && operation != "task.inspect" && operation != "task.list" || operation == "private.read" || operation == "private.write" || operation == "artifact.read"
+	return isFolderChange(operation) || operation == "web.search" || operation == "command.run" || operation == "checks.run" || strings.HasPrefix(operation, "file.") || strings.HasPrefix(operation, "task.") && operation != "task.inspect" && operation != "task.list" || operation == "private.read" || operation == "private.write" || operation == "artifact.read"
 }
 func (r *loopRuntime) passiveGrant(t *loopTurn, inv *loopInvocation) (uuid.UUID, error) {
 	s := r.service
@@ -54,6 +54,9 @@ func (r *loopRuntime) passiveGrant(t *loopTurn, inv *loopInvocation) (uuid.UUID,
 	return grant, err
 }
 func (r *loopRuntime) toolAuthority(t *loopTurn, inv *loopInvocation) error {
+	if inv.normalized.Operation == "web.search" {
+		return r.service.selectSearchGrant(t, inv)
+	}
 	if inv.normalized.Operation == "command.run" {
 		return r.service.selectCommand(t, inv)
 	}
@@ -235,6 +238,16 @@ func (r *loopRuntime) tool(t *loopTurn) error {
 				data, receipt, err = r.checks(t, inv)
 			} else if inv.normalized.Operation == "web.read" {
 				data, correction, err = r.readWeb(t, inv)
+			} else if inv.normalized.Operation == "web.search" {
+				data, receipt, correction, err = r.runSearch(t, inv)
+				if errors.Is(err, ErrRecoveryPending) {
+					if loopBusy(err) {
+						// Re-enter only the pending ending. A search never
+						// parks the owning tool behind a paid slot.
+						return nil
+					}
+					return err
+				}
 			} else if isFolderChange(inv.normalized.Operation) {
 				data, receipt, correction, err = r.changeFolder(t, inv)
 				if errors.Is(err, ErrRecoveryPending) {
@@ -285,7 +298,7 @@ func (r *loopRuntime) tool(t *loopTurn) error {
 		data, receipt, outcome, correction = inv.executed.data, inv.executed.receipt, inv.executed.outcome, inv.executed.correction
 		// Native effects and reads already checked their own authority. This
 		// final gate also covers unlocked result formatting/catalogue disclosure.
-		if outcome == "ok" || correction != nil && (correction.Folder != nil || correction.Web != nil || correction.Command != nil) {
+		if outcome == "ok" || correction != nil && (correction.Folder != nil || correction.Web != nil && inv.started.start.Operation != "web.search" || correction.Command != nil) {
 			if e := r.recheckTool(t, inv); e != nil {
 				data = nil
 				outcome, correction = "denied", &modelToolCorrection{Code: "denied"}
@@ -370,6 +383,9 @@ func (r *loopRuntime) toolResultAuthority(ctx context.Context, t *loopTurn, inv 
 	}
 	if inv.normalized.Operation == "web.read" {
 		return s.webDisclosure(ctx, t, inv)
+	}
+	if inv.normalized.Operation == "web.search" {
+		return s.searchDisclosure(ctx, t, inv)
 	}
 	if inv.normalized.Operation == "checks.run" {
 		bound := submissionIDs{t.origin.AgentID, t.origin.SessionID, t.origin.ContextID}
@@ -463,12 +479,16 @@ func (r *loopRuntime) recordToolResult(t *loopTurn, inv *loopInvocation, outcome
 	if err != nil {
 		// No content-bearing fallback: only this fixed refusal may survive a
 		// revoked borrow or a literal credential echo in tool/file output.
-		outcome = "unavailable"
+		if outcome != "unknown_effect" || inv.started.start.Operation != "web.search" {
+			outcome = "unavailable"
+		}
 		fixed := loopRefusal{Schema: 1, ToolID: id, Status: "error", Error: loopFixedError{Code: outcome}}
 		raw = modelJSON(fixed)
 		ref, err = r.service.publishLoopMetadata(context.Background(), t.origin, t.credential, fixed)
-		if stopErr := r.noteStop(t, "content_invalid"); stopErr != nil {
-			return nil, stopErr
+		if outcome != "unknown_effect" {
+			if stopErr := r.noteStop(t, "content_invalid"); stopErr != nil {
+				return nil, stopErr
+			}
 		}
 	}
 	if err != nil {
@@ -503,6 +523,18 @@ func (r *loopRuntime) recordToolResult(t *loopTurn, inv *loopInvocation, outcome
 func (r *loopRuntime) stopTool(t *loopTurn, inv *loopInvocation) error {
 	if inv.started == nil {
 		return nil
+	}
+	if inv.started.start.Operation == "web.search" {
+		end, err := r.service.endSearch(t, inv)
+		if err != nil {
+			return err
+		}
+		outcome := "unavailable"
+		if end.kind == "unknown" {
+			outcome = "unknown_effect"
+		}
+		_, err = r.recordToolResult(t, inv, outcome, nil, &modelToolCorrection{Code: outcome}, end.receipt)
+		return err
 	}
 	if inv.started.start.Operation == "command.run" {
 		p, err := r.service.lookupCommand(context.Background(), inv.started.start.EffectCommandID)

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 	"uuid"
 
@@ -55,6 +56,7 @@ type modelToolInvocation struct {
 	SHA256          ledger.Digest    `json:"-"`
 	webAddress      webread.Address
 	webStart        int
+	searchQuery     string
 }
 
 // normalizeModelTool establishes syntax and meaning only. Core must still
@@ -78,6 +80,15 @@ func normalizeModelTool(name string, raw []byte, origin ledger.Binding, maxArgum
 	}
 	if !validID(origin.AgentID) || !validID(origin.ContextID) {
 		return out, modelCorrection("", "valid trusted origin", true)
+	}
+	if name == "web_search_v1" {
+		if q, ok := value["query"].(string); ok {
+			out.searchQuery = strings.TrimSpace(q)
+			if strings.ContainsFunc(out.searchQuery, unicode.IsControl) {
+				return modelToolInvocation{}, modelCorrection("query", "1 to 512 bytes of text without controls", true)
+			}
+			value["query"] = out.searchQuery
+		}
 	}
 	normalized, leaf, correction := normalizeModelValue(schema, value, "")
 	if correction != nil {

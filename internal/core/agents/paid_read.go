@@ -80,7 +80,7 @@ func (s *Service) readPaidObject(ctx context.Context, bound *submissionIDs, requ
 		if err != nil {
 			return err
 		}
-		if !found || bound != nil && a.origin != originOf(*bound) {
+		if !found || bound != nil && (a.origin != originOf(*bound) || searchProfile(a.profile)) {
 			return ErrDenied
 		}
 		if bound != nil {

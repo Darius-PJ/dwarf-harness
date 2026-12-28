@@ -24,6 +24,7 @@ type paidRuntime struct {
 	exchanges map[uuid.UUID]context.CancelFunc
 }
 type preparedPaid struct {
+	search                *searchRequest
 	origin                ledger.Origin
 	admission             ledger.RuntimePaidReserved
 	envelope              providers.Envelope

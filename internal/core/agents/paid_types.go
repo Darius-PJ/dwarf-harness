@@ -139,6 +139,7 @@ type PaidDispatchOutcome struct {
 // provenance is the dispatch's final service token: empty, provider_response
 // or transport. It never leaves this package and is cleared on substitution.
 type ObservedPaidCall struct {
+	search     *providers.SearchAnswer
 	service    *Service
 	attempt    uuid.UUID
 	origin     ledger.Origin
