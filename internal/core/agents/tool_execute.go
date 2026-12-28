@@ -1,7 +1,6 @@
 package agents
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -35,14 +34,7 @@ func (r *loopRuntime) passiveGrant(t *loopTurn, operation string) (uuid.UUID, er
 	var grant uuid.UUID
 	err := s.prepareHistoryLocked(t.ctx, &historyReadSet{}, &bound, true, func(reads *historyReadSet) error {
 		grant = uuid.UUID{}
-		ids := make([]uuid.UUID, 0, len(s.p.grants))
-		for id, g := range s.p.grants {
-			if g.definition.Grantee == ledger.Binding(bindingOf(t.origin)) {
-				ids = append(ids, id)
-			}
-		}
-		slices.SortFunc(ids, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
-		for _, id := range ids {
+		for _, id := range s.ownGrantIDs(t.origin) {
 			if err := s.loopPassiveAuthority(t.ctx, reads, t.origin, ledger.RuntimeToolStarted{Operation: operation, GrantID: id}, s.p.through); err == nil {
 				grant = id
 				return nil

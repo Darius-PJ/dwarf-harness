@@ -31,8 +31,25 @@ func (s *Service) currentChain(ctx context.Context, reads *historyReadSet, origi
 		if !validGrant(rule) || rule.revoked {
 			return nil, ErrDenied
 		}
-		if len(chain) == 0 && rule.grantee != bindingOf(origin) {
+		if len(chain) == 0 && !grant.heldBy(bindingOf(origin)) {
 			return nil, ErrDenied
+		}
+		// Resolve an agent region for this caller, never the issuer's
+		// General context. A missing assignment covers no concrete task.
+		if grant.agentGrant != nil {
+			rule.grantee = bindingOf(origin)
+			switch rule.region.Kind {
+			case "workspace":
+				rule.resources = []ledger.Resource{{Kind: "workspace", WorkspaceID: rule.region.WorkspaceID, Binding: ledger.Binding(rule.grantee)}}
+			case "assigned_task":
+				task, bound, err := s.contextTask(ctx, reads, origin, through)
+				if err != nil {
+					return nil, err
+				}
+				if bound && task.record.Assignment != nil && task.record.Assignment.Assignee == ledger.Binding(rule.grantee) {
+					rule.resources = []ledger.Resource{{Kind: "task", TaskID: task.record.TaskID}}
+				}
+			}
 		}
 		if rule.task != (ledger.TaskBinding{}) {
 			task, found, err := s.loadTask(ctx, reads, rule.task.TaskID, through)
@@ -89,7 +106,7 @@ func chainScopes(origin ledger.Origin, chain []grantRules) ([]ledger.ScopeKey, e
 
 func (s *Service) canInspectTask(ctx context.Context, reads *historyReadSet, origin ledger.Origin, id uuid.UUID, through uint64) (bool, error) {
 	for grantID, grant := range s.p.grants {
-		if grant.definition.Grantee != ledger.Binding(bindingOf(origin)) || grant.definition.DataClass != "task" {
+		if !grant.heldBy(bindingOf(origin)) || grant.rules().dataClass != "task" {
 			continue
 		}
 		_, err := s.authorize(ctx, reads, origin, grantID, "task.inspect", []ledger.Resource{{Kind: "task", TaskID: id}}, nil, 0, through)
@@ -120,10 +137,11 @@ func (s *Service) artifactAuthority(ctx context.Context, reads *historyReadSet, 
 	var definition ledger.RuntimeTaskChanged // zero TaskID: the source names no task
 	resolved := false
 	for grantID, grant := range s.p.grants {
-		if selected != (uuid.UUID{}) && grantID != selected || grant.definition.Grantee != ledger.Binding(bindingOf(origin)) {
+		if selected != (uuid.UUID{}) && grantID != selected || !grant.heldBy(bindingOf(origin)) {
 			continue
 		}
-		if grant.definition.DataClass == "artifact" {
+		class := grant.rules().dataClass
+		if class == "artifact" {
 			chain, err := s.authorize(ctx, reads, origin, grantID, "artifact.read", []ledger.Resource{{Kind: "artifact", Artifact: artifact}}, nil, artifact.Bytes, through)
 			if err == nil {
 				return chain, nil
@@ -132,10 +150,17 @@ func (s *Service) artifactAuthority(ctx context.Context, reads *historyReadSet, 
 				return nil, err
 			}
 		}
-		if grant.definition.DataClass != "task" {
+		if class != "task" {
 			continue
 		}
-		for _, resource := range grant.definition.Resources {
+		current, err := s.currentChain(ctx, reads, origin, grantID, through)
+		if err == ErrDenied {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, resource := range current[0].resources {
 			if resource.Kind != "task" || resource.TaskID == (uuid.UUID{}) {
 				continue
 			}
@@ -262,6 +287,11 @@ func (s *Service) planGrant(ctx context.Context, reads *historyReadSet, g *scope
 			if !grantAttenuates(chain[0], grant.rules()) {
 				return plan, nil, ErrDenied
 			}
+			for _, operation := range p.Operations {
+				if !chainHolds(chain, operation) {
+					return plan, nil, ErrDenied
+				}
+			}
 		}
 		plan.grant = &grant
 		plan.budget = map[ledger.ScopeKey]budgetAccount{{Kind: "grant", ID: p.GrantID}: {version: 1, configured: true, limits: p.Limits}}
@@ -276,6 +306,9 @@ func (s *Service) planGrant(ctx context.Context, reads *historyReadSet, g *scope
 		}
 		if !found {
 			return plan, nil, ErrUnavailable
+		}
+		if grant.agentGrant != nil {
+			return plan, nil, ErrDenied
 		}
 		if grant.revoked {
 			return plan, nil, ErrAlreadyRevoked

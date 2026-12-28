@@ -19,6 +19,8 @@ type grantRules struct {
 	id, parent uuid.UUID
 	grantee    Binding
 	operations []string
+	taken      []string
+	region     ledger.ToolRightsRegion
 	resources  []ledger.Resource
 	dataClass  string
 	recipients []Binding
@@ -44,6 +46,12 @@ func validTaskRestriction(task ledger.TaskBinding) bool {
 }
 
 func validGrant(g grantRules) bool {
+	if g.region.Kind != "" {
+		// The v2 decoder checks the vocabulary; replay checks the bundle.
+		// Its resources depend on the caller and need not exist yet.
+		return validID(g.id) && validID(g.grantee.AgentID) && g.parent == (uuid.UUID{}) &&
+			(g.region.Kind == "workspace" || g.region.Kind == "assigned_task")
+	}
 	if !validID(g.id) || !validID(g.grantee.AgentID) || !validID(g.grantee.ContextID) ||
 		g.parent != (uuid.UUID{}) && !validID(g.parent) || g.depth < 0 || !nonnegativeCapacity(g.limits) ||
 		!validTaskRestriction(g.task) || g.lifetime != "until_revoked" || len(g.operations) == 0 ||
@@ -140,11 +148,34 @@ func resourcesContain(parent, child []ledger.Resource) bool {
 }
 
 func grantAttenuates(parent, child grantRules) bool {
-	return validGrant(parent) && validGrant(child) && !parent.revoked && !child.revoked && child.parent == parent.id &&
+	return parent.region.Kind == "" && child.region.Kind == "" && validGrant(parent) && validGrant(child) && !parent.revoked && !child.revoked && child.parent == parent.id &&
 		slices.Contains(parent.operations, "grant.issue") && slices.Contains(parent.recipients, child.grantee) &&
 		child.depth < parent.depth && child.dataClass == parent.dataClass && capacityWithin(child.limits, parent.limits) &&
 		stringSubset(parent.operations, child.operations) && resourcesContain(parent.resources, child.resources) &&
 		recipientSubset(parent.recipients, child.recipients) && (parent.task == (ledger.TaskBinding{}) || child.task == parent.task)
+}
+
+// Masks affect use, not the issued sets whose attenuation proves lineage.
+// In particular taking write from a parent must not strand a child's read.
+func (g grantRules) holds(operation string) bool {
+	if g.revoked || slices.Contains(g.taken, operation) {
+		return false
+	}
+	if operation == "checks.run" && g.region.Kind == "" {
+		return g.holds("file.read") && slices.ContainsFunc(g.resources, func(r ledger.Resource) bool {
+			return r.Kind == "workspace" && r.PathPrefix == ""
+		})
+	}
+	return slices.Contains(g.operations, operation)
+}
+
+func chainHolds(chain []grantRules, operation string) bool {
+	for _, g := range chain {
+		if !g.holds(operation) {
+			return false
+		}
+	}
+	return len(chain) != 0
 }
 
 // chainAuthorizes takes exactly one selected leaf followed by its ancestors.
@@ -152,11 +183,11 @@ func grantAttenuates(parent, child grantRules) bool {
 // The caller supplies current task facts and repeats this check at its boundary.
 func chainAuthorizes(chain []grantRules, request authorityRequest) bool {
 	if len(chain) == 0 || chain[0].id != request.grant || chain[0].grantee != request.origin ||
-		len(request.targets) == 0 || request.bytes < 0 || !validTaskRestriction(request.task) {
+		len(request.targets) == 0 || request.bytes < 0 || !validTaskRestriction(request.task) || !chainHolds(chain, request.operation) {
 		return false
 	}
 	for _, target := range request.targets {
-		if !validResource(target) {
+		if !validResource(target) || request.operation == "checks.run" && (target.Kind != "workspace" || target.PathPrefix != "" || target.Binding != ledger.Binding(request.origin)) {
 			return false
 		}
 		if request.operation != "grant.issue" && request.operation != "grant.revoke" {
@@ -178,7 +209,7 @@ func chainAuthorizes(chain []grantRules, request authorityRequest) bool {
 	seen := make(map[uuid.UUID]bool, len(chain))
 	for i, grant := range chain {
 		if seen[grant.id] || !validGrant(grant) || grant.revoked || grant.dataClass != request.dataClass ||
-			!slices.Contains(grant.operations, request.operation) || !resourcesContain(grant.resources, request.targets) ||
+			!resourcesContain(grant.resources, request.targets) ||
 			!recipientSubset(grant.recipients, request.recipients) || request.bytes > grant.limits.MaxOperationBytes ||
 			grant.task != (ledger.TaskBinding{}) && grant.task != request.task {
 			return false

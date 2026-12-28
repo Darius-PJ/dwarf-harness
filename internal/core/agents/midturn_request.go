@@ -61,14 +61,7 @@ func (s *Service) midTurnToolAuthority(t *loopTurn, inv *loopInvocation) error {
 	defer s.mu.Unlock()
 	return s.prepareHistoryLocked(t.ctx, &historyReadSet{}, &ids, true, func(reads *historyReadSet) error {
 		inv.grant = uuid.UUID{}
-		grants := make([]uuid.UUID, 0, len(s.p.grants))
-		for id, grant := range s.p.grants {
-			if grant.definition.Grantee == ledger.Binding(bindingOf(t.origin)) {
-				grants = append(grants, id)
-			}
-		}
-		slices.SortFunc(grants, func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) })
-		for _, id := range grants {
+		for _, id := range s.ownGrantIDs(t.origin) {
 			_, _, err := s.midTurnReadScope(t.ctx, reads, t.origin, *inv.normalized.Target, id)
 			if err == nil {
 				inv.grant = id
@@ -90,10 +83,10 @@ func (s *Service) midTurnReadScope(ctx context.Context, reads *historyReadSet, o
 	if err != nil {
 		return uuid.UUID{}, 0, err
 	}
-	if !found || g.definition.Grantee != target.Binding {
+	if !found || !g.heldBy(bindingOf(origin)) {
 		return uuid.UUID{}, 0, ErrDenied
 	}
-	if _, err := s.authorize(ctx, reads, origin, grant, "file.read", []ledger.Resource{target}, nil, 0, s.p.through); err != nil {
+	if _, err := s.authorize(ctx, reads, origin, grant, "checks.run", []ledger.Resource{target}, nil, 0, s.p.through); err != nil {
 		return uuid.UUID{}, 0, err
 	}
 	if err := s.workspaceReady(ctx, reads, target, s.p.through); err != nil {

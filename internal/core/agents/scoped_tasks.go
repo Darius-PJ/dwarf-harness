@@ -36,7 +36,7 @@ func taskRules(p ledger.RuntimeTaskChanged) taskState {
 func (s *Service) ownGrantIDs(origin ledger.Origin) []uuid.UUID {
 	ids := []uuid.UUID{}
 	for id, grant := range s.p.grants {
-		if grant.definition.Grantee == ledger.Binding(bindingOf(origin)) {
+		if grant.heldBy(bindingOf(origin)) {
 			ids = append(ids, id)
 		}
 	}

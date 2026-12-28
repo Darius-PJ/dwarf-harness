@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"math"
 	"slices"
 	"uuid"
 
@@ -9,7 +10,10 @@ import (
 )
 
 type grantState struct {
+	// The issued payload is immutable. Exactly one version is populated.
 	definition ledger.RuntimeGrantIssued
+	agentGrant *ledger.RuntimeGrantIssuedV2
+	taken      []string
 	issuer     string
 	origin     ledger.Origin
 	revoked    bool
@@ -42,13 +46,59 @@ type scopedPlan struct {
 	private      map[scopeKey]*scopeState
 }
 
+func (g grantState) id() uuid.UUID {
+	if g.agentGrant != nil {
+		return g.agentGrant.GrantID
+	}
+	return g.definition.GrantID
+}
+
+func (g grantState) grantee() Binding {
+	if g.agentGrant != nil {
+		return Binding{AgentID: g.agentGrant.Grantee.AgentID}
+	}
+	return Binding(g.definition.Grantee)
+}
+
+func (g grantState) heldBy(b Binding) bool {
+	if g.agentGrant != nil {
+		return g.agentGrant.Grantee.AgentID == b.AgentID
+	}
+	return Binding(g.definition.Grantee) == b
+}
+
+func (g grantState) limits() ledger.Capacity {
+	if g.agentGrant != nil {
+		// No independent ceiling. The existing account arithmetic and all
+		// enclosing accounts still apply to every reservation and charge.
+		return ledger.Capacity{TurnSlots: math.MaxInt64, LocalSlots: math.MaxInt64, BufferBytes: math.MaxInt64, LocalUnits: math.MaxInt64, MaxOperationBytes: math.MaxInt64}
+	}
+	return g.definition.Limits
+}
+
+func (g grantState) take(operations []string) grantState {
+	g.taken = append(slices.Clone(g.taken), operations...)
+	rule := g.rules()
+	g.revoked = !slices.ContainsFunc(rule.operations, func(op string) bool {
+		return op != "grant.issue" && op != "grant.revoke" && rule.holds(op)
+	})
+	return g
+}
+
 func (g grantState) rules() grantRules {
+	if p := g.agentGrant; p != nil {
+		class := p.Region.Kind
+		if class == "assigned_task" {
+			class = "task"
+		}
+		return grantRules{id: p.GrantID, grantee: g.grantee(), operations: p.Operations, dataClass: class, region: p.Region, limits: g.limits(), taken: g.taken, revoked: g.revoked}
+	}
 	p := g.definition
 	recipients := make([]Binding, len(p.Recipients))
 	for i, binding := range p.Recipients {
 		recipients[i] = Binding(binding)
 	}
-	rules := grantRules{id: p.GrantID, parent: p.ParentGrantID, grantee: Binding(p.Grantee), operations: p.Operations, resources: p.Resources, dataClass: p.DataClass, recipients: recipients, limits: p.Limits, depth: p.DelegationDepth, lifetime: p.Lifetime, revoked: g.revoked}
+	rules := grantRules{id: p.GrantID, parent: p.ParentGrantID, grantee: Binding(p.Grantee), operations: p.Operations, resources: p.Resources, dataClass: p.DataClass, recipients: recipients, limits: p.Limits, depth: p.DelegationDepth, lifetime: p.Lifetime, taken: g.taken, revoked: g.revoked}
 	if p.TaskBinding != nil {
 		rules.task = *p.TaskBinding
 	}
@@ -63,6 +113,33 @@ func bindingOf(origin ledger.Origin) Binding { return Binding{origin.AgentID, or
 func (p *projection) registeredOrigin(origin ledger.Origin) bool {
 	agent, ok := p.agents[origin.AgentID]
 	return ok && agent.session == origin.SessionID && p.contexts[origin.ContextID] == origin.AgentID
+}
+
+func decodeGrantDefinition(version int, payload []byte) (grantState, error) {
+	switch version {
+	case 1:
+		p, err := ledger.DecodeRuntimeGrantIssued(payload)
+		return grantState{definition: p}, err
+	case 2:
+		p, err := ledger.DecodeRuntimeGrantIssuedV2(payload)
+		return grantState{agentGrant: &p}, err
+	default:
+		return grantState{}, ledger.ErrUnsupportedVersion
+	}
+}
+
+// A v1 revocation has no operation list: it ends the entire grant.
+func decodeGrantMasks(d ledger.Draft) ([]ledger.ToolRightsMask, error) {
+	switch d.TypeVersion {
+	case 1:
+		p, err := ledger.DecodeRuntimeGrantRevoked(d.Payload)
+		return []ledger.ToolRightsMask{{GrantID: p.GrantID}}, err
+	case 2:
+		p, err := ledger.DecodeRuntimeGrantRevokedV2(d.Payload)
+		return p.Grants, err
+	default:
+		return nil, ledger.ErrUnsupportedVersion
+	}
 }
 
 // Live maps and valid above-maximum proofs serve the current accepted prefix.
@@ -84,21 +161,28 @@ func (s *Service) loadGrant(ctx context.Context, reads *historyReadSet, id uuid.
 			for _, record := range commit.Records {
 				switch record.Type {
 				case ledger.TypeRuntimeGrantIssued:
-					p, err := ledger.DecodeRuntimeGrantIssued(record.Payload)
+					p, err := decodeGrantDefinition(record.TypeVersion, record.Payload)
 					if err != nil {
 						return err
 					}
-					if p.GrantID == id {
-						grant = grantState{definition: p, issuer: string(record.Actor), origin: ledger.Origin{AgentID: record.AgentID, SessionID: record.ExecutionSessionID, ContextID: record.ContextID}, sequence: record.Seq}
-						found = true
+					if p.id() == id {
+						grant, found = p, true
+						grant.issuer, grant.sequence = string(record.Actor), record.Seq
+						grant.origin = ledger.Origin{AgentID: record.AgentID, SessionID: record.ExecutionSessionID, ContextID: record.ContextID}
 					}
 				case ledger.TypeRuntimeGrantRevoked:
-					p, err := ledger.DecodeRuntimeGrantRevoked(record.Payload)
+					masks, err := decodeGrantMasks(record.Draft)
 					if err != nil {
 						return err
 					}
-					if p.GrantID == id {
-						grant.revoked = true
+					for _, mask := range masks {
+						if mask.GrantID == id {
+							if record.TypeVersion == 1 {
+								grant.revoked = true
+							} else {
+								grant = grant.take(mask.Operations)
+							}
+						}
 					}
 				}
 			}
@@ -107,8 +191,7 @@ func (s *Service) loadGrant(ctx context.Context, reads *historyReadSet, id uuid.
 		if err != nil || !found {
 			return historyGrantValue{}, err
 		}
-		payload, err := grant.definition.Encode()
-		return historyGrantValue{payload, grant.issuer, grant.origin, grant.revoked, grant.sequence}, err
+		return grant.historyValue()
 	})
 	if err != nil || value.Sequence == 0 {
 		if err == nil {
@@ -116,11 +199,10 @@ func (s *Service) loadGrant(ctx context.Context, reads *historyReadSet, id uuid.
 		}
 		return grantState{}, false, err
 	}
-	definition, err := ledger.DecodeRuntimeGrantIssued(value.Definition)
+	grant, err := value.grant()
 	if err != nil {
 		return grantState{}, false, err
 	}
-	grant := grantState{definition: definition, issuer: value.Issuer, origin: value.Origin, revoked: value.Revoked, sequence: value.Sequence}
 	s.history.putGrant(id, through, grant, true)
 	return grant, true, nil
 }

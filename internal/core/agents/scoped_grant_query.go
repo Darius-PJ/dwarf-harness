@@ -3,10 +3,202 @@ package agents
 import (
 	"context"
 	"errors"
+	"slices"
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 )
+
+// Loop settings are immutable after enablement. Disabled contexts still
+// count toward coverage but have no display title in this host.
+func (s *Service) toolTitle(b Binding) string {
+	if s.loop == nil || s.loopClosing {
+		return ""
+	}
+	return s.loop.settings[b].DisplayTitle
+}
+
+func (s *Service) toolCoverage(agent uuid.UUID, selected map[uuid.UUID]bool) ToolRightsCoverage {
+	var coverage ToolRightsCoverage
+	for id, owner := range s.p.contexts {
+		if owner != agent || selected != nil && !selected[id] {
+			continue
+		}
+		if title := s.toolTitle(Binding{agent, id}); title != "" {
+			coverage.Contexts = append(coverage.Contexts, ToolRightsContext{ContextID: id, Title: title})
+		} else {
+			coverage.MoreContexts++
+		}
+	}
+	slices.SortFunc(coverage.Contexts, func(a, b ToolRightsContext) int { return slices.Compare(a.ContextID[:], b.ContextID[:]) })
+	return coverage
+}
+
+func (s *Service) changeCoverage(g *toolRightsGroup) ToolRightsCoverage {
+	var selected map[uuid.UUID]bool
+	if g.take != nil {
+		selected = make(map[uuid.UUID]bool)
+		for _, mask := range g.take.Grants {
+			grant := s.p.grants[mask.GrantID]
+			if grant.agentGrant != nil {
+				selected = nil
+				break
+			}
+			selected[grant.grantee().ContextID] = true
+		}
+	}
+	return s.toolCoverage(g.origin.AgentID, selected)
+}
+
+func (s *Service) toolRightsResult(result *ToolRightsResult, g *toolRightsGroup) {
+	result.Receipt, result.Sequence = g.receipt, g.first+2
+	result.ColonyUpgraded = g.first == s.p.firstToolRights
+	result.Outcome = ToolsGiven
+	if g.take != nil {
+		result.Outcome = ToolsTaken
+	}
+}
+
+type toolCheck struct {
+	origin    ledger.Origin
+	workspace uuid.UUID
+}
+
+// Find the actual checks a read take could stop. After acknowledgement the
+// same decision runs again, allowing an independent checks grant to win.
+func (s *Service) checksBeforeTake(ctx context.Context, reads *historyReadSet, g *toolRightsGroup) ([]toolCheck, error) {
+	var checks []toolCheck
+	seen := map[toolCheck]bool{}
+	for _, mask := range g.take.Grants {
+		grant := s.p.grants[mask.GrantID]
+		if grant.agentGrant != nil || !slices.Contains(mask.Operations, "file.read") {
+			continue
+		}
+		origin := g.origin
+		origin.ContextID = grant.grantee().ContextID
+		for _, r := range grant.definition.Resources {
+			check := toolCheck{origin, r.WorkspaceID}
+			if seen[check] || r.PathPrefix != "" || r.Binding != ledger.Binding(bindingOf(origin)) {
+				continue
+			}
+			_, err := s.authorize(ctx, reads, origin, mask.GrantID, "checks.run", []ledger.Resource{r}, nil, 0, s.p.through)
+			if errors.Is(err, ErrDenied) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			seen[check] = true
+			checks = append(checks, check)
+		}
+	}
+	return checks, nil
+}
+
+// ListToolRights joins the optional command witness and the whole page at
+// one accepted prefix. The host supplies project labels and connection state.
+func (s *Service) ListToolRights(ctx context.Context, request ToolRightsList) (ToolRightsPage, error) {
+	return queryHistory(ctx, s, nil, func(reads *historyReadSet) (ToolRightsPage, error) {
+		if request.Limit <= 0 || request.AfterAgentID != (uuid.UUID{}) && !validID(request.AfterAgentID) || request.Attempt != (uuid.UUID{}) && !validID(request.Attempt) {
+			return ToolRightsPage{}, ErrInvalid
+		}
+		if request.ThroughSequence != nil && *request.ThroughSequence != s.p.through {
+			return ToolRightsPage{}, &RevisionError{Expected: *request.ThroughSequence, Current: s.p.through}
+		}
+		page := ToolRightsPage{ThroughSequence: s.p.through}
+		if request.Attempt != (uuid.UUID{}) {
+			match, err := s.findCommand(ctx, reads, request.Attempt, 0, s.p.through)
+			if err != nil {
+				return ToolRightsPage{}, err
+			}
+			page.Applied = match.rights != nil
+		}
+		var subject uuid.UUID
+		if request.Agent != "" {
+			origin, found := s.p.toolAgent(request.Agent)
+			if !found {
+				page.AgentUnknown = true
+				return page, nil
+			}
+			subject = origin.AgentID
+		}
+		var ids []uuid.UUID
+		for id := range s.p.agents {
+			if (subject == (uuid.UUID{}) || id == subject) && slices.Compare(id[:], request.AfterAgentID[:]) > 0 {
+				ids = append(ids, id)
+			}
+		}
+		slices.SortFunc(ids, func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) })
+		if len(ids) > request.Limit {
+			ids = ids[:request.Limit]
+			page.NextAgentID = ids[len(ids)-1]
+		}
+		for _, id := range ids {
+			agent, err := s.toolRightsAgent(ctx, reads, id)
+			if err != nil {
+				return ToolRightsPage{}, err
+			}
+			page.Agents = append(page.Agents, agent)
+		}
+		return page, nil
+	})
+}
+
+func (s *Service) toolRightsAgent(ctx context.Context, reads *historyReadSet, id uuid.UUID) (ToolRightsAgent, error) {
+	agent := s.p.agents[id]
+	origin := ledger.Origin{AgentID: id, SessionID: agent.session, ContextID: agent.general}
+	view := ToolRightsAgent{AgentID: id, AgentName: agent.directory, ToolRightsCoverage: s.toolCoverage(id, nil)}
+	var grants []uuid.UUID
+	for grantID, grant := range s.p.grants {
+		if grant.grantee().AgentID == id {
+			grants = append(grants, grantID)
+		}
+	}
+	slices.SortFunc(grants, func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) })
+	for _, grantID := range grants {
+		grant := s.p.grants[grantID]
+		chain, err := s.toolRightsChain(ctx, reads, origin, grant, s.p.through)
+		if errors.Is(err, ErrDenied) {
+			continue
+		}
+		if err != nil {
+			return ToolRightsAgent{}, err
+		}
+		leaf := chain[0]
+		other := heldBundle(chain, leaf.operations)
+		for _, right := range []string{"read", "change", "checks", "tasks"} {
+			_, bundle, _ := ledger.ToolRightsBundle(right)
+			ops := heldBundle(chain, bundle)
+			if len(ops) == 0 {
+				continue
+			}
+			other = slices.DeleteFunc(other, func(op string) bool { return slices.Contains(ops, op) })
+			row := ToolRightRow{GrantID: grantID, Right: right, Operations: ops}
+			if grant.agentGrant != nil {
+				row.AgentWide, row.WorkspaceID = true, leaf.region.WorkspaceID
+				view.Rights = append(view.Rights, row)
+				continue
+			}
+			row.ContextID, row.Derived = leaf.grantee.ContextID, right == "checks"
+			if title := s.toolTitle(leaf.grantee); title != "" {
+				row.Contexts = []ToolRightsContext{{ContextID: leaf.grantee.ContextID, Title: title}}
+			} else {
+				row.MoreContexts = 1
+			}
+			for _, r := range leaf.resources {
+				if row.Derived && r.PathPrefix != "" {
+					continue
+				}
+				row.WorkspaceID, row.PathPrefix, row.TaskID, row.TargetContextID = r.WorkspaceID, r.PathPrefix, r.TaskID, r.Binding.ContextID
+				view.Rights = append(view.Rights, row)
+			}
+		}
+		view.OtherOperations = append(view.OtherOperations, other...)
+	}
+	slices.Sort(view.OtherOperations)
+	view.OtherOperations = slices.Compact(view.OtherOperations)
+	return view, nil
+}
 
 func (s *Service) GrantStatus(ctx context.Context, request GrantLookup) (GrantView, error) {
 	return s.grantStatus(ctx, nil, request)
@@ -26,7 +218,7 @@ func (s *Service) grantStatus(ctx context.Context, bound *submissionIDs, request
 		if err != nil {
 			return GrantView{}, err
 		}
-		if bound != nil && (!found || grant.definition.Grantee != ledger.Binding(bindingOf(originOf(*bound)))) {
+		if bound != nil && (!found || !grant.heldBy(bindingOf(originOf(*bound)))) {
 			return GrantView{}, ErrDenied
 		}
 		if !found {
@@ -39,6 +231,9 @@ func (s *Service) grantStatus(ctx context.Context, bound *submissionIDs, request
 func (s *Service) grantLocalCurrent(ctx context.Context, reads *historyReadSet, grant grantState) (bool, string, error) {
 	if grant.revoked {
 		return false, "revoked", nil
+	}
+	if grant.agentGrant != nil {
+		return true, "", nil
 	}
 	if grant.definition.Lifetime != "until_revoked" {
 		return false, "lifetime_not_current", nil
@@ -56,17 +251,17 @@ func (s *Service) grantLocalCurrent(ctx context.Context, reads *historyReadSet, 
 }
 
 func (s *Service) grantView(ctx context.Context, reads *historyReadSet, grant grantState) (GrantView, error) {
-	encoded, err := grant.definition.Encode()
+	encoded, err := grant.historyValue()
 	if err != nil {
 		return GrantView{}, err
 	}
-	copy, err := ledger.DecodeRuntimeGrantIssued(encoded)
+	copy, err := encoded.grant()
 	if err != nil {
 		return GrantView{}, err
 	}
-	view := GrantView{Grant: copy, IssuerActor: grant.issuer, Issuer: grant.origin, Revoked: grant.revoked, ThroughSequence: s.p.through}
+	view := GrantView{Grant: copy.definition, AgentGrant: copy.agentGrant, TakenOperations: slices.Clone(grant.taken), IssuerActor: grant.issuer, Issuer: grant.origin, Revoked: grant.revoked, ThroughSequence: s.p.through}
 	chain := []grantState{grant}
-	seen := map[uuid.UUID]bool{grant.definition.GrantID: true}
+	seen := map[uuid.UUID]bool{grant.id(): true}
 	for id := grant.definition.ParentGrantID; id != (uuid.UUID{}); {
 		if seen[id] {
 			return GrantView{}, ErrInvalid
@@ -84,14 +279,14 @@ func (s *Service) grantView(ctx context.Context, reads *historyReadSet, grant gr
 	}
 	view.Ancestors = make([]GrantAncestor, len(chain)-1)
 	current := true
-	effective := chain[len(chain)-1].definition.Limits
+	effective := chain[len(chain)-1].limits()
 	for i := len(chain) - 1; i >= 0; i-- {
 		local, reason, err := s.grantLocalCurrent(ctx, reads, chain[i])
 		if err != nil {
 			return GrantView{}, err
 		}
 		current = current && local
-		limit := chain[i].definition.Limits
+		limit := chain[i].limits()
 		effective = ledger.Capacity{TurnSlots: min(effective.TurnSlots, limit.TurnSlots), LocalSlots: min(effective.LocalSlots, limit.LocalSlots), BufferBytes: min(effective.BufferBytes, limit.BufferBytes), LocalUnits: min(effective.LocalUnits, limit.LocalUnits), MaxOperationBytes: min(effective.MaxOperationBytes, limit.MaxOperationBytes)}
 		if i == 0 {
 			view.Current, view.EffectiveLimits = current, effective
@@ -169,7 +364,7 @@ func (a *Agent) CapacityStatus(ctx context.Context, request GrantLookup) (Capaci
 			return CapacityView{}, err
 		}
 		origin := originOf(a.ids)
-		if !found || grant.definition.Grantee != ledger.Binding(bindingOf(origin)) {
+		if !found || !grant.heldBy(bindingOf(origin)) {
 			return CapacityView{}, ErrDenied
 		}
 		scope := ledger.ScopeKey{Kind: "grant", ID: request.GrantID}
@@ -181,7 +376,7 @@ func (a *Agent) CapacityStatus(ctx context.Context, request GrantLookup) (Capaci
 		if err != nil {
 			return CapacityView{}, err
 		}
-		view := CapacityView{Scope: scope, Version: account.version, Configured: account.configured, Limits: grant.definition.Limits, Held: held, Used: used, Band: "denied", ThroughSequence: s.p.through}
+		view := CapacityView{Scope: scope, Version: account.version, Configured: account.configured, Limits: grant.limits(), Held: held, Used: used, Band: "denied", ThroughSequence: s.p.through}
 		chain, err := s.currentChain(ctx, reads, origin, request.GrantID, s.p.through)
 		if errors.Is(err, ErrDenied) {
 			return view, nil

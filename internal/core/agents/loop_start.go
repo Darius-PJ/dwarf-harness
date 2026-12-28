@@ -399,10 +399,49 @@ func (r *loopRuntime) otherWork(t *loopTurn) []string {
 	return titles
 }
 
+// offerTools takes one snapshot for this render only. It tests operations,
+// never the readiness of a target; every invocation still needs authority.
+func (s *Service) offerTools(ctx context.Context, ids submissionIDs, request *providers.Request) error {
+	held, err := queryHistory(ctx, s, &ids, func(reads *historyReadSet) (map[string]bool, error) {
+		origin := originOf(ids)
+		held := make(map[string]bool)
+		for _, id := range s.ownGrantIDs(origin) {
+			chain, err := s.currentChain(ctx, reads, origin, id, s.p.through)
+			if errors.Is(err, ErrDenied) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			for _, op := range chain[0].operations {
+				if chainHolds(chain, op) {
+					held[op] = true
+				}
+			}
+			if chainHolds(chain, "checks.run") {
+				held["checks.run"] = true
+			}
+		}
+		held["task.list"] = held["task.inspect"]
+		return held, nil
+	})
+	if err != nil {
+		return err
+	}
+	request.Tools, request.ToolChoice = offeredDefinitions(held), nil
+	if len(request.Tools) != 0 {
+		request.ToolChoice = &providers.ToolChoice{Type: "auto"}
+	}
+	return nil
+}
+
 func (r *loopRuntime) render(ctx context.Context, t *loopTurn, input *loopInputObject) (providers.Request, []loopSource, error) {
 	s := r.service
 	agent := &Agent{service: s, ids: submissionIDs{t.origin.AgentID, t.origin.SessionID, t.origin.ContextID}}
-	request := providers.Request{MaxTokens: t.settings.MaxOutputTokens, Tools: modelToolDefinitions(), ToolChoice: &providers.ToolChoice{Type: "auto"}}
+	request := providers.Request{MaxTokens: t.settings.MaxOutputTokens}
+	if err := s.offerTools(ctx, agent.ids, &request); err != nil {
+		return request, nil, err
+	}
 	reads := &historyReadSet{}
 	var sources []loopSource
 	var contextText strings.Builder

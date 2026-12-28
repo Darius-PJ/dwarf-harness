@@ -181,10 +181,37 @@ func modelJSON(v any) []byte {
 	return bytes.TrimSuffix(out.Bytes(), []byte{'\n'})
 }
 
-func modelToolDefinitions() []providers.Tool {
-	out := make([]providers.Tool, 0, len(modelTools))
+func (s *modelSchema) offered(held map[string]bool) bool {
+	if held[s.operation] {
+		return true
+	}
+	for _, choice := range s.choices {
+		if choice.offered(held) {
+			return true
+		}
+	}
+	return false
+}
+
+func modelToolDefinitions() []providers.Tool { return offeredDefinitions(nil) }
+
+func offeredDefinitions(held map[string]bool) []providers.Tool {
+	var out []providers.Tool
+	catalogue := false
+	for _, tool := range modelCatalogue {
+		if tool.schema.offered(held) {
+			catalogue = true
+			break
+		}
+	}
 	for _, tool := range modelTools {
-		out = append(out, providers.Tool{Name: tool.name, Description: tool.description, InputSchema: modelSchemaJSON(tool.schema)})
+		offer := tool.schema.offered(held)
+		if tool.name == "tools_discover_v1" || tool.name == "tools_invoke_v1" {
+			offer = catalogue
+		}
+		if held == nil || offer {
+			out = append(out, providers.Tool{Name: tool.name, Description: tool.description, InputSchema: modelSchemaJSON(tool.schema)})
+		}
 	}
 	return out
 }

@@ -1,7 +1,6 @@
 package agents
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -48,14 +47,7 @@ type loopToolExecution struct {
 }
 
 func (s *Service) loopGrantLocked(ctx context.Context, reads *historyReadSet, origin ledger.Origin, operation string, targets []ledger.Resource, size int64) (uuid.UUID, error) {
-	ids := make([]uuid.UUID, 0, len(s.p.grants))
-	for id, grant := range s.p.grants {
-		if grant.definition.Grantee == ledger.Binding(bindingOf(origin)) {
-			ids = append(ids, id)
-		}
-	}
-	slices.SortFunc(ids, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
-	for _, id := range ids {
+	for _, id := range s.ownGrantIDs(origin) {
 		if _, err := s.authorize(ctx, reads, origin, id, operation, targets, nil, size, s.p.through); err == nil {
 			return id, nil
 		} else if !errors.Is(err, ErrDenied) {

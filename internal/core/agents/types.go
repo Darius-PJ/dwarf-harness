@@ -213,6 +213,15 @@ func (e *MaterializationError) Error() string {
 }
 func (e *MaterializationError) Unwrap() []error { return []error{ErrMaterialization, e.Cause} }
 
+// UnsupportedToolRightsError identifies a future vocabulary, not a
+// damaged grant. An older host cannot safely interpret the remaining log.
+type UnsupportedToolRightsError struct{ Sequence uint64 }
+
+func (e *UnsupportedToolRightsError) Error() string {
+	return fmt.Sprintf("agents: unsupported tool rights at sequence %d", e.Sequence)
+}
+func (e *UnsupportedToolRightsError) Unwrap() error { return ledger.ErrUnsupportedToolRights }
+
 type InconsistencyError struct {
 	Sequence uint64
 	Reason   string

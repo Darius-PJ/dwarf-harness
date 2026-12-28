@@ -159,8 +159,19 @@ func TestTurnLoopMoneyPerCall(t *testing.T) {
 						Type string `json:"type"`
 					} `json:"input"`
 				}
-				if json.Unmarshal(raw, &request) != nil || len(request.Tools) != 10 || bytes.Count(raw, []byte(source)) != 1 {
-					t.Fatal("tool definitions or retained source prompt were charged as duplicated input")
+				if json.Unmarshal(raw, &request) != nil || bytes.Count(raw, []byte(source)) != 1 {
+					t.Fatal("retained source prompt missing or duplicated")
+				}
+				// This fixture has private and turn grants, not file or task grants.
+				want := map[string]bool{"core_status_v1": true, "core_memory_v1": true, "tools_discover_v1": true, "tools_invoke_v1": true}
+				for _, tool := range request.Tools {
+					if !want[tool.Name] {
+						t.Fatalf("request %d: duplicate or unexpected tool %q", index+1, tool.Name)
+					}
+					delete(want, tool.Name)
+				}
+				if len(want) != 0 {
+					t.Fatalf("request %d: missing tools %v", index+1, want)
 				}
 				calls, results := 0, 0
 				if provider == "anthropic" {

@@ -271,7 +271,7 @@ func (s *Service) paidBudgetStatus(ctx context.Context, bound *submissionIDs, re
 				if err != nil {
 					return PaidBudgetView{}, err
 				}
-				ownTerms = found && grant.definition.Grantee == ledger.Binding(bindingOf(o))
+				ownTerms = found && grant.heldBy(bindingOf(o))
 				related = ownTerms
 			}
 		}
