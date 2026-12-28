@@ -353,6 +353,8 @@ type operationHandler func(*connection, launcher.Request)
 // The draft codec's per-row scope/expected/idempotency metadata is authoritative.
 // Dispatch remains keyed by operation, not a global mutation/binding switch.
 var operations = map[string]operationHandler{
+	"tools.list":         (*connection).dispatchTools,
+	"tools.change":       (*connection).dispatchTools,
 	"inspect.timeline":   (*connection).dispatchInspection,
 	"inspect.output":     (*connection).dispatchInspection,
 	"inspect.cause":      (*connection).dispatchInspection,

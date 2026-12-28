@@ -158,6 +158,18 @@ func TestRoundTrip(t *testing.T) {
 			},
 			ThroughSeq: 10,
 		}, ""},
+		{"tools.list", ToolsList{Limit: 1, Attempt: &ToolsAttempt{CommandID: testID(9), ConnectionID: testID(7)}}, ToolsListResult{
+			Agents: []ToolsAgent{{
+				AgentID: testID(4), AgentName: "Scout", OtherOperations: []string{"model.call"},
+				ToolsCoverage: ToolsCoverage{Contexts: []ToolsContext{{testID(6), "Work"}}},
+				Rights:        []ToolsRight{{GrantID: testID(11), WorkspaceID: testID(10), Project: "Notes", Right: "read", Operations: []string{"file.read", "file.search"}, AgentWide: true, ToolsCoverage: ToolsCoverage{Contexts: []ToolsContext{}}}},
+			}}, ThroughSeq: 17, AttemptState: "applied",
+		}, ""},
+		{"tools.change", ToolsChange{Agent: "Scout", Action: "take", Right: "read", Project: "Notes"}, ToolsChangeResult{
+			Outcome: "taken", AgentName: "Scout", AgentID: testID(4), Right: "read", WorkspaceID: testID(10), Project: "Notes", Projects: []string{"Notes"},
+			ToolsCoverage: ToolsCoverage{Contexts: []ToolsContext{{testID(6), "Work"}}, MoreContexts: 1},
+			ChecksStopped: []ToolsChecksStopped{{WorkspaceID: testID(10), Project: "Notes", ContextID: testID(6), Title: "Work"}}, ColonyUpgraded: true,
+		}, ""},
 		{"message.send", MessageSend{testID(8), "hello", []ArtifactRef{{10, digest, 5}}}, mutation, "context"},
 		{"turn.cancel", TurnCancel{testID(8)}, mutation, "continuation"},
 		{"promotion.request", PromotionRequest{WorkspaceID: testID(10), Head: testID(11)}, mutation, "context"},
@@ -183,7 +195,8 @@ func TestRoundTrip(t *testing.T) {
 		t.Run(row.op, func(t *testing.T) {
 			t.Parallel()
 			request := Request{Envelope: testEnvelope("request"), RPCID: 1, Operation: row.op, Arguments: row.arguments}
-			if !strings.HasPrefix(row.op, "host.") && row.op != "session.list" {
+			spec, _ := LookupOperation(row.op)
+			if spec.Scope == SessionScope {
 				request.Binding = &Binding{testID(2), testID(4), testID(5), testID(6)}
 			}
 			if row.expected != "" {
@@ -196,7 +209,7 @@ func TestRoundTrip(t *testing.T) {
 				}
 				request.Expected, request.CommandID = &Expected{row.expected, id, 1}, testID(9)
 			}
-			if spec, _ := LookupOperation(row.op); spec.NeedsCommandID {
+			if spec.NeedsCommandID {
 				request.CommandID = testID(9)
 			}
 			server := readyServer(t)

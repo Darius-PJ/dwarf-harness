@@ -159,6 +159,7 @@ func (r *runner) help() {
   /cancel                stop the running turn
   /land [Agent/Title]    land a context's change if its required checks pass
   /land cancel [Agent/Title]   ask to cancel a running landing
+  /tools [Agent]         list rights, or /tools give|take Agent RIGHT [in PROJECT]
   /service Agent         whether an agent's model service is available
   /outages               current provider outages
   /spend                 money spent and money still reserved

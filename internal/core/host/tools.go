@@ -1,0 +1,221 @@
+package host
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"uuid"
+
+	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/agents"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/workspace"
+)
+
+func (c *connection) dispatchTools(r launcher.Request) {
+	c.workers.Add(1)
+	go func() {
+		defer c.workers.Done()
+		h := c.host
+		h.mu.Lock()
+		if h.status.State != "ready" {
+			h.mu.Unlock()
+			c.respond(r, launcher.NotReady, nil)
+			return
+		}
+		h.submissions.Add(1)
+		h.mu.Unlock()
+		defer h.submissions.Done()
+
+		registered, err := h.composition.Workspace.ListWorkspaces()
+		if err != nil {
+			c.respondError(r, refusalCode(err), nil, err)
+			return
+		}
+		projects := toolProjects(registered)
+		var result any
+		switch a := r.Arguments.(type) {
+		case launcher.ToolsList:
+			result, err = c.listTools(a, projects)
+			if errors.Is(err, agents.ErrRevision) {
+				c.respond(r, launcher.StalePage, nil)
+				return
+			}
+		case launcher.ToolsChange:
+			result, err = c.changeTools(r.CommandID, a, projects)
+		}
+		if err != nil {
+			c.respondError(r, refusalCode(err), nil, err)
+			return
+		}
+		if page, ok := result.(launcher.ToolsListResult); ok {
+			c.respondToolsList(r, page)
+			return
+		}
+		c.respond(r, launcher.OK, result)
+	}()
+}
+
+// Reserve the writer's full sequence width. Try the requested page first,
+// then find the largest whole-agent prefix that fits, including its cursor.
+func (c *connection) respondToolsList(r launcher.Request, page launcher.ToolsListResult) {
+	response := &launcher.Response{
+		Envelope: launcher.Envelope{Version: launcher.DraftVersion, ConnectionID: c.id, Seq: 1<<63 - 1, Kind: "response"},
+		RPCID:    r.RPCID, Code: launcher.OK, Last: true,
+	}
+	agents := page.Agents
+	lo, hi := 0, len(agents)
+	for n := hi; ; n = (lo + hi + 1) / 2 {
+		if n < len(agents) {
+			page.Agents = agents[:n]
+			page.NextAgentID = agents[n-1].AgentID
+		}
+		response.Result = page
+		_, err := launcher.Encode(*response, r.Operation)
+		switch {
+		case err == nil:
+			lo = n
+			if lo == hi {
+				c.enqueue(outbound{response: response, operation: r.Operation})
+				return
+			}
+		case !errors.Is(err, launcher.ErrTooLarge) || n == 0:
+			c.respond(r, refusalCode(err), nil)
+			return
+		case n == 1:
+			response.Code, response.Result = launcher.TooLarge, nil
+			response.Refusal = &launcher.RefusalDetail{Class: "tools", Reason: "agent_too_large", Name: agents[0].AgentName, Operation: r.Operation}
+			c.enqueue(outbound{response: response, operation: r.Operation})
+			return
+		default:
+			hi = n - 1
+		}
+	}
+}
+
+type projectNames struct {
+	labels map[uuid.UUID]string
+	ids    map[string]uuid.UUID
+	names  []string
+}
+
+// The registered Git common directory is the repository itself for a
+// bare repository, and usually its .git directory for a working tree.
+// Resolve only strings. Never probe or follow a path from the request.
+func toolProjects(registered []workspace.Workspace) projectNames {
+	p := projectNames{labels: make(map[uuid.UUID]string), ids: make(map[string]uuid.UUID), names: []string{}}
+	counts := make(map[string]int)
+	for _, w := range registered {
+		path := filepath.FromSlash(w.CommonDir)
+		if filepath.Base(path) == ".git" {
+			path = filepath.Dir(path)
+		}
+		p.labels[w.ID] = path
+		counts[filepath.Base(path)]++
+	}
+	for _, w := range registered {
+		path := p.labels[w.ID]
+		name := filepath.Base(path)
+		if counts[name] > 1 {
+			name = path
+		}
+		p.labels[w.ID] = name
+		p.ids[path], p.ids[name] = w.ID, w.ID
+		p.names = append(p.names, name)
+	}
+	return p
+}
+
+func toolCoverage(src agents.ToolRightsCoverage) launcher.ToolsCoverage {
+	out := launcher.ToolsCoverage{Contexts: make([]launcher.ToolsContext, len(src.Contexts)), MoreContexts: src.MoreContexts}
+	for i, ctx := range src.Contexts {
+		out.Contexts[i] = launcher.ToolsContext(ctx)
+	}
+	return out
+}
+
+func (c *connection) listTools(a launcher.ToolsList, projects projectNames) (launcher.ToolsListResult, error) {
+	q := agents.ToolRightsList{Agent: a.Agent, AfterAgentID: a.AfterAgentID, Limit: int(a.Limit)}
+	if a.ThroughSeq != nil {
+		through := uint64(*a.ThroughSeq)
+		q.ThroughSequence = &through
+	}
+	var deciding bool
+	if a.Attempt != nil {
+		q.Attempt = a.Attempt.CommandID
+		deciding = c.host.welcomed(a.Attempt.ConnectionID)
+	}
+	page, err := c.host.composition.Service.ListToolRights(c.ctx, q)
+	if err != nil {
+		return launcher.ToolsListResult{}, err
+	}
+	out := launcher.ToolsListResult{Agents: []launcher.ToolsAgent{}, AgentUnknown: page.AgentUnknown, NextAgentID: page.NextAgentID, ThroughSeq: int64(page.ThroughSequence)}
+	if a.Attempt != nil {
+		switch {
+		case page.Applied:
+			out.AttemptState = "applied"
+		case deciding:
+			out.AttemptState = "deciding"
+		default:
+			out.AttemptState = "not_applied"
+		}
+	}
+	for _, agent := range page.Agents {
+		view := launcher.ToolsAgent{
+			AgentID: agent.AgentID, AgentName: agent.AgentName, ToolsCoverage: toolCoverage(agent.ToolRightsCoverage),
+			Rights: []launcher.ToolsRight{}, OtherOperations: append([]string{}, agent.OtherOperations...),
+		}
+		for _, row := range agent.Rights {
+			view.Rights = append(view.Rights, launcher.ToolsRight{
+				GrantID: row.GrantID, WorkspaceID: row.WorkspaceID, Project: projects.labels[row.WorkspaceID],
+				ContextID: row.ContextID, TargetContextID: row.TargetContextID, TaskID: row.TaskID,
+				Right: row.Right, PathPrefix: row.PathPrefix, Operations: row.Operations,
+				AgentWide: row.AgentWide, Derived: row.Derived, ToolsCoverage: toolCoverage(row.ToolRightsCoverage),
+			})
+		}
+		out.Agents = append(out.Agents, view)
+	}
+	return out, nil
+}
+
+func (c *connection) changeTools(id uuid.UUID, a launcher.ToolsChange, projects projectNames) (launcher.ToolsChangeResult, error) {
+	out := launcher.ToolsChangeResult{
+		AgentName: a.Agent, Right: a.Right, Project: a.Project, Projects: projects.names,
+		ToolsCoverage: launcher.ToolsCoverage{Contexts: []launcher.ToolsContext{}}, ChecksStopped: []launcher.ToolsChecksStopped{},
+	}
+	if len(projects.names) == 0 && (a.Project != "" || a.Action == "give" && a.Right != "tasks") {
+		out.Outcome = "project_required"
+		return out, nil
+	}
+	if a.Project != "" {
+		out.WorkspaceID = projects.ids[filepath.FromSlash(a.Project)]
+		if out.WorkspaceID == (uuid.UUID{}) {
+			out.Outcome = "project_unknown"
+			return out, nil
+		}
+	} else if a.Action == "give" && a.Right != "tasks" {
+		if len(projects.names) != 1 {
+			out.Outcome = "project_required"
+			return out, nil
+		}
+		out.WorkspaceID = projects.ids[projects.names[0]]
+	}
+	out.Project = projects.labels[out.WorkspaceID]
+	result, err := c.host.composition.Service.ChangeToolRights(context.Background(), agents.ToolRightsChange{
+		CommandID: id, Agent: a.Agent, Action: a.Action, Right: a.Right, WorkspaceID: out.WorkspaceID,
+	})
+	if err != nil {
+		return launcher.ToolsChangeResult{}, err
+	}
+	out.Outcome, out.AgentID = string(result.Outcome), result.AgentID
+	if result.AgentName != "" {
+		out.AgentName = result.AgentName
+	}
+	out.ColonyUpgraded, out.Replayed = result.ColonyUpgraded, result.Replayed
+	out.ToolsCoverage = toolCoverage(result.ToolRightsCoverage)
+	for _, stopped := range result.ChecksStopped {
+		out.ChecksStopped = append(out.ChecksStopped, launcher.ToolsChecksStopped{
+			WorkspaceID: stopped.WorkspaceID, Project: projects.labels[stopped.WorkspaceID], ContextID: stopped.ContextID, Title: stopped.Title,
+		})
+	}
+	return out, nil
+}

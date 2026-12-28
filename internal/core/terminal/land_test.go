@@ -73,6 +73,7 @@ func startLandWindow(t *testing.T, format Format, windows ...[]launcher.SessionR
 			}
 		})
 		c := Connection{HostID: peer.Welcome.HostID, ConnectionID: peer.Welcome.ConnectionID, Inspector: peer, Done: peer.Done(), Err: peer.Err,
+			Tools:      peer,
 			HostStatus: &launcher.HostStatusResult{State: "ready", Startup: &launcher.StartupSummary{}}}
 		for remaining := rows; len(remaining) != 0; {
 			row := remaining[0]

@@ -92,7 +92,7 @@
 // expected kinds and idempotency class. The source table also selects the
 // concrete argument and result structs. It is extendable in later drafts:
 // colony-owner operations may use a native receipt without an F7-30 bind.
-// This ticket fills only host and session rows. Here "F7" means F7-30 bind;
+// Here "owner" means colony_owner; "F7" means F7-30 bind;
 // "RAM" means host-incarnation-only idempotency; "none" means a passive call.
 // "state" means native durable-state idempotency without a receipt or F7 bind.
 //
@@ -101,6 +101,8 @@
 //	host.watch         host     no      absent         none
 //	host.shutdown      host     yes     host           RAM
 //	session.list       host     no      absent         none
+//	tools.list         owner    no      absent         none
+//	tools.change       owner    yes     absent         native receipt
 //	message.send       session  yes     context        F7
 //	turn.cancel        session  yes     continuation   F7
 //	promotion.prepare  session  no      absent         none
@@ -157,6 +159,8 @@
 //	host.watch         HostWatch          HostStatusResult
 //	host.shutdown      HostShutdown       HostStatusResult
 //	session.list       SessionList        SessionListResult
+//	tools.list         ToolsList          ToolsListResult
+//	tools.change       ToolsChange        ToolsChangeResult
 //	message.send       MessageSend        MutationResult or held:HeldResult
 //	turn.cancel        TurnCancel         MutationResult or held:HeldResult
 //	promotion.prepare  PromotionPrepare   PromotionPrepareResult
@@ -177,6 +181,21 @@
 //	validation.status  ValidationStatus   ValidationView
 //	validation.cancel  ValidationCancel   ValidationView
 //	validation.reproduce ValidationReproduce ValidationView
+//
+// tools.list and tools.change use the authenticated owner, never a session
+// binding. The list covers registered agents, not just enabled sessions. It
+// takes an optional agent name, limit 1..128, and on later pages the last
+// agent ID and through_seq. Pages stop at whole-agent frame boundaries.
+// A single agent too large to fit refuses too_large with reason agent_too_large
+// and the agent name. A changed prefix refuses stale_page. An optional
+// attempt names the original command and connection. Only then does the
+// result include attempt_state: applied for a recorded change, deciding for
+// no receipt while the connection could still submit, not_applied otherwise.
+//
+// tools.change takes give or take and read, change, checks or tasks. Project
+// names apply only to the first three. Only given and taken write receipts.
+// A replay identifies the original effect, not current coverage or a new
+// report of stopped checks. A lost reply is checked with tools.list.
 //
 // promotion.prepare returns a nonnegative context_revision, working and
 // landing_running flags, and scratch_state none, one or several. Only one has

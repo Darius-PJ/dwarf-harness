@@ -153,6 +153,19 @@ func (c *connection) sessionView(r launcher.Request) (session.Session, error) {
 	return nil, agents.ErrNotBound
 }
 
+// Sample before reading the receipt. A connection stays welcomed through
+// its last worker, so once absent it cannot submit after that read.
+func (h *Host) welcomed(id uuid.UUID) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for peer := range h.connections {
+		if peer.welcomed && peer.id == id {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *connection) dispatchSession(r launcher.Request) {
 	c.workers.Add(1)
 	go func() {
@@ -161,19 +174,9 @@ func (c *connection) dispatchSession(r launcher.Request) {
 			c.listSessions(r)
 			return
 		}
-		// Take the connection note before the ledger read. Removal follows
-		// the last worker, so absence rules out a later admission by it.
 		var deciding bool
 		if a, ok := r.Arguments.(launcher.PromotionPrepare); ok && a.Attempt != nil {
-			h := c.host
-			h.mu.Lock()
-			for peer := range h.connections {
-				if peer.welcomed && peer.id == a.Attempt.ConnectionID {
-					deciding = true
-					break
-				}
-			}
-			h.mu.Unlock()
+			deciding = c.host.welcomed(a.Attempt.ConnectionID)
 		}
 		view, err := c.sessionView(r)
 		if err != nil {

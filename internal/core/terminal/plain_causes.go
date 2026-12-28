@@ -27,7 +27,7 @@ func (r *runner) advice(m *message, code string) string {
 func plainCause(code, service string, n uint64, turn bool) string {
 	switch code {
 	case "required_authority_missing", "eligibility_held", "request_unauthorized":
-		return "This work isn't permitted. Review its grants before new work."
+		return "This work isn't permitted. /tools shows what the agent holds."
 	case "route_missing":
 		return "No model route is set. Configure one before new work."
 	case "route_revision":
@@ -179,7 +179,7 @@ func plainCause(code, service string, n uint64, turn bool) string {
 	case "checks_undeclared":
 		return "A check isn't declared. Use only declared check names."
 	case "checks_read_scope":
-		return "To run checks, an agent needs permission to read the whole workspace. Review its workspace grant."
+		return "To run checks, the agent needs the checks right, or the right to read the whole project. /tools shows what it holds."
 	case "checks_run_bound":
 		return "This turn used its check-run limit. Don't run more checks in this turn."
 	case "checks_time_bound":

@@ -43,6 +43,7 @@ DwarfHarness: Help
   /cancel                stop the running turn
   /land [Agent/Title]    land a context's change if its required checks pass
   /land cancel [Agent/Title]   ask to cancel a running landing
+  /tools [Agent]         list rights, or /tools give|take Agent RIGHT [in PROJECT]
   /service Agent         whether an agent's model service is available
   /outages               current provider outages
   /spend                 money spent and money still reserved
@@ -119,6 +120,58 @@ If the answer is lost, type `/reconnect`. This window checks the original
 request; it never resends it. Until the answer is known, `/land` and
 `/land cancel` for that context only check; `/land cancel @N` still cancels
 the landing it names. Closing the window forgets the unanswered request.
+
+### Giving and taking tools
+
+Use these commands while the host is running:
+
+```text
+/tools
+/tools Agent
+/tools give Agent RIGHT [in PROJECT]
+/tools take Agent RIGHT [in PROJECT]
+```
+
+`/tools` lists every registered agent. `/tools Scout` shows just Scout.
+Names ignore case. Each row says which contexts have the right. Brackets
+show a narrower path or only part of a right. `set up separately` lists
+other permissions; use `grant issue` with the host stopped for finer grants.
+
+- `read` lets the agent read and search files in its copy of the project.
+- `change` lets it write and edit files. It doesn't give `read`.
+- `checks` lets it run the project's configured checks.
+- `tasks` lets it inspect, start, wait on, resume, submit and cancel assigned
+  tasks. Don't name a project for `tasks`.
+
+For example, `/tools give Scout read in "Field notes"` covers the whole
+project in all of Scout's contexts, including ones created later. Use the
+repository's folder name, or its full path if names collide. Double quotes
+are optional, even with spaces. You can omit the project when giving a
+right if there's only one project. The tool is offered from the next turn.
+Capacity and spending limits don't change.
+
+`/tools take Scout read` takes away reading and searching in **every**
+project, even from finer grants. Add `in PROJECT` to limit the change to
+one project. A single grant spanning several projects can't be split this
+way. The next call is refused even during a turn; earlier work isn't undone.
+If a call is already in progress, the turn may stop with `authority_lost`
+instead of reporting a refused call.
+
+If Scout passed the right on to another agent, that agent loses access
+through Scout too, even though the reply mentions only Scout. A later
+`grant issue` can give the operation back.
+
+An older grant to read a whole project can also allow checks. The list
+marks these as `comes with reading`. Taking `read` stops those checks
+unless another grant allows them. A new `read` right doesn't give `checks`.
+
+**The first change upgrades the colony.** Older versions of dwarf-harness
+can no longer open it. Listing rights doesn't upgrade it. If a reply is
+lost, type `/reconnect` in the same window. It checks what happened without
+sending the change again.
+
+**Until landing checks are sandboxed, code an agent writes in a Git
+project runs under your account at landing.**
 
 ## Owner inspection
 

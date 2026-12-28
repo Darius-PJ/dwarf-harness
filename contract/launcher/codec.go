@@ -66,6 +66,8 @@ var operations = map[string]operation{
 	"host.watch":           operationOf[HostWatch, HostStatusResult](HostScope, NoIdempotency),
 	"host.shutdown":        operationOf[HostShutdown, HostStatusResult](HostScope, HostIncarnation, "host"),
 	"session.list":         operationOf[SessionList, SessionListResult](HostScope, NoIdempotency),
+	"tools.list":           operationOf[ToolsList, ToolsListResult](ColonyOwnerScope, NoIdempotency),
+	"tools.change":         operationOf[ToolsChange, ToolsChangeResult](ColonyOwnerScope, NativeReceipt),
 	"message.send":         operationOf[MessageSend, MutationResult](SessionScope, LauncherBind, "context"),
 	"turn.cancel":          operationOf[TurnCancel, MutationResult](SessionScope, LauncherBind, "continuation"),
 	"promotion.prepare":    operationOf[PromotionPrepare, PromotionPrepareResult](SessionScope, NoIdempotency),
@@ -405,6 +407,35 @@ func validateValue(value any) error {
 		if !slices.Contains([]string{"accepted", "too_late", "applied"}, p.Outcome) || p.View.RequestID != p.RequestID {
 			return ErrProtocol
 		}
+	case ToolsList:
+		if p.Limit < 1 || p.Limit > MaxPageRows || (p.AfterAgentID != (uuid.UUID{})) != (p.ThroughSeq != nil) || p.ThroughSeq != nil && *p.ThroughSeq < 0 {
+			return ErrProtocol
+		}
+	case ToolsListResult:
+		if len(p.Agents) > MaxPageRows || p.ThroughSeq < 0 || p.AgentUnknown && len(p.Agents) != 0 ||
+			!slices.Contains([]string{"", "applied", "deciding", "not_applied"}, p.AttemptState) {
+			return ErrProtocol
+		}
+	case ToolsAgent:
+		if !agentName(p.AgentName) {
+			return ErrProtocol
+		}
+	case ToolsCoverage:
+		if p.MoreContexts < 0 {
+			return ErrProtocol
+		}
+	case ToolsRight:
+		if !toolRight(p.Right) || len(p.Operations) == 0 {
+			return ErrProtocol
+		}
+	case ToolsChange:
+		if p.Agent == "" || p.Action != "give" && p.Action != "take" || !toolRight(p.Right) || p.Right == "tasks" && p.Project != "" {
+			return ErrProtocol
+		}
+	case ToolsChangeResult:
+		if !toolRight(p.Right) || !slices.Contains([]string{"given", "taken", "already_held", "not_held", "agent_unknown", "project_required", "project_unknown", "grant_spans_projects", "grant_limit", "too_many_grants"}, p.Outcome) {
+			return ErrProtocol
+		}
 	case SessionList:
 		if p.Limit < 1 || p.Limit > MaxPageRows || (p.AfterAgentID == (uuid.UUID{})) != (p.AfterContextID == (uuid.UUID{})) || (p.AfterAgentID != (uuid.UUID{})) != (p.ThroughSeq != nil) {
 			return ErrProtocol
@@ -576,6 +607,10 @@ func validateValue(value any) error {
 		}
 	}
 	return nil
+}
+
+func toolRight(right string) bool {
+	return right == "read" || right == "change" || right == "checks" || right == "tasks"
 }
 
 func validHolds(count int64, micros string) bool {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"uuid"
 
+	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/agents"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/credentials"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/host"
@@ -123,6 +124,8 @@ func startupFailure(err error, target setup.Target, path string) *setup.Failure 
 		}
 	case errors.As(err, &refusal):
 		code, path, fix = "review_invalid", refusal.Path, "--settings"
+	case errors.Is(err, ledger.ErrUnsupportedVersion), errors.Is(err, ledger.ErrUnsupportedToolRights):
+		code, fix = "newer_colony", "use the version that changed this colony or a newer one"
 	case errors.Is(err, ledgerstore.ErrLocked):
 		code, fix = "colony_in_use", "close the direct colony owner (setup, doctor or another Core owner)"
 	case errors.Is(err, credentials.ErrMissing):
@@ -182,6 +185,8 @@ func startupStage(stage string) string {
 	}
 }
 
+const newerColony = "This colony was changed by a newer version of dwarf-harness, so this version can't open it. Use that version or a newer one. Don't delete records."
+
 // A refused start leaves no prompt. Give a repair without copying paths,
 // credential sources or free text from the setup report.
 func startupAction(failure *host.Failure) string {
@@ -193,6 +198,8 @@ func startupAction(failure *host.Failure) string {
 	}
 	if f := failure.Refusal; f != nil {
 		switch f.Code {
+		case "newer_colony":
+			return newerColony
 		case "settings_required":
 			return "This colony needs a settings file. Start it with --settings and the file's path."
 		case "mixed_configuration":
@@ -237,6 +244,8 @@ func describeSetupFailure(f *setup.Failure) string {
 		line += fmt.Sprintf(" cause=%q", "this build runs go-test-json and python-unittest checks only")
 	}
 	switch f.Code {
+	case "newer_colony":
+		line += fmt.Sprintf(" cause=%q", newerColony)
 	case "workspace_main_checked_out":
 		line += ` cause="main is checked out in the repository or one of its worktrees"`
 	case "workspace_not_git_repository":

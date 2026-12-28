@@ -164,6 +164,78 @@ type SessionList struct {
 	Limit          int64     `json:"limit"`
 	ThroughSeq     *int64    `json:"through_seq,omitempty"`
 }
+type ToolsList struct {
+	Agent        string        `json:"agent,omitempty"`
+	AfterAgentID uuid.UUID     `json:"after_agent_id,omitzero"`
+	Limit        int64         `json:"limit"`
+	ThroughSeq   *int64        `json:"through_seq,omitempty"`
+	Attempt      *ToolsAttempt `json:"attempt,omitempty"`
+}
+type ToolsAttempt struct {
+	CommandID    uuid.UUID `json:"command_id"`
+	ConnectionID uuid.UUID `json:"connection_id"`
+}
+type ToolsListResult struct {
+	Agents       []ToolsAgent `json:"agents"`
+	AgentUnknown bool         `json:"agent_unknown"`
+	ThroughSeq   int64        `json:"through_seq"`
+	NextAgentID  uuid.UUID    `json:"next_agent_id,omitzero"`
+	AttemptState string       `json:"attempt_state,omitempty"`
+}
+type ToolsAgent struct {
+	AgentID         uuid.UUID    `json:"agent_id"`
+	AgentName       string       `json:"agent_name"`
+	Rights          []ToolsRight `json:"rights"`
+	OtherOperations []string     `json:"other_operations"`
+	ToolsCoverage
+}
+type ToolsContext struct {
+	ContextID uuid.UUID `json:"context_id"`
+	Title     string    `json:"title"`
+}
+type ToolsCoverage struct {
+	Contexts     []ToolsContext `json:"contexts"`
+	MoreContexts int            `json:"more_contexts"`
+}
+type ToolsRight struct {
+	GrantID         uuid.UUID `json:"grant_id"`
+	WorkspaceID     uuid.UUID `json:"workspace_id,omitzero"`
+	TaskID          uuid.UUID `json:"task_id,omitzero"`
+	ContextID       uuid.UUID `json:"context_id,omitzero"`
+	TargetContextID uuid.UUID `json:"target_context_id,omitzero"`
+	Right           string    `json:"right"`
+	Project         string    `json:"project,omitempty"`
+	PathPrefix      string    `json:"path_prefix,omitempty"`
+	Operations      []string  `json:"operations"`
+	AgentWide       bool      `json:"agent_wide"`
+	Derived         bool      `json:"derived"`
+	ToolsCoverage
+}
+type ToolsChange struct {
+	Agent   string `json:"agent"`
+	Action  string `json:"action"`
+	Right   string `json:"right"`
+	Project string `json:"project,omitempty"`
+}
+type ToolsChecksStopped struct {
+	WorkspaceID uuid.UUID `json:"workspace_id"`
+	Project     string    `json:"project"`
+	ContextID   uuid.UUID `json:"context_id"`
+	Title       string    `json:"title"`
+}
+type ToolsChangeResult struct {
+	Outcome        string               `json:"outcome"`
+	AgentID        uuid.UUID            `json:"agent_id,omitzero"`
+	AgentName      string               `json:"agent_name"`
+	Right          string               `json:"right"`
+	WorkspaceID    uuid.UUID            `json:"workspace_id,omitzero"`
+	Project        string               `json:"project,omitempty"`
+	ChecksStopped  []ToolsChecksStopped `json:"checks_stopped"`
+	ColonyUpgraded bool                 `json:"colony_upgraded"`
+	Projects       []string             `json:"projects"`
+	Replayed       bool                 `json:"replayed"`
+	ToolsCoverage
+}
 type SessionSnapshot struct{}
 type MessageSend struct {
 	TurnID    uuid.UUID     `json:"turn_id"`

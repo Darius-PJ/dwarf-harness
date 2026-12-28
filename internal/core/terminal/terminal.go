@@ -41,8 +41,9 @@ type Context struct {
 // loss or exit; closing a view alone never closes a shared transport.
 type Connection struct {
 	Inspector    Inspector
+	Tools        ToolOwner
 	HostID       uuid.UUID
-	ConnectionID uuid.UUID // original transport for an unanswered /land
+	ConnectionID uuid.UUID // original transport for an unanswered /land or /tools
 	Agents       []Agent
 	Done         <-chan struct{}
 	Err          func() error
@@ -116,6 +117,7 @@ type runner struct {
 	finalPrinted         map[uuid.UUID]bool // Retained across reconnects, released when Run ends.
 	cursors              map[cursorKey]eventCursor
 	promotions           map[uuid.UUID]*promotionTracking
+	unknownTools         *launcher.ToolsList
 	paused               bool
 	finals               int
 	inflight             int
@@ -297,7 +299,7 @@ func Run(ctx context.Context, cfg Config) error {
 				r.showDetails(*j.details, true, true)
 				continue
 			}
-			if !j.reconnect && j.inspection == nil && j.command.Operation != "host.shutdown" && !r.enabled(j.ids) {
+			if !j.reconnect && j.inspection == nil && !j.tools() && j.command.Operation != "host.shutdown" && !r.enabled(j.ids) {
 				r.dropLand(j)
 				r.pending = r.pending[1:]
 				continue
@@ -520,7 +522,7 @@ func (j job) mutation() bool {
 		return false
 	}
 	switch j.command.Operation {
-	case "turn.status", "context.status", "service.status", "service.outages", "validation.status", "promotion.status", "promotion.prepare":
+	case "turn.status", "context.status", "service.status", "service.outages", "validation.status", "promotion.status", "promotion.prepare", "tools.list":
 		return false
 	default:
 		return true
@@ -546,7 +548,11 @@ func (r *runner) lost(err error) {
 	r.pending = nil
 	if j := r.running; j != nil && !j.reconnect {
 		r.dropLand(*j)
-		if j.land != 0 && j.mutation() {
+		if q, ok := j.command.Arguments.(launcher.ToolsList); ok && q.Attempt != nil {
+			r.toolsLookupFailed(q.Attempt, launcher.Closed, "")
+		} else if j.tools() && j.mutation() {
+			r.lostTools(*j)
+		} else if j.land != 0 && j.mutation() {
 			r.lostLand(*j)
 		} else if j.mutation() || j.details != nil {
 			r.unsent(*j, "outcome_unknown")
@@ -1026,6 +1032,8 @@ func (r *runner) line(line string) {
 		r.turnCommand(name, rest, fields)
 	case "/land":
 		r.landLine(rest, fields)
+	case "/tools":
+		r.toolsLine(rest, fields)
 	case "/service":
 		q := session.ServiceStatus{}
 		if len(fields) != 0 {
@@ -1375,6 +1383,8 @@ func (r *runner) worker() {
 				result.Data = answer
 			} else if j.inspection != nil {
 				result.Data, err = r.inspect(j)
+			} else if j.tools() {
+				result.Data, err = j.runTools(ctx)
 			} else if j.command.Operation == "host.shutdown" {
 				err = j.connection.Shutdown(ctx, func(state string) {
 					r.post(j.connection, func() {
@@ -1466,6 +1476,9 @@ func (r *runner) reconnected(answer reconnectAnswer, err error) {
 		r.cause(lineIDs{}, "selection_unavailable", "")
 	}
 	r.resumeLandings()
+	if r.unknownTools != nil {
+		r.pending = slices.Insert(r.pending, 0, toolsListJob(*r.unknownTools))
+	}
 	for turn, t := range r.turns {
 		if r.cfg.Format == Plain {
 			r.speak(t, true)
@@ -1590,6 +1603,10 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 	}
 	if j.reconnect {
 		r.reconnected(result.Data.(reconnectAnswer), err)
+		return
+	}
+	if j.tools() {
+		r.toolsResult(j, result, err)
 		return
 	}
 	operation := j.command.Operation
