@@ -1053,6 +1053,10 @@ const (
 	directoryPrivateChange
 	directoryFolderIntent
 	directoryFolderResult
+	directoryWorkspace
+	// Key by source sequence. The link names the creation command; retain
+	// only the description digest and byte count, never the body.
+	directoryTaskDescription
 )
 
 type directoryKey struct {
@@ -1234,6 +1238,20 @@ func (d *commandDirectory) advance(c ledger.Commit, generation uint64) {
 			v, err = ledger.DecodeCommand(r.Payload)
 			key = directoryKey{kind: directoryCommand, id: v.CommandID}
 			row.digest = v.SubmissionSHA256
+		case ledger.TypeWorkspaceRegistered:
+			// This family need not be consumed. A malformed registration
+			// poisons every workspace search, but not the other directories.
+			key = directoryKey{kind: directoryWorkspace}
+			if p, decodeErr := ledger.DecodeWorkspaceRegistered(r.Payload); decodeErr == nil {
+				key.id = p.WorkspaceID
+			}
+		case ledger.TypeRuntimeTaskChanged:
+			var task ledger.RuntimeTaskChanged
+			task, err = ledger.DecodeRuntimeTaskChanged(r.Payload)
+			if err == nil && r.TypeVersion == 1 && task.Action == "create" && len(r.BodyRefs) == 1 && r.BodyRefs[0] == task.Description.SHA256 {
+				key = directoryKey{kind: directoryTaskDescription, version: int64(r.Seq)}
+				row.link, row.digest, row.linkSequence = r.OperationID, task.Description.SHA256, uint64(task.Description.Bytes)
+			}
 		case ledger.TypePrivateRevision, ledger.TypePrivateScopedRevision, ledger.TypePrivateTurnRevision:
 			rev, err := privateRevisionRecord(r)
 			if err != nil {
@@ -1460,6 +1478,21 @@ func (h *historyIndex) membership(key directoryKey, through uint64) (directoryRo
 		return directoryRow{}, false, false
 	}
 	return row, true, true
+}
+
+// A replay-accepted task creation is neither mid-turn nor validation output.
+// Require its operation to select just that commit: a later foreign command
+// can reuse the ID, in which case findCommand must still see the duplicate.
+func (h *historyIndex) taskDescription(ref ledger.ArtifactRef, through uint64) bool {
+	if ref.SourceSequence <= 0 || ref.Bytes < 0 {
+		return false
+	}
+	row, found, known := h.membership(directoryKey{kind: directoryTaskDescription, version: ref.SourceSequence}, through)
+	if !known || !found || row.sequence != uint64(ref.SourceSequence) || row.digest != ref.SHA256 || row.linkSequence != uint64(ref.Bytes) || !validID(row.link) {
+		return false
+	}
+	commands, hit, err := h.occurrences(directoryKey{kind: directoryCommand, id: row.link}, 0, through)
+	return hit && err == nil && len(commands) == 1 && commands[0].first == row.first && commands[0].last == row.last
 }
 
 func (d *commandDirectory) validRow(key directoryKey, row directoryRow) bool {

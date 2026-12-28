@@ -149,11 +149,14 @@ func (s *Service) canInspectTask(ctx context.Context, reads *historyReadSet, ori
 // first task resource the caller may inspect, and only a resource naming that
 // task loads the task.
 func (s *Service) artifactAuthority(ctx context.Context, reads *historyReadSet, origin ledger.Origin, artifact ledger.ArtifactRef, selected uuid.UUID, through uint64, sources map[int64]ledger.Record) ([]grantRules, error) {
-	if err := s.midTurnArtifactAuthority(ctx, reads, artifact, through); err != nil {
-		return nil, err
-	}
-	if err := s.validationArtifactAuthority(ctx, reads, origin, artifact, through); err != nil {
-		return nil, err
+	description := sources == nil && s.replayTaskDescription(ctx, reads, artifact, through)
+	if !description {
+		if err := s.midTurnArtifactAuthority(ctx, reads, artifact, through); err != nil {
+			return nil, err
+		}
+		if err := s.validationArtifactAuthority(ctx, reads, origin, artifact, through); err != nil {
+			return nil, err
+		}
 	}
 	var definition ledger.RuntimeTaskChanged // zero TaskID: the source names no task
 	resolved := false
@@ -191,6 +194,13 @@ func (s *Service) artifactAuthority(ctx context.Context, reads *historyReadSet, 
 			}
 			if err != nil {
 				return nil, err
+			}
+			// Only the creating sequence ties the authorized task to this
+			// source. Two tasks can have identical description bytes.
+			if !resolved && description {
+				if task, ok := s.p.tasks[resource.TaskID]; ok && listDescription(task) == artifact {
+					definition, resolved = task.record, true
+				}
 			}
 			if !resolved {
 				resolved = true

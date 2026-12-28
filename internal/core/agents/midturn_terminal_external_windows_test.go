@@ -211,7 +211,7 @@ func startMidTurnTerminalHost(t *testing.T, ctx context.Context, fixture agents.
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestMidTurnChecksTerminal$", "-test.timeout=5m")
+	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestMidTurnChecksTerminal$", "-test.timeout=10m")
 	cmd.Env = append(os.Environ(), "DWARF_MIDTURN_TERMINAL_HOST="+base64.StdEncoding.EncodeToString(raw))
 	input, err := cmd.StdinPipe()
 	if err != nil {

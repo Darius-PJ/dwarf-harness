@@ -406,7 +406,16 @@ func (s *Service) sourceRecord(ctx context.Context, reads *historyReadSet, seque
 	return source, found, err
 }
 
+// Nil reads marks synchronous reduction. Live preflight must still suspend
+// and recheck authority on a cold source.
+func (s *Service) replayTaskDescription(ctx context.Context, reads *historyReadSet, artifact ledger.ArtifactRef, through uint64) bool {
+	return reads == nil && through == s.p.through && ctx.Err() == nil && s.history.taskDescription(artifact, through)
+}
+
 func (s *Service) verifyArtifactSource(ctx context.Context, reads *historyReadSet, artifact ledger.ArtifactRef, through uint64) error {
+	if s.replayTaskDescription(ctx, reads, artifact, through) {
+		return nil
+	}
 	source, found, err := s.sourceRecord(ctx, reads, artifact.SourceSequence, through)
 	if err != nil {
 		return err
@@ -436,6 +445,11 @@ func (s *Service) registeredResource(ctx context.Context, reads *historyReadSet,
 		}
 		if err := ctx.Err(); err != nil {
 			return false, err
+		}
+		if _, malformed, known := s.history.membership(directoryKey{kind: directoryWorkspace}, through); known && !malformed {
+			if _, found, known := s.history.membership(directoryKey{kind: directoryWorkspace, id: resource.WorkspaceID}, through); known {
+				return found, nil
+			}
 		}
 		key := historyKey{kind: historyWorkspace, id: resource.WorkspaceID}
 		if e, hit := s.history.get(key, 0, through); hit {

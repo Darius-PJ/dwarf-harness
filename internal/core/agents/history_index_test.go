@@ -968,6 +968,84 @@ func TestHistoryIndexWitnessIdentity(t *testing.T) {
 
 func TestHistoryIndexDescriptionWitness(t *testing.T) {
 	t.Parallel()
+	t.Run("cold_after_midturn", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		f, _ := midTurnGoldenFixture(t)
+		var err error
+		f.service, _, err = Open(ctx, f.store, f.root, DefaultLimits())
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := f.service
+		view, err := s.TaskStatus(ctx, TaskLookup{TaskID: uuid.MustParse("019a1300-0000-7000-8000-000000000300")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		origin := view.Task.Creator
+		b := bindingOf(origin)
+		body, err := s.ReadArtifact(ctx, b, ArtifactLookup{Artifact: view.DescriptionRef, MaxBytes: view.DescriptionRef.Bytes})
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := TaskCreation{CommandID: privateID(303), TaskID: privateID(304), Description: body, AcceptanceSHA256: view.Task.AcceptanceSHA256, Audience: view.Task.Audience}
+		if _, err := s.CreateTask(ctx, b, other); err != nil {
+			t.Fatal(err)
+		}
+		sibling, err := s.TaskStatus(ctx, TaskLookup{TaskID: other.TaskID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		grant := GrantSpec{GrantID: privateID(301), Grantee: b, Operations: []string{"task.inspect"}, Resources: []ledger.Resource{{Kind: "task", TaskID: view.Task.TaskID}}, DataClass: "task", Recipients: []Binding{b}, Limits: scopedCapacity(), Lifetime: "until_revoked"}
+		issueScopedRoot(t, s, b, 302, grant)
+		through := f.store.Durable()
+		plan := func(ref ledger.ArtifactRef) error {
+			var g scopedGroup
+			g.receipt.Submission = ledger.ScopedSubmission{
+				Actor: "agent", Operation: "artifact.read", Origin: origin, GrantID: grant.GrantID,
+				Target:    ledger.Resource{Kind: "artifact", Artifact: ref},
+				Arguments: ledger.ArtifactReadArguments{Artifact: ref, MaxBytes: ref.Bytes},
+			}
+			g.usage = &ledger.RuntimeLocalUsed{Artifact: &ref, Bytes: ref.Bytes}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			_, _, _, err := s.planScopedPrivate(ctx, nil, &g, through+1)
+			return err
+		}
+		if err := plan(sibling.DescriptionRef); !errors.Is(err, ErrDenied) {
+			t.Fatalf("grant for another task with identical bytes: %v", err)
+		}
+		var prefixes, commands int
+		s.deps.beforeRangeRead = func(after, through uint64) {
+			if after == 0 {
+				prefixes++
+			} else {
+				commands++
+			}
+		}
+		damageHistoryCache(s, "evicted")
+		if err := plan(view.DescriptionRef); err != nil {
+			t.Fatal(err)
+		}
+		if prefixes != 0 || commands != 0 {
+			t.Fatalf("cold task description reread %d prefixes and %d command ranges", prefixes, commands)
+		}
+		damageHistoryCache(s, "evicted")
+		subject := ledger.SubjectRef{Kind: "artifact", Artifact: view.DescriptionRef}
+		s.mu.Lock()
+		err = s.subjectAuthorized(ctx, nil, "agent", origin, &subject, through)
+		s.mu.Unlock()
+		if err != nil || prefixes != 0 || commands != 0 {
+			t.Fatalf("cold task subject reread %d prefixes and %d command ranges: %v", prefixes, commands, err)
+		}
+		damageCommandDirectory(s, "row")
+		if err := plan(view.DescriptionRef); err != nil {
+			t.Fatal(err)
+		}
+		if prefixes == 0 {
+			t.Fatal("damaged description accepted without checking the ledger")
+		}
+	})
 	ctx := context.Background()
 	f, q := liveReviewFixture(t)
 	q.Binding.Reviewer = reviewOwnerPrincipal()
@@ -1434,6 +1512,10 @@ func TestHistoryIndexWorkspaceRegistration(t *testing.T) {
 			if _, err := f.service.CapacityStatus(ctx, CapacityLookup{Scope: ledger.ScopeKey{Kind: "colony"}}); err != nil {
 				t.Fatal(err)
 			}
+			if mode != "evicted" {
+				// Exercise the original registration cache on a directory miss.
+				damageCommandDirectory(f.service, "missing")
+			}
 			if found, err := query(resource, registered.Last); err != nil || !found {
 				t.Fatalf("accepted registration retained absence: %v %v", found, err)
 			}
@@ -1449,9 +1531,15 @@ func TestHistoryIndexWorkspaceRegistration(t *testing.T) {
 			} else {
 				damageHistoryCache(f.service, mode)
 			}
+			if mode == "evicted" {
+				f.service.deps.beforeRangeRead = func(after, through uint64) {
+					t.Errorf("cold workspace registration reread (%d, %d]", after, through)
+				}
+			}
 			if found, err := query(resource, registered.Last); err != nil || !found {
 				t.Fatalf("registration lost after %s: %v %v", mode, found, err)
 			}
+			f.service.deps.beforeRangeRead = nil
 			cancelled, cancel := context.WithCancel(ctx)
 			cancel()
 			f.service.mu.Lock()
@@ -2652,7 +2740,7 @@ func testColdWorkspace(t *testing.T) {
 	if _, err := agent.StartTurn(ctx, start); err != nil {
 		t.Fatal(err)
 	}
-	damageHistoryCache(f.service, "evicted")
+	damageCommandDirectory(f.service, "row")
 	arrived, release := stopColdHistory(f.service, needWorkspace)
 	defer release()
 	type answer struct {
