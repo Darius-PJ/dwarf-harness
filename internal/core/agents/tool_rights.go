@@ -75,7 +75,7 @@ func decodeToolRightsFamily(d []ledger.Draft, first uint64) (*toolRightsGroup, e
 	sub := receipt.Submission
 	if p := g.issue; p != nil {
 		kind, operations, _ := ledger.ToolRightsBundle(sub.Right)
-		if sub.Action != "give" || p.AuthorityVersion != receipt.AuthorityVersion || p.Grantee.AgentID != sub.AgentID || p.Region.Kind != kind || p.Region.WorkspaceID != sub.WorkspaceID || !slices.Equal(p.Operations, operations) {
+		if sub.Action != "give" || p.AuthorityVersion != receipt.AuthorityVersion || p.Grantee.AgentID != sub.AgentID || p.Region.Kind != kind || p.Region.WorkspaceID != sub.WorkspaceID || p.Region.Folder != sub.Folder || !slices.Equal(p.Operations, operations) {
 			return bad("tool rights give")
 		}
 	} else if sub.Action != "take" || g.take.AuthorityVersion != receipt.AuthorityVersion || g.take.AgentID != sub.AgentID {
@@ -107,6 +107,9 @@ func (s *Service) planToolRights(ctx context.Context, reads *historyReadSet, g *
 		}
 	}
 	if g.issue != nil {
+		if known, ok := s.p.folders[sub.Folder.FolderID]; ok && known != sub.Folder {
+			return nil, ErrInvalid
+		}
 		if _, found, err := s.loadGrant(ctx, reads, g.issue.GrantID, through); err != nil {
 			return nil, err
 		} else if found {
@@ -150,6 +153,12 @@ func (p *projection) installToolRights(g *toolRightsGroup, next []grantState) {
 	p.noteColonyUpgrade(g.first)
 	p.authority = g.receipt.AuthorityVersion
 	if g.issue != nil {
+		if folder := g.issue.Region.Folder; folder.FolderID != (uuid.UUID{}) {
+			p.folders[folder.FolderID] = folder
+			if p.firstFolderUpgrade == 0 {
+				p.firstFolderUpgrade = g.first
+			}
+		}
 		id := g.issue.GrantID
 		p.book.accounts[ledger.ScopeKey{Kind: "grant", ID: id}] = budgetAccount{version: 1, configured: true, limits: next[0].limits()}
 		// Widen before publishHistory advances coverage; never repair an
@@ -215,7 +224,7 @@ func heldBundle(chain []grantRules, bundle []string) []string {
 // commit. Refusals and already-satisfied requests never claim a command ID.
 func (s *Service) toolRightsEffect(ctx context.Context, reads *historyReadSet, origin ledger.Origin, sub ledger.ToolRightsSubmission, grantID uuid.UUID) (paidEncoding, ToolRightsOutcome, error) {
 	kind, bundle, _ := ledger.ToolRightsBundle(sub.Right)
-	region := ledger.ToolRightsRegion{Kind: kind, WorkspaceID: sub.WorkspaceID}
+	region := ledger.ToolRightsRegion{Kind: kind, WorkspaceID: sub.WorkspaceID, Folder: sub.Folder}
 	var masks []ledger.ToolRightsMask
 	for id, grant := range s.p.grants {
 		if grant.grantee().AgentID != sub.AgentID || grant.revoked {
@@ -236,6 +245,11 @@ func (s *Service) toolRightsEffect(ctx context.Context, reads *historyReadSet, o
 			if len(operations) == len(bundle) {
 				return nil, ToolsAlreadyHeld, nil
 			}
+			continue
+		}
+		// A replacement can have the very same path but a different ID.
+		// Mask every such grant, not just the selector's identity.
+		if sub.Folder.Path != "" && !strings.EqualFold(chain[0].region.Folder.Path, sub.Folder.Path) {
 			continue
 		}
 		matches, spans := toolProjectScope(chain[0], sub)
@@ -304,15 +318,17 @@ func (s *Service) ChangeToolRights(ctx context.Context, request ToolRightsChange
 	defer s.active.Done()
 	reads := &historyReadSet{}
 	grantID := uuid.NewV7()
+	var inspected *folderInspection
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for attempt := 1; ; attempt++ {
+	for attempt := 1; ; {
+		var inspect bool
 		var drafts []ledger.Draft
 		var result ToolRightsResult
 		var group *toolRightsGroup
 		var checks []toolCheck
 		err := s.prepareHistoryLocked(ctx, reads, nil, true, func(reads *historyReadSet) error {
-			drafts, group, checks = nil, nil, nil
+			drafts, group, checks, inspect = nil, nil, nil, false
 			result = ToolRightsResult{Right: request.Right, WorkspaceID: request.WorkspaceID}
 			match, err := s.findCommand(ctx, reads, request.CommandID, 0, s.p.through)
 			if err != nil {
@@ -329,12 +345,27 @@ func (s *Service) ChangeToolRights(ctx context.Context, request ToolRightsChange
 			result.AgentID, result.AgentName = origin.AgentID, s.p.agents[origin.AgentID].directory
 			sub := ledger.ToolRightsSubmission{Schema: 15, Actor: "owner", AgentID: origin.AgentID, Action: request.Action, Right: request.Right, WorkspaceID: request.WorkspaceID}
 			if match.found {
-				if match.rights == nil || match.rights.receipt.Submission != sub {
+				if match.rights == nil || !sameToolRequest(match.rights.receipt.Submission, sub, request.FolderPath) {
 					return ErrCommandMismatch
 				}
 				result.Replayed = true
 				s.toolRightsResult(&result, match.rights)
 				return nil
+			}
+			kind, _, _ := ledger.ToolRightsBundle(sub.Right)
+			if kind == "folder" {
+				if sub.WorkspaceID != (uuid.UUID{}) || sub.Action != "give" && sub.Action != "take" {
+					return ErrInvalid
+				}
+				if sub.Action == "give" && inspected == nil {
+					inspect = true
+					return nil
+				}
+				if err := s.selectFolder(ctx, reads, origin, &sub, request.FolderPath, inspected, &result); err != nil || result.Outcome != "" {
+					return err
+				}
+			} else if request.FolderPath != "" {
+				return ErrInvalid
 			}
 			digest, err := sub.Digest()
 			if err != nil {
@@ -392,6 +423,14 @@ func (s *Service) ChangeToolRights(ctx context.Context, request ToolRightsChange
 		if err != nil {
 			return ToolRightsResult{}, err
 		}
+		if inspect {
+			// Resolve once, after the lost-reply lookup. Re-enter the whole
+			// decision at the current prefix, including command and ID checks.
+			s.mu.Unlock()
+			inspected = s.inspectFolder(request.FolderPath)
+			s.mu.Lock()
+			continue
+		}
 		if drafts == nil {
 			return result, nil
 		}
@@ -400,6 +439,7 @@ func (s *Service) ChangeToolRights(ctx context.Context, request ToolRightsChange
 			if attempt == tailAttempts {
 				return ToolRightsResult{}, &BusyError{Reason: "ledger_tail"}
 			}
+			attempt++
 			continue
 		}
 		if err != nil {

@@ -496,9 +496,13 @@ func (r *loopRuntime) otherWork(t *loopTurn) []string {
 // never the readiness of a target; every invocation still needs authority.
 func (s *Service) offerTools(ctx context.Context, ids submissionIDs, ws *workspace.Service, request *providers.Request) error {
 	var given map[uuid.UUID]map[string]bool
+	var folders map[uuid.UUID]map[string]bool
+	var labels map[uuid.UUID]string
 	held, err := queryHistory(ctx, s, &ids, func(reads *historyReadSet) (map[string]bool, error) {
 		given = make(map[uuid.UUID]map[string]bool)
+		folders = make(map[uuid.UUID]map[string]bool)
 		origin := originOf(ids)
+		labels = s.p.folderLabels(origin.AgentID)
 		held := make(map[string]bool)
 		for _, id := range s.ownGrantIDs(origin) {
 			chain, err := s.currentChain(ctx, reads, origin, id, s.p.through)
@@ -514,13 +518,16 @@ func (s *Service) offerTools(ctx context.Context, ids submissionIDs, ws *workspa
 					continue
 				}
 				held[op] = true
-				if leaf.region.Kind == "workspace" {
-					id := leaf.region.WorkspaceID
-					if given[id] == nil {
-						given[id] = make(map[string]bool)
-					}
-					given[id][op] = true
+				dest, id := given, leaf.region.WorkspaceID
+				if leaf.region.Kind == "folder" {
+					dest, id = folders, leaf.region.Folder.FolderID
+				} else if leaf.region.Kind != "workspace" {
+					continue
 				}
+				if dest[id] == nil {
+					dest[id] = make(map[string]bool)
+				}
+				dest[id][op] = true
 			}
 			if chainHolds(chain, "checks.run") {
 				held["checks.run"] = true
@@ -551,6 +558,12 @@ func (s *Service) offerTools(ctx context.Context, ids submissionIDs, ws *workspa
 					projects[op] = append(projects[op], entry)
 				}
 			}
+		}
+	}
+	for _, id := range sortedFolderIDs(labels) {
+		entry := string(modelJSON(labels[id])) + " = workspace_id " + id.String()
+		for op := range folders[id] {
+			projects[op] = append(projects[op], entry)
 		}
 	}
 	request.Tools, request.ToolChoice = offeredDefinitions(held, projects), nil

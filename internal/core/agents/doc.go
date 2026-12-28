@@ -380,8 +380,8 @@
 // authority; an unfamiliar lifetime grants nothing.
 //
 // ChangeToolRights gives an owner root to all current and future contexts
-// of one registered agent. It covers only the caller's own workspace or
-// currently assigned task. The root cannot delegate and adds no ceiling of
+// of one registered agent. It covers the caller's own workspace, currently
+// assigned task or a given folder. The root cannot delegate and adds no ceiling of
 // its own. Taking a right masks operations by grant ID through every chain;
 // it changes neither the issued definition nor prior usage or reservations.
 // It affects subsequent calls, dispatch and disclosure, including in a
@@ -391,6 +391,13 @@
 // vocabulary also stops replay, with the effect judged before its receipt.
 // ListToolRights reports current holdings and optional command presence
 // at a single prefix, not readiness to run.
+//
+// An ordinary folder is identified by its resolved path, volume and file ID.
+// The folder table outlives grants. Takes match recorded paths without opening
+// them. Reads and searches are passive: no workspace, scratch or local units.
+// Core checks the folder grant before start and disclosure. Native inspection
+// and access run outside Core locks, with current repository exclusions.
+// Folder change rights can be held but no changing tool runs; replay stops at a folder change record.
 //
 // Task mutations compare the task version and, after assignment, its assignment
 // ID and generation. Reassignment requires a fresh work context and clears the

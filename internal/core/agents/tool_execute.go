@@ -26,7 +26,7 @@ type loopToolEnvelope struct {
 func loopNativeOperation(operation string) bool {
 	return operation == "checks.run" || strings.HasPrefix(operation, "file.") || strings.HasPrefix(operation, "task.") && operation != "task.inspect" && operation != "task.list" || operation == "private.read" || operation == "private.write" || operation == "artifact.read"
 }
-func (r *loopRuntime) passiveGrant(t *loopTurn, operation string) (uuid.UUID, error) {
+func (r *loopRuntime) passiveGrant(t *loopTurn, inv *loopInvocation) (uuid.UUID, error) {
 	s := r.service
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -35,7 +35,13 @@ func (r *loopRuntime) passiveGrant(t *loopTurn, operation string) (uuid.UUID, er
 	err := s.prepareHistoryLocked(t.ctx, &historyReadSet{}, &bound, true, func(reads *historyReadSet) error {
 		grant = uuid.UUID{}
 		for _, id := range s.ownGrantIDs(t.origin) {
-			if err := s.loopPassiveAuthority(t.ctx, reads, t.origin, ledger.RuntimeToolStarted{Operation: operation, GrantID: id}, s.p.through); err == nil {
+			var err error
+			if inv.folder.FolderID != (uuid.UUID{}) {
+				err = s.authorizeFolder(t.ctx, reads, t.origin, id, inv.normalized.Operation, inv.folder.FolderID, s.p.through)
+			} else {
+				err = s.loopPassiveAuthority(t.ctx, reads, t.origin, ledger.RuntimeToolStarted{Operation: inv.normalized.Operation, GrantID: id}, s.p.through)
+			}
+			if err == nil {
 				grant = id
 				return nil
 			} else if !errors.Is(err, ErrDenied) {
@@ -50,8 +56,8 @@ func (r *loopRuntime) toolAuthority(t *loopTurn, inv *loopInvocation) error {
 	if inv.normalized.Operation == "checks.run" {
 		return r.service.midTurnToolAuthority(t, inv)
 	}
-	if inv.normalized.Operation == "tools.discover" || inv.normalized.Operation == "task.list" {
-		grant, err := r.passiveGrant(t, inv.normalized.Operation)
+	if inv.normalized.Operation == "tools.discover" || inv.normalized.Operation == "task.list" || inv.folder.FolderID != (uuid.UUID{}) {
+		grant, err := r.passiveGrant(t, inv)
 		inv.grant = grant
 		return err
 	}
@@ -97,7 +103,7 @@ func (r *loopRuntime) tool(t *loopTurn) error {
 	if inv.correction != nil && (inv.correction.Code == "unrecognized" || inv.name == "tools_invoke_v1" && inv.correction.Field == "tool_path") {
 		denied = true
 	}
-	if inv.started == nil {
+	for inv.started == nil {
 		if err := r.eligibilityBoundary(t); err != nil {
 			return err
 		}
@@ -109,7 +115,7 @@ func (r *loopRuntime) tool(t *loopTurn) error {
 				denied = true
 			}
 		}
-		if inv.correction == nil {
+		if inv.correction == nil && !denied {
 			if err := r.toolAuthority(t, inv); err != nil {
 				if loopBusy(err) {
 					return err
@@ -162,6 +168,12 @@ func (r *loopRuntime) tool(t *loopTurn) error {
 		}
 		start := ledger.RuntimeToolStarted{ToolID: inv.id, ParentTurnID: t.id, AttemptID: inv.attempt, ProviderCallID: inv.callID, ToolName: name, ToolSchema: 1, RequestObject: ref, RequestSHA256: ref.SHA256, Operation: operation, Target: target, GrantID: grant, EffectCommandID: effect}
 		g, err := r.service.commitLoop(t.ctx, uuid.NewV7(), ledger.LoopSubmission{Schema: 6, Actor: "agent", Origin: t.origin, TurnID: t.id, Operation: "tool.begin", Arguments: ledger.LoopToolBeginArguments(start)}, nil)
+		if !denied && inv.folder.FolderID != (uuid.UUID{}) && errors.Is(err, ErrDenied) {
+			// The grant was taken between selection and the start's commit.
+			// Only the unrecognized form may now be recorded.
+			denied = true
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -199,6 +211,8 @@ func (r *loopRuntime) tool(t *loopTurn) error {
 			}
 			if inv.normalized.Operation == "checks.run" {
 				data, receipt, err = r.checks(t, inv)
+			} else if inv.folder.FolderID != (uuid.UUID{}) {
+				data, correction, err = r.readFolder(t, inv)
 			} else if strings.HasPrefix(inv.normalized.Operation, "file.") {
 				data, receipt, err = r.file(t, inv)
 			} else {
@@ -214,6 +228,9 @@ func (r *loopRuntime) tool(t *loopTurn) error {
 			if err != nil {
 				executed.outcome = loopToolError(err)
 				executed.correction = &modelToolCorrection{Code: executed.outcome}
+				if correction != nil {
+					executed.outcome, executed.correction = correction.Code, correction
+				}
 				var scratchRefusal *fileScratchRefusal
 				if errors.As(err, &scratchRefusal) {
 					executed.outcome = scratchRefusal.outcome
@@ -239,7 +256,7 @@ func (r *loopRuntime) tool(t *loopTurn) error {
 		data, receipt, outcome, correction = inv.executed.data, inv.executed.receipt, inv.executed.outcome, inv.executed.correction
 		// Native effects and reads already checked their own authority. This
 		// final gate also covers unlocked result formatting/catalogue disclosure.
-		if outcome == "ok" {
+		if outcome == "ok" || correction != nil && correction.Folder != nil {
 			if e := r.recheckTool(t, inv); e != nil {
 				data = nil
 				outcome, correction = "denied", &modelToolCorrection{Code: "denied"}
@@ -345,6 +362,9 @@ func (r *loopRuntime) toolResultAuthority(ctx context.Context, t *loopTurn, inv 
 	defer s.mu.Unlock()
 	bound := submissionIDs{t.origin.AgentID, t.origin.SessionID, t.origin.ContextID}
 	return s.prepareHistoryLocked(ctx, &historyReadSet{}, &bound, true, func(reads *historyReadSet) error {
+		if inv.folder.FolderID != (uuid.UUID{}) {
+			return s.authorizeFolder(ctx, reads, t.origin, inv.grant, inv.normalized.Operation, inv.folder.FolderID, s.p.through)
+		}
 		if inv.normalized.Operation == "artifact.read" {
 			_, err := s.artifactAuthority(ctx, reads, t.origin, inv.normalized.Target.Artifact, inv.grant, s.p.through, nil)
 			return err
@@ -366,8 +386,16 @@ func (r *loopRuntime) recordToolResult(t *loopTurn, inv *loopInvocation, outcome
 	}
 	raw := modelJSON(value)
 	if int64(len(raw)) > t.policy.MaxResultBytes {
-		outcome = "too_large"
-		correction = &modelToolCorrection{Code: outcome}
+		if correction != nil && correction.Folder != nil {
+			// Even an escaped path alone may exceed the turn's bound.
+			correction = &modelToolCorrection{Code: outcome, Folder: &folderFailure{Cause: correction.Folder.Cause}}
+		} else {
+			outcome = "too_large"
+			correction = &modelToolCorrection{Code: outcome}
+			if inv.normalized.Operation == "folder.read" {
+				correction.Folder = &folderFailure{Cause: "folder_not_text"}
+			}
+		}
 		value = loopToolEnvelope{Schema: 1, ToolID: id, Status: "error", Error: correction}
 		raw = modelJSON(value)
 	}
@@ -380,7 +408,7 @@ func (r *loopRuntime) recordToolResult(t *loopTurn, inv *loopInvocation, outcome
 	if correction != nil {
 		fixed.Error.Code = correction.Code
 	}
-	if correction != nil && correction.Field == "" && correction.Allowed == "" && loopMetadata(fixed) {
+	if correction != nil && correction.Folder == nil && correction.Field == "" && correction.Allowed == "" && loopMetadata(fixed) {
 		raw = modelJSON(fixed)
 		ref, err = r.service.publishLoopMetadata(context.Background(), t.origin, t.credential, fixed)
 	} else {
@@ -400,7 +428,7 @@ func (r *loopRuntime) recordToolResult(t *loopTurn, inv *loopInvocation, outcome
 	if err != nil {
 		return nil, err
 	}
-	if correction == nil && outcome == "ok" || correction != nil && correction.Allowed != "" && inv.normalized.Operation == "checks.run" {
+	if correction == nil && outcome == "ok" || correction != nil && (correction.Folder != nil || correction.Allowed != "" && inv.normalized.Operation == "checks.run") {
 		if e := r.toolResultAuthority(context.Background(), t, inv); e != nil {
 			outcome = "denied"
 			fixed := loopRefusal{Schema: 1, ToolID: id, Status: "error", Error: loopFixedError{Code: outcome}}

@@ -17,6 +17,18 @@ var (
 	ErrServicePageStale = errors.New("agents: service outage page is stale")
 )
 
+// FolderNotice is an owner view. FolderPath never goes to the provider.
+type FolderNotice struct {
+	ToolID     uuid.UUID `json:"tool_id"`
+	Operation  string    `json:"operation"`
+	Outcome    string    `json:"outcome"`
+	FolderID   uuid.UUID `json:"folder_id"`
+	Folder     string    `json:"folder"`
+	FolderPath string    `json:"folder_path"`
+	Path       string    `json:"path"`
+	Cause      string    `json:"cause,omitempty"`
+}
+
 // ChecksCause contains only Core-selected tokens and validated identities;
 // diagnostic output and native errors never enter the owner notice channel.
 type ChecksCause struct {

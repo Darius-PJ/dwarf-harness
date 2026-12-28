@@ -77,7 +77,7 @@ func (s *Service) authorize(ctx context.Context, reads *historyReadSet, origin l
 	if err != nil {
 		return nil, err
 	}
-	if len(targets) == 0 {
+	if len(targets) == 0 || chain[0].region.Kind == "folder" {
 		return nil, ErrDenied
 	}
 	request := authorityRequest{grant: grant, origin: bindingOf(origin), operation: operation, dataClass: resourceClass(targets[0].Kind), targets: targets, recipients: recipients, bytes: size, task: chain[0].task}
@@ -85,15 +85,36 @@ func (s *Service) authorize(ctx context.Context, reads *historyReadSet, origin l
 		return nil, ErrDenied
 	}
 	if operation != "private.read" && operation != "context.inspect" && operation != "turn.inspect" {
-		task, bound, err := s.contextTask(ctx, reads, origin, through)
-		if err != nil {
+		if err := s.checkBoundTask(ctx, reads, origin, through); err != nil {
 			return nil, err
-		}
-		if bound && (task.record.Assignment == nil || task.record.Assignment.Assignee.ContextID != origin.ContextID) {
-			return nil, ErrDenied
 		}
 	}
 	return chain, nil
+}
+
+func (s *Service) checkBoundTask(ctx context.Context, reads *historyReadSet, origin ledger.Origin, through uint64) error {
+	task, bound, err := s.contextTask(ctx, reads, origin, through)
+	if err != nil {
+		return err
+	}
+	if bound && (task.record.Assignment == nil || task.record.Assignment.Assignee.ContextID != origin.ContextID) {
+		return ErrDenied
+	}
+	return nil
+}
+
+// A folder is never a workspace resource. One live chain must name this
+// folder and still hold this operation for the calling context.
+func (s *Service) authorizeFolder(ctx context.Context, reads *historyReadSet, origin ledger.Origin, grant uuid.UUID, operation string, folder uuid.UUID, through uint64) error {
+	chain, err := s.currentChain(ctx, reads, origin, grant, through)
+	if err != nil {
+		return err
+	}
+	region := chain[0].region
+	if region.Kind != "folder" || region.Folder.FolderID != folder || !chainHolds(chain, operation) {
+		return ErrDenied
+	}
+	return s.checkBoundTask(ctx, reads, origin, through)
 }
 
 func chainScopes(origin ledger.Origin, chain []grantRules) ([]ledger.ScopeKey, error) {

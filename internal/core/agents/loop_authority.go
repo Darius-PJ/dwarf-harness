@@ -12,6 +12,15 @@ import (
 )
 
 func (s *Service) loopPassiveAuthority(ctx context.Context, reads *historyReadSet, origin ledger.Origin, start ledger.RuntimeToolStarted, through uint64) error {
+	if start.Operation == "folder.read" || start.Operation == "folder.search" {
+		// The passive record carries the selected grant, not a resource.
+		// Only the producer has the request and checks its ID against this grant.
+		grant := s.p.grants[start.GrantID].agentGrant
+		if grant == nil {
+			return ErrDenied
+		}
+		return s.authorizeFolder(ctx, reads, origin, start.GrantID, start.Operation, grant.Region.Folder.FolderID, through)
+	}
 	if start.Operation != "tools.discover" && start.Operation != "task.list" {
 		if start.Target == nil {
 			return ErrDenied

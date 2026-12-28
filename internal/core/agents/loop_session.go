@@ -522,6 +522,49 @@ func (v *loopSession) cancelTurn(ctx context.Context, reads *historyReadSet, ids
 	return session.CommandResult{CommandID: command, Outcome: outcome, TurnID: id, ReceiptSequence: receipt.Sequence, EffectSequence: receipt.EffectSequence, Data: receipt}, nil
 }
 
+// Keep the generic line when an object is unavailable. Neither a current
+// grant nor today's contents of the given folder are evidence of a past call.
+func (s *Service) folderNotice(ctx context.Context, event session.Event, through uint64) *session.FolderNotice {
+	result := event.Data.(ledger.RuntimeToolResult)
+	record, found, err := s.sourceRecord(ctx, nil, result.StartedSequence, through)
+	if err != nil || !found || record.Type != ledger.TypeRuntimeToolStarted {
+		return nil
+	}
+	start, err := ledger.DecodeRuntimeToolStarted(record.Payload)
+	if err != nil || start.ToolID != result.ToolID || !strings.HasPrefix(start.Operation, "folder.") {
+		return nil
+	}
+	origin := ledger.Origin{AgentID: event.AgentID, SessionID: event.ExecutionSessionID, ContextID: event.ContextID}
+	raw, err := s.readLoopObject(ctx, origin, start.RequestObject)
+	var request modelToolInvocation
+	var args loopFileArgs
+	if err != nil || decodeLoopJSON(raw, &request) != nil || request.Operation != start.Operation || decodeLoopJSON(request.Arguments, &args) != nil {
+		return nil
+	}
+	raw, err = s.readLoopObject(ctx, origin, result.ResultObject)
+	var output struct {
+		ToolID uuid.UUID            `json:"tool_id"`
+		Error  *modelToolCorrection `json:"error"`
+	}
+	if err != nil || json.Unmarshal(raw, &output) != nil || output.ToolID != start.ToolID {
+		return nil
+	}
+	s.mu.Lock()
+	folder, ok := s.p.folders[args.WorkspaceID]
+	s.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	notice := &session.FolderNotice{
+		ToolID: start.ToolID, Operation: start.Operation, Outcome: result.Outcome,
+		FolderID: folder.FolderID, Folder: request.Folder, FolderPath: folder.Path, Path: args.Path,
+	}
+	if output.Error != nil && output.Error.Folder != nil {
+		notice.Cause = output.Error.Folder.Cause
+	}
+	return notice
+}
+
 var errLoopPageFull = errors.New("loop event page complete")
 
 func (v *loopSession) Since(ctx context.Context, cursor uint64, limit int) (session.EventPage, error) {
@@ -547,7 +590,7 @@ func (v *loopSession) Since(ctx context.Context, cursor uint64, limit int) (sess
 		s.mu.Unlock()
 		return session.EventPage{}, err
 	}
-	through := s.p.through
+	through, firstFolder := s.p.through, s.p.firstFolderUpgrade
 	ids, err := s.bindingLocked(Binding{v.ids.agent, v.ids.context}, false)
 	s.mu.Unlock()
 	if err != nil || ids.session != v.ids.session {
@@ -599,6 +642,11 @@ func (v *loopSession) Since(ctx context.Context, cursor uint64, limit int) (sess
 			events, err := loopEvents(record)
 			if err != nil {
 				return err
+			}
+			if record.Type == ledger.TypeRuntimeToolResult && firstFolder != 0 && record.Seq > firstFolder {
+				if notice := s.folderNotice(ctx, events[0], through); notice != nil {
+					events[0].Type, events[0].Data = "folder.finished", *notice
+				}
 			}
 			next = append(next, events...)
 		}

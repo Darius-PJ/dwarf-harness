@@ -217,12 +217,13 @@ type TaskPage struct {
 	ThroughSequence uint64
 }
 
-// The host resolves project names. An omitted workspace on take means all
-// projects; give requires a resolved ID except for tasks.
+// The host resolves project names. Core resolves a folder only on give.
+// Omission on take means every project or folder for the selected right.
 type ToolRightsChange struct {
 	CommandID            uuid.UUID
 	Agent, Action, Right string
 	WorkspaceID          uuid.UUID
+	FolderPath           string
 }
 
 type ToolRightsOutcome string
@@ -237,6 +238,8 @@ const (
 	ToolsGrantSpansProjects ToolRightsOutcome = "grant_spans_projects"
 	ToolsGrantLimit         ToolRightsOutcome = "grant_limit"
 	ToolsTooManyGrants      ToolRightsOutcome = "too_many_grants"
+	ToolsFolderPathInvalid  ToolRightsOutcome = "folder_path_invalid"
+	ToolsFolderNotAllowed   ToolRightsOutcome = "folder_not_allowed"
 )
 
 type ToolRightsContext struct {
@@ -258,6 +261,9 @@ type ToolRightsResult struct {
 	Outcome              ToolRightsOutcome
 	AgentID, WorkspaceID uuid.UUID
 	AgentName, Right     string
+	Folder               ledger.ToolRightsFolder
+	FolderName           string
+	FolderReason         string // protected or unsupported for folder_not_allowed
 	Receipt              ledger.RuntimeToolRightsReceipt
 	Sequence             uint64
 	ColonyUpgraded       bool
@@ -298,6 +304,8 @@ type ToolRightRow struct {
 	Right, PathPrefix                                        string
 	Operations                                               []string
 	AgentWide, Derived                                       bool
+	Folder                                                   ledger.ToolRightsFolder
+	FolderName                                               string
 	ToolRightsCoverage
 }
 

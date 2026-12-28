@@ -642,7 +642,11 @@ func (f *Folder) List(path string, limit int64) (FolderListing, error) {
 			result.Skipped++
 			continue
 		}
-		result.Entries = append(result.Entries, FolderEntry{name, isDir})
+		entry := FolderEntry{Name: name, IsDir: isDir}
+		if !isDir {
+			entry.Bytes = int64(info.FileSizeHigh)<<32 | int64(info.FileSizeLow)
+		}
+		result.Entries = append(result.Entries, entry)
 	}
 	return result, nil
 }

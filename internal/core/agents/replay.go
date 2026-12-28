@@ -461,6 +461,11 @@ func (s *Service) prepareCommitLocked(ctx context.Context, reads *historyReadSet
 // No installer exists until all decoding and planning succeeds. On a need the
 // caller discards every local plan and reruns this function from its top.
 func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, c ledger.Commit, expected *scopedInput) (commandMatch, func(), error) {
+	for _, record := range c.Records {
+		if record.Type == ledger.TypeRuntimeFolderChangeIntended || record.Type == ledger.TypeRuntimeFolderChangeResult {
+			return commandMatch{}, nil, ledger.ErrUnsupportedFolderChange
+		}
+	}
 	d := draftsOf(c)
 	g, scoped, review, paid, registration, loop, continuation, eligibility, err := decodeFamily(d, c.First)
 	if err != nil {

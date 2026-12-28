@@ -93,6 +93,8 @@ type projection struct {
 	scratches            map[uuid.UUID]scratchState
 	authority            int64
 	firstColonyUpgrade   uint64
+	firstFolderUpgrade   uint64
+	folders              map[uuid.UUID]ledger.ToolRightsFolder // Lifetime identities, independent of live grants.
 	grants               map[uuid.UUID]grantState
 	tasks                map[uuid.UUID]scopedTaskState
 	work                 map[uuid.UUID]scopedWorkState
@@ -139,6 +141,7 @@ func newProjection() projection {
 		scopes: map[scopeKey]*scopeState{}, scratches: map[uuid.UUID]scratchState{},
 		grants: map[uuid.UUID]grantState{}, tasks: map[uuid.UUID]scopedTaskState{}, work: map[uuid.UUID]scopedWorkState{},
 		reviews:   map[uuid.UUID]reviewSlot{},
+		folders:   map[uuid.UUID]ledger.ToolRightsFolder{},
 		resources: map[uuid.UUID]ResourceRegistrationView{}, domains: map[uuid.UUID]WorkDomainRegistrationView{},
 		declarations: map[uuid.UUID]DeclarationView{},
 		identities:   newIdentityMaxima(),
@@ -172,6 +175,7 @@ type Service struct {
 	rebuilding    bool
 	store         privateStore
 	colony        string
+	folderHost    folderHost
 	limits        Limits
 	deps          serviceDeps
 	dirs          directoryDurability

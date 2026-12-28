@@ -47,6 +47,7 @@ type loopSearchResult struct {
 	Matches    []loopSearchMatch `json:"matches"`
 	Examined   int64             `json:"examined"`
 	Incomplete bool              `json:"incomplete"`
+	Skipped    int64             `json:"skipped,omitempty"`
 }
 
 type loopFileRoot struct {

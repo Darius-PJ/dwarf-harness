@@ -53,6 +53,16 @@ func (s *Service) changeCoverage(g *toolRightsGroup) ToolRightsCoverage {
 func (s *Service) toolRightsResult(result *ToolRightsResult, g *toolRightsGroup) {
 	result.Receipt, result.Sequence = g.receipt, g.first+2
 	result.ColonyUpgraded = g.first == s.p.firstColonyUpgrade
+	if folder := g.receipt.Submission.Folder; folder.FolderID != (uuid.UUID{}) {
+		result.ColonyUpgraded = g.first == s.p.firstFolderUpgrade
+		result.Folder = folder
+		if result.FolderName == "" {
+			result.FolderName = s.p.folderLabels(g.origin.AgentID)[folder.FolderID]
+			if result.FolderName == "" {
+				result.FolderName = folderBase(folder.Path)
+			}
+		}
+	}
 	result.Outcome = ToolsGiven
 	if g.take != nil {
 		result.Outcome = ToolsTaken
@@ -148,6 +158,7 @@ func (s *Service) toolRightsAgent(ctx context.Context, reads *historyReadSet, id
 	agent := s.p.agents[id]
 	origin := ledger.Origin{AgentID: id, SessionID: agent.session, ContextID: agent.general}
 	view := ToolRightsAgent{AgentID: id, AgentName: agent.directory, ToolRightsCoverage: s.toolCoverage(id, nil)}
+	labels := s.p.folderLabels(id)
 	var grants []uuid.UUID
 	for grantID, grant := range s.p.grants {
 		if grant.grantee().AgentID == id {
@@ -166,8 +177,11 @@ func (s *Service) toolRightsAgent(ctx context.Context, reads *historyReadSet, id
 		}
 		leaf := chain[0]
 		other := heldBundle(chain, leaf.operations)
-		for _, right := range []string{"read", "change", "checks", "tasks", "finish"} {
-			_, bundle, _ := ledger.ToolRightsBundle(right)
+		for _, right := range []string{"read", "change", "checks", "tasks", "finish", "folder_read", "folder_change"} {
+			kind, bundle, _ := ledger.ToolRightsBundle(right)
+			if grant.agentGrant != nil && leaf.region.Kind != kind {
+				continue
+			}
 			ops := heldBundle(chain, bundle)
 			if len(ops) == 0 {
 				continue
@@ -176,6 +190,8 @@ func (s *Service) toolRightsAgent(ctx context.Context, reads *historyReadSet, id
 			row := ToolRightRow{GrantID: grantID, Right: right, Operations: ops}
 			if grant.agentGrant != nil {
 				row.AgentWide, row.WorkspaceID = true, leaf.region.WorkspaceID
+				row.Folder = leaf.region.Folder
+				row.FolderName = labels[row.Folder.FolderID]
 				view.Rights = append(view.Rights, row)
 				continue
 			}

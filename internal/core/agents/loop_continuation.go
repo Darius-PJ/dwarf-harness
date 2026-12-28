@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
@@ -18,6 +19,39 @@ var (
 	errLoopProvider   = errors.New("agents: paid call ended without output")
 )
 
+func (s *Service) resolveFolderTools(origin ledger.Origin, tools []loopInvocation) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var labels map[uuid.UUID]string
+	for i := range tools {
+		inv := &tools[i]
+		call := &inv.normalized
+		if inv.correction != nil || call.Target == nil || !strings.HasPrefix(call.Operation, "file.") {
+			continue
+		}
+		folder, known := s.p.folders[call.Target.WorkspaceID]
+		if !known {
+			continue
+		}
+		op := folderOperation(call.Operation)
+		if op == "" || call.Target.Binding.ContextID != origin.ContextID {
+			inv.correction = &modelToolCorrection{Code: "unrecognized", Renderable: true}
+			continue
+		}
+		if labels == nil {
+			labels = s.p.folderLabels(origin.AgentID)
+		}
+		inv.folder = folder
+		call.Operation, call.Target, call.Folder = op, nil, labels[folder.FolderID]
+		if call.Folder == "" {
+			// The grant may arrive between normalization and admission.
+			call.Folder = folderBase(folder.Path)
+		}
+		call.Bytes = modelJSON(call)
+		call.SHA256 = sha256.Sum256(call.Bytes)
+	}
+}
+
 type loopInvocation struct {
 	attempt          uuid.UUID
 	id               uuid.UUID
@@ -27,6 +61,7 @@ type loopInvocation struct {
 	resultOutcome    string
 	callID, name     string
 	normalized       modelToolInvocation
+	folder           ledger.ToolRightsFolder
 	correction       *modelToolCorrection
 	rawSHA256        ledger.Digest
 	started          *loopGroup
@@ -318,6 +353,9 @@ func (r *loopRuntime) model(t *loopTurn) error {
 		if err != nil {
 			return err
 		}
+		// Finish normalization exactly once, after the last retryable step
+		// and before the owner journal chooses a passive or native start.
+		s.resolveFolderTools(t.origin, tools)
 		r.mu.Lock()
 		if t.owner.Version != owner.Snapshot.Version {
 			r.mu.Unlock()

@@ -49,6 +49,7 @@ type FolderListing struct {
 type FolderEntry struct {
 	Name  string
 	IsDir bool
+	Bytes int64 // File size at listing time; limit a subsequent read independently.
 }
 
 // FolderState distinguishes a missing name from an empty file.

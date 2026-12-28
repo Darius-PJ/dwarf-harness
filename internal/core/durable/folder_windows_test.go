@@ -109,7 +109,7 @@ func TestFolderStaysInside(t *testing.T) {
 		t.Errorf("read: %q, %v", data, err)
 	}
 	list, err := f.List("", 20)
-	if err != nil || list.Incomplete || list.Skipped != int64(len(refused)) || len(list.Entries) != 1 || list.Entries[0] != (FolderEntry{Name: "note.txt"}) {
+	if err != nil || list.Incomplete || list.Skipped != int64(len(refused)) || len(list.Entries) != 1 || list.Entries[0] != (FolderEntry{Name: "note.txt", Bytes: 6}) {
 		t.Errorf("listing: %+v, %v", list, err)
 	}
 	for _, path := range refused {

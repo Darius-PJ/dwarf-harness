@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/agents"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/credentials"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/durable"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/ledgerstore"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/providers"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
@@ -154,6 +156,16 @@ func (c *Composition) OpenWorkspace(ctx context.Context) *Failure {
 		}
 		return c.failure("workspace", err)
 	}
+	// Missing protection disables only folder access, never host startup.
+	var program string
+	if exe, err := os.Executable(); err == nil && filepath.IsAbs(exe) {
+		program = filepath.Dir(exe)
+	}
+	appData, err := durable.FolderAppData()
+	if err != nil {
+		appData = nil
+	}
+	c.Service.AttachFolders(c.Workspace, program, appData)
 	c.stage = 3
 	return nil
 }

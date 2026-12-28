@@ -17,12 +17,14 @@ import (
 // modelToolCorrection contains static schema vocabulary, or declared names
 // selected under the workspace's current full-root read authority. Allowed
 // never carries model input or another workspace's names.
+// Folder holds a closed cause and at most the caller's relative path.
 // Renderable distinguishes a schema error from arguments unsafe to replay.
 type modelToolCorrection struct {
-	Code       string `json:"code"`
-	Field      string `json:"field,omitempty"`
-	Allowed    string `json:"allowed,omitempty"`
-	Renderable bool   `json:"-"`
+	Code       string         `json:"code"`
+	Field      string         `json:"field,omitempty"`
+	Allowed    string         `json:"allowed,omitempty"`
+	Folder     *folderFailure `json:"folder,omitempty"`
+	Renderable bool           `json:"-"`
 }
 
 func (c *modelToolCorrection) JSON() json.RawMessage {
@@ -42,6 +44,7 @@ type modelToolInvocation struct {
 	OperationSchema int64            `json:"operation_schema"`
 	Operation       string           `json:"operation"`
 	Target          *ledger.Resource `json:"target,omitempty"`
+	Folder          string           `json:"folder,omitempty"`
 	Arguments       json.RawMessage  `json:"arguments"`
 	Bytes           json.RawMessage  `json:"-"`
 	SHA256          ledger.Digest    `json:"-"`
