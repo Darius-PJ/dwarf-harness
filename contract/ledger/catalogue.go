@@ -87,6 +87,8 @@ func (c Catalogue) Contains(tv TypeVersion) bool { return c.set[tv] }
 // TypeRuntimeCommandReceipt at version 2, frozen (D208).
 // F3-163 adds TypeRuntimeFolderChangeIntended and TypeRuntimeFolderChangeResult
 // at version 1, frozen (D211).
+// F3-164 adds TypeRuntimeCommandRequested, TypeRuntimeCommandReturning
+// and TypeRuntimeCommandEnded at version 1, frozen (D212).
 func Defined() Catalogue {
 	return Catalogue{set: map[TypeVersion]bool{
 		{TypeCommand, 1}:                        true,
@@ -198,5 +200,10 @@ func Defined() Catalogue {
 		// F3-163, frozen (D211).
 		{TypeRuntimeFolderChangeIntended, 1}: true,
 		{TypeRuntimeFolderChangeResult, 1}:   true,
+
+		// F3-164, frozen (D212).
+		{TypeRuntimeCommandRequested, 1}: true,
+		{TypeRuntimeCommandReturning, 1}: true,
+		{TypeRuntimeCommandEnded, 1}:     true,
 	}}
 }

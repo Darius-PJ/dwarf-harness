@@ -142,6 +142,10 @@ func TestNewCatalogue(t *testing.T) {
 
 		{"runtime.folder_change_intended", 1}: true,
 		{"runtime.folder_change_result", 1}:   true,
+
+		{"runtime.command_requested", 1}: true,
+		{"runtime.command_returning", 1}: true,
+		{"runtime.command_ended", 1}:     true,
 	}
 	for tv := range want {
 		v2 := TypeVersion{tv.Type, 2}

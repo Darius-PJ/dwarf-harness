@@ -33,6 +33,9 @@ var toolRightsBundles = map[string]struct {
 
 	"folder_read":   {"folder", []string{"folder.read", "folder.search"}},
 	"folder_change": {"folder", []string{"folder.delete", "folder.edit", "folder.rename", "folder.write"}},
+
+	"commands":        {"command", []string{"command.run"}},
+	"command_network": {"command", []string{"command.network"}},
 }
 
 // ToolRightsBundle returns the region kind and a fresh, sorted operation
@@ -223,8 +226,11 @@ func (f ToolRightsFolder) check() error {
 		len(f.File) != 32 || !isLowerHex([]byte(f.File)) || strings.Trim(f.File, "0") == "" {
 		return errors.New("invalid folder identity")
 	}
-	// The record grammar is independent of the host reading the ledger.
-	path := f.Path
+	return checkWindowsPath(f.Path)
+}
+
+// Folder identities and command images share a host-independent grammar.
+func checkWindowsPath(path string) error {
 	if len(path) < 4 || len(path) > 1024 || !utf8.ValidString(path) ||
 		path[0] < 'A' || path[0] > 'Z' || path[1:3] != `:\` {
 		return errors.New("invalid Windows folder path")
@@ -358,6 +364,8 @@ func DecodeRuntimeGrantIssuedV2(js json.RawMessage) (RuntimeGrantIssuedV2, error
 			} else if r.Kind == "folder" {
 				validationClosed(b, "kind", "folder")
 				r.Folder = graphObject(b, "folder", readToolRightsFolder)
+			} else if r.Kind == "command" {
+				validationClosed(b, "kind")
 			} else if r.known() {
 				validationClosed(b, "kind", "workspace_id")
 			}
@@ -483,6 +491,8 @@ func readToolRightsSubmission(m *members) ToolRightsSubmission {
 			if _, ok := m.get("folder", false); ok {
 				p.Folder = graphObject(m, "folder", readToolRightsFolder)
 			}
+		} else if b.region == "command" {
+			validationClosed(m, "schema", "actor", "agent_id", "action", "right")
 		} else {
 			validationClosed(m, "schema", "actor", "agent_id", "action", "right", "workspace_id")
 		}

@@ -189,7 +189,8 @@
 // (90 types), plus F3-160's one new type at version 1 and two new
 // versions of earlier grant types, F3-166's one new type at version 1
 // and one new receipt version, and F3-163's two new types at version 1
-// (94 types, 97 type versions in all).
+// (94 types, 97 type versions), plus F3-164's three new types at
+// version 1 (97 types, 100 type versions in all).
 // F2-05 joined by the owner's additive freeze (D115); it does not change F0
 // or format version 1. F2-06 is ticket 06's part of F2, frozen (D118),
 // also by addition to format version 1.
@@ -248,6 +249,9 @@
 // to F3-160, six F3-15 operations and two types for folder changes.
 // F3-166 is ticket 166's part of F3, frozen (D208), adding task list
 // changes to format version 1. Core writes F3-160, F3-163 and F3-166.
+// F3-164 is ticket 164's part of F3, frozen (D212), adding command
+// rights to F3-160, an F3-15 tool, an F3-163 intent operation and three
+// types for sandboxed commands. Record availability implies no executor.
 // The type namespace "ledger." is reserved for F0
 // record types: no other record family may use it. The namespace "fixture."
 // is reserved for this contract's golden fixtures and tests: no record
@@ -5335,4 +5339,146 @@
 // result, then an owner restore and its result. The seven commits illustrate
 // the bytes, not a replayable colony. Registration and the F3-15 journal
 // are omitted; the turn and started_sequence are illustrative.
+//
+// # F3-164: sandboxed commands
+//
+// F3-164 is frozen (D212). C3 owns the payloads. Only internal/core/agents
+// may produce them through Core's ledger store. This freeze adds no writer.
+// F3-160 gains two rights in region kind command, with its existing groups,
+// versions, schema 15, bounds and strict decoding:
+//
+//	right            operation
+//	commands         command.run
+//	command_network  command.network
+//
+//	runtime.grant_issued v2 region: kind=command
+//	runtime.tool_rights_receipt v1 submission:
+//	  schema=15, actor=owner, agent_id, action, right
+//
+// No other member is allowed in the region or submission; neither right
+// takes a workspace, web or folder selector. Replay of a give requires a
+// fresh grant ID, the submission's registered agent, the command region and
+// exactly the listed operation. Takes follow F3-160. The producer checks
+// confirmation and both prerequisites (commands and web all_public) for
+// a network give. Every command record and folder.command_change follows
+// a commands give. A build whose ledger contract lacks F3-164 stops at
+// the first give of commands, effect first; one with the contract but
+// without ticket 164's Core accepts the give and refuses the first command
+// start.
+//
+// Each new record is both effect and receipt, in one commit in this order:
+//
+//	ledger.command v1, runtime.command_requested v1  (command.run, agent)
+//	ledger.command v1, runtime.command_returning v1  (command.return, core)
+//	ledger.command v1, runtime.command_ended v1      (command.end, core)
+//
+// Replay checks the group and both envelopes: the submission's actor,
+// origin and turn, operation_id equal to the command ID, no measurement_path
+// or body_refs. Command ID and submission digest must match ledger.command.
+// Command lookup and same-ID checks include schema 18: the same ID and
+// meaning return the existing record; a changed meaning is a mismatch.
+//
+// Members in compact wire and preimage order; ? means omitted when absent:
+//
+//	all three records: command_id, submission_sha256, submission
+//	submission: schema=18, actor, origin, turn_id, operation, arguments
+//	origin: agent_id, session_id, context_id
+//	command.run: tool_id, started_sequence, request_sha256, command_grant_id,
+//	             read_grant_id, network_grant_id?, web_grant_id?, workspace_id,
+//	             kind, path?, containment, image, limits
+//	limits: wall_ms, user_cpu_ms, cpu_percent, commit_bytes, processes, output_bytes
+//	command.return: request_sequence, exit_code, manifest
+//	command.end: request_sequence, outcome, reason?, exit_code?, closure,
+//	             cleanup, elapsed_ms, results?
+//	manifest and results references: sha256, bytes
+//
+// The digest is SHA-256 of the compact submission alone. The complete
+// payload and the submission separately each fit 65,536 bytes on input
+// and output. The records carry neither the program's arguments nor its
+// output nor file contents. The F3-15 start's request object holds what
+// was asked. Manifest and results select agent-private objects, not bodies.
+// Each reference length is 1..1,048,576 bytes. Each object fits the same
+// bound on input and output and has its own strict codec:
+//
+//	manifest: schema=1, entries
+//	  entry: path, before, after
+//	results: schema=1, entries
+//	  entry: path, state, cause?, receipt?
+//
+// Both arrays have 1..512 entries in strictly increasing path byte order.
+// Paths in the manifest and results are relative to the project's or
+// folder's top, as in F3-163, not to the command's working directory.
+// Entry paths are nonempty and pass ValidResourcePath. Before and after
+// use F3-163's absent or file states, including the digest and length for
+// a file. Result state is applied, not_applied or unknown. The producer
+// lists only actual changes (not both absent or identical content), keeps
+// results in the manifest's order with one per path, and names a folder
+// file's own runtime.folder_change_result sequence in receipt when present.
+//
+// F0 strict JSON applies throughout: closed objects for known variants,
+// unique keys at every depth, no null members, canonical UUIDv7 IDs,
+// nonzero lowercase SHA-256 digests and unsigned decimal integers through
+// MaxInt64. Sequences and limits are positive, cpu_percent at most 100.
+// Exit codes are 0..4294967295; zero is distinct from omission. Elapsed
+// milliseconds may be zero. The format caps each manifest and results
+// object at 512 entries and 1 MiB; the producer chooses the limits a
+// request records. The producer determines which outcome, closure, cleanup,
+// reason, exit code and results go together.
+//
+// The request's path passes ValidResourcePath and is omitted for the top.
+// A later variant needs a new operation token or type version; under the
+// current operations all members are closed and image follows F3-163's
+// Windows path grammar regardless of containment.
+//
+//	kind         workspace, folder
+//	containment  appcontainer, restricted_token
+//	outcome      exited, stopped, unknown, not_started
+//	closure      closed, unconfirmed, not_started
+//	cleanup      removed, pending, retained
+//
+// Operations use F3-160's dotted grammar; the tokens above and state,
+// reason and cause use its single-token grammar. Reasons and causes are
+// open and retained. An unfamiliar well-formed operation, kind, containment,
+// outcome, closure, cleanup or state in F3-164 returns ErrUnsupportedCommand,
+// not ErrInvalid. A future operation owns its arguments. Malformed common
+// members take precedence; do not recompute an unfamiliar submission's
+// digest. F3-160 and F3-163 retain their own unsupported errors.
+//
+// Replay checks the following joins, not the codecs:
+//
+//   - F3-15 adds command.run to its writer operations. Its native start
+//     has tool_name command_run_v1 and effect_command_id for the request,
+//     no target or grant_id. A request's started_sequence names an unended
+//     command.run start of the same origin and turn with matching effect
+//     command, tool ID and request digest. The request is dispatch-class
+//     for that turn's pending tool, guarded as local.admit by F3-16 and
+//     F3-90. Neither the return nor the end is dispatch-class.
+//   - The agent's current command_grant_id holds command.run. The grant
+//     named by read_grant_id authorizes a read of the selected directory
+//     in the project or folder identified by workspace_id. restricted_token
+//     requires a current network_grant_id holding command.network and a
+//     current web_grant_id for all_public websites, both of that agent.
+//     appcontainer forbids both grant IDs.
+//   - For a return or end, request_sequence names a request of the same
+//     origin and turn without an earlier end. A return also requires no
+//     earlier return. Once the request commits the tool ends only with
+//     that request's runtime.command_ended sequence as effect_receipt_sequence.
+//     Only a definite refusal before request commit can omit the receipt.
+//     Tool outcome ok requires exited or stopped; unknown_effect requires
+//     unknown.
+//   - F3-163 adds folder.command_change, an agent intent with exactly one
+//     entry: after is a file, or before is a file and after is absent.
+//     Unlike a direct folder tool, started_sequence names an unended
+//     command.run start of the same origin, turn, tool ID and request digest,
+//     not an effect command for the file. The agent's current grant_id on
+//     that folder holds folder.write for a file after, folder.delete for
+//     absence. This intent is dispatch-class for the pending tool. It ends
+//     with an ordinary folder.finish and a folder.restore may name it under
+//     F3-163's existing rule. Manifest membership is a producer check.
+//
+// TestCommandRecordsRoundTrip -update writes testdata/f3/164/log: both
+// gives, a network take, a request, a return, one folder.command_change
+// with its result and the command's end. These are group examples, not a
+// replayable colony. Registration, other grants and the tool journal are
+// omitted. Earlier goldens are unchanged.
 package ledger

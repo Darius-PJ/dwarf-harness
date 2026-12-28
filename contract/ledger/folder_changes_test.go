@@ -67,7 +67,34 @@ func TestFolderRecordsRoundTrip(t *testing.T) {
 		folderChangeGroup(fid("cb"), fid("fb"), 6, restore),
 		folderChangeGroup(fid("cc"), fid("fc"), 7, finish(restore.TurnID, 15)),
 	)
-	for _, c := range commits[len(grants):] {
+	checkFolderGroups(t, commits[len(grants):])
+
+	// Stop on a future vocabulary before interpreting its members or digest.
+	future := func(raw []byte) []byte {
+		return bytes.Replace(raw, []byte(`"platform":"windows"`), []byte(`"platform":"future","device":1`), 1)
+	}
+	if _, err := DecodeRuntimeGrantIssuedV2(future(commits[0].Records[1].Payload)); !errors.Is(err, ErrUnsupportedToolRights) || errors.Is(err, ErrInvalid) {
+		t.Errorf("unknown grant platform: %v", err)
+	}
+	if _, err := DecodeRuntimeToolRightsReceipt(future(commits[2].Records[2].Payload)); !errors.Is(err, ErrUnsupportedToolRights) || errors.Is(err, ErrInvalid) {
+		t.Errorf("unknown take platform: %v", err)
+	}
+	intent := commits[3].Records[1].Payload
+	if _, err := DecodeRuntimeFolderChangeIntended(bytes.Replace(intent, []byte("folder.edit"), []byte("folder.future"), 1)); !errors.Is(err, ErrUnsupportedFolderChange) || errors.Is(err, ErrInvalid) {
+		t.Errorf("unknown operation: %v", err)
+	}
+	if _, err := DecodeRuntimeFolderChangeIntended(bytes.Replace(intent, []byte(`"state":"file"`), []byte(`"state":"future"`), 1)); !errors.Is(err, ErrUnsupportedFolderChange) || errors.Is(err, ErrInvalid) {
+		t.Errorf("unknown file state: %v", err)
+	}
+	result := commits[4].Records[1].Payload
+	if _, err := DecodeRuntimeFolderChangeResult(bytes.Replace(result, []byte("applied"), []byte("future"), 1)); !errors.Is(err, ErrUnsupportedFolderChange) || errors.Is(err, ErrInvalid) {
+		t.Errorf("unknown outcome: %v", err)
+	}
+}
+
+func checkFolderGroups(t *testing.T, commits []Commit) {
+	t.Helper()
+	for _, c := range commits {
 		if len(c.Records) != 2 {
 			t.Fatalf("folder group at %d has %d records", c.First, len(c.Records))
 		}
@@ -97,27 +124,5 @@ func TestFolderRecordsRoundTrip(t *testing.T) {
 		if err != nil || Digest(sha256.Sum256(mustEncode(again))) != command.SubmissionSHA256 {
 			t.Fatalf("schema-17 preimage at %d: %v", c.Last, err)
 		}
-	}
-
-	// Stop on a future vocabulary before interpreting its members or digest.
-	future := func(raw []byte) []byte {
-		return bytes.Replace(raw, []byte(`"platform":"windows"`), []byte(`"platform":"future","device":1`), 1)
-	}
-	if _, err := DecodeRuntimeGrantIssuedV2(future(commits[0].Records[1].Payload)); !errors.Is(err, ErrUnsupportedToolRights) || errors.Is(err, ErrInvalid) {
-		t.Errorf("unknown grant platform: %v", err)
-	}
-	if _, err := DecodeRuntimeToolRightsReceipt(future(commits[2].Records[2].Payload)); !errors.Is(err, ErrUnsupportedToolRights) || errors.Is(err, ErrInvalid) {
-		t.Errorf("unknown take platform: %v", err)
-	}
-	intent := commits[3].Records[1].Payload
-	if _, err := DecodeRuntimeFolderChangeIntended(bytes.Replace(intent, []byte("folder.edit"), []byte("folder.future"), 1)); !errors.Is(err, ErrUnsupportedFolderChange) || errors.Is(err, ErrInvalid) {
-		t.Errorf("unknown operation: %v", err)
-	}
-	if _, err := DecodeRuntimeFolderChangeIntended(bytes.Replace(intent, []byte(`"state":"file"`), []byte(`"state":"future"`), 1)); !errors.Is(err, ErrUnsupportedFolderChange) || errors.Is(err, ErrInvalid) {
-		t.Errorf("unknown file state: %v", err)
-	}
-	result := commits[4].Records[1].Payload
-	if _, err := DecodeRuntimeFolderChangeResult(bytes.Replace(result, []byte("applied"), []byte("future"), 1)); !errors.Is(err, ErrUnsupportedFolderChange) || errors.Is(err, ErrInvalid) {
-		t.Errorf("unknown outcome: %v", err)
 	}
 }

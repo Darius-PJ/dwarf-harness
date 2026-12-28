@@ -25,13 +25,14 @@ func toolRightsGroup(commit, command uuid.UUID, version int64, sub ToolRightsSub
 	}
 }
 
-// The folder log follows the owner grants with intent and result commits.
+// The folder and command logs follow their grants with effect/receipt pairs.
 func roundTripToolRights(t *testing.T, dir string, grants []goldenCommit, changes ...goldenCommit) []Commit {
 	t.Helper()
 	g := mustBuild(t, func() (*goldenLog, error) {
 		return buildLog(dir, fid("60"), Consumption{
 			TypeCommand: {1}, TypeRuntimeGrantIssued: {1, 2}, TypeRuntimeGrantRevoked: {1, 2}, TypeRuntimeToolRightsReceipt: {1},
 			TypeRuntimeFolderChangeIntended: {1}, TypeRuntimeFolderChangeResult: {1},
+			TypeRuntimeCommandRequested: {1}, TypeRuntimeCommandReturning: {1}, TypeRuntimeCommandEnded: {1},
 		}, append(grants, changes...))
 	})
 	path := filepath.Join(g.dir, g.final())

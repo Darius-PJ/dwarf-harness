@@ -84,10 +84,8 @@ func (s FolderFileState) check() error {
 	return nil
 }
 
-func checkFolderEntries(op string, entries []FolderChangeEntry) error {
-	if len(entries) < 1 || len(entries) > 2 {
-		return errors.New("invalid folder entry count")
-	}
+// Both an intent and a command manifest use these paths and file states.
+func checkFolderEntryStates(entries []FolderChangeEntry) error {
 	var unsupported error
 	for i, e := range entries {
 		if e.Path == "" || !ValidResourcePath(e.Path) || i > 0 && entries[i-1].Path >= e.Path {
@@ -102,8 +100,15 @@ func checkFolderEntries(op string, entries []FolderChangeEntry) error {
 			}
 		}
 	}
-	if unsupported != nil {
-		return unsupported
+	return unsupported
+}
+
+func checkFolderEntries(op string, entries []FolderChangeEntry) error {
+	if len(entries) < 1 || len(entries) > 2 {
+		return errors.New("invalid folder entry count")
+	}
+	if err := checkFolderEntryStates(entries); err != nil {
+		return err
 	}
 	if len(entries) == 2 {
 		// Byte sorting can put the destination before the source.
@@ -131,7 +136,7 @@ func checkFolderEntries(op string, entries []FolderChangeEntry) error {
 			if before && !after {
 				return nil
 			}
-		case "folder.restore":
+		case "folder.restore", "folder.command_change":
 			if before || after {
 				return nil
 			}
@@ -146,7 +151,7 @@ func (p FolderChangeSubmission) check() error {
 		return errors.New("invalid folder submission")
 	}
 	switch p.Operation {
-	case "folder.write", "folder.edit", "folder.rename", "folder.delete", "folder.restore":
+	case "folder.write", "folder.edit", "folder.rename", "folder.delete", "folder.restore", "folder.command_change":
 		a, ok := p.Arguments.(FolderIntentArguments)
 		if !ok || !isV7(a.FolderID) {
 			return errors.New("invalid folder intent arguments")
@@ -196,11 +201,13 @@ func readFolderIntent(m *members) FolderIntentArguments {
 	a.StartedSequence, _ = m.optionalNat("started_sequence")
 	a.RequestSHA256, _ = m.optionalDigest("request_sha256")
 	a.RestoreOf, _ = m.optionalNat("restore_of")
-	a.Entries = readScopedObjects(m, "entries", func(b *members) FolderChangeEntry {
-		validationClosed(b, "path", "before", "after")
-		return FolderChangeEntry{b.text("path"), graphObject(b, "before", readFolderFileState), graphObject(b, "after", readFolderFileState)}
-	})
+	a.Entries = readScopedObjects(m, "entries", readFolderEntry)
 	return a
+}
+
+func readFolderEntry(m *members) FolderChangeEntry {
+	validationClosed(m, "path", "before", "after")
+	return FolderChangeEntry{m.text("path"), graphObject(m, "before", readFolderFileState), graphObject(m, "after", readFolderFileState)}
 }
 
 func readFolderChangeSubmission(m *members) FolderChangeSubmission {
@@ -213,7 +220,7 @@ func readFolderChangeSubmission(m *members) FolderChangeSubmission {
 	p.TurnID, _ = m.optionalID("turn_id")
 	p.Arguments = graphObject(m, "arguments", func(b *members) any {
 		switch p.Operation {
-		case "folder.write", "folder.edit", "folder.rename", "folder.delete", "folder.restore":
+		case "folder.write", "folder.edit", "folder.rename", "folder.delete", "folder.restore", "folder.command_change":
 			return readFolderIntent(b)
 		case "folder.finish":
 			validationClosed(b, "intent_sequence", "outcome", "reason")
