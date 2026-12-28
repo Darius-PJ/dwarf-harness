@@ -34,6 +34,12 @@
 // send nothing.
 // /service accepts an optional agent name or UUID.
 //
+// /tools [Agent] lists rights. /tools give Agent read|change folder PATH
+// gives one folder right; /tools take Agent read|change folder [PATH] takes
+// it away, in every folder if PATH is omitted. /changes [Agent] [before @N]
+// lists folder changes by intent sequence. /restore @N puts back what that
+// change replaced. /changes clear drops kept copies without changing files.
+//
 // /status, /final and /cancel take a turn UUID or AGENT/TITLE, defaulting
 // to the selected context. Without a turn ID they bind the observed running
 // turn at input, never a later selection or a recovery-pending turn. With no

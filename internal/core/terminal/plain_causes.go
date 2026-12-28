@@ -93,7 +93,7 @@ func plainCause(code, service string, n uint64, turn bool) string {
 	case "unauthorized":
 		return "This window isn't running in your normal sign-in session for this colony, or it has restricted rights. Open it from your normal session; don't loosen any permission to make it work."
 	case "incompatible":
-		return "The host uses a different build. Stop it with that build, then use matching programs."
+		return "The running host uses a different build of dwarf-harness. Type /shutdown in a window of that build, or use that build to run dwarf-harness --colony-dir DIR --shutdown with the same colony directory. Then start again."
 	case "wrong_colony":
 		return "This connection belongs to another colony. Start again with the right colony directory."
 	case "busy":

@@ -51,6 +51,7 @@ func TestHandshakeRefusals(t *testing.T) {
 		code    launcher.Code
 	}{
 		{"incompatible", launcher.DraftVersion + 1, status.ColonyID, launcher.Incompatible},
+		{"older_window", 1, status.ColonyID, launcher.Incompatible},
 		{"wrong_colony", launcher.DraftVersion, uuid.NewV7(), launcher.WrongColony},
 	} {
 		t.Run(row.name, func(t *testing.T) {

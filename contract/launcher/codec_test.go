@@ -412,7 +412,7 @@ func TestRefusals(t *testing.T) {
 		{"unpaired_surrogate", strings.Replace(hello, `"base"`, `"\ud800"`, 1)},
 		{"depth_33", `{"kind":"hello","extra":` + strings.Repeat(`[`, 32) + `0` + strings.Repeat(`]`, 32) + `}`},
 		{"unknown_kind", strings.Replace(hello, `"hello"`, `"future"`, 1)},
-		{"other_version", strings.Replace(hello, `"versions":[1]`, `"versions":[2]`, 1)},
+		{"other_version", strings.Replace(hello, `"versions":[2]`, `"versions":[1]`, 1)},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {

@@ -6,7 +6,7 @@ import (
 )
 
 const (
-	DraftVersion  = 1
+	DraftVersion  = 2
 	MaxFrameBytes = 1_048_576
 	MaxTextBytes  = 65_536
 	MaxJSONDepth  = 32

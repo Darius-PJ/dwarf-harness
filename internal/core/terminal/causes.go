@@ -107,7 +107,7 @@ var hostCauses = map[string]HostCause{
 	"selection_unavailable":             {"the former selected context is not enabled now", "choose an explicit current /context"},
 	"unauthorized":                      {"this terminal uses another sign-in session or a restricted token", "use the colony owner's unrestricted sign-in session"},
 	"request_unauthorized":              {"the session has no authority for this operation", "inspect its grants before sending new work"},
-	"incompatible":                      {"the host was started by a different build", "shut it down with that build or end its process, then start again"},
+	"incompatible":                      {"the running host uses a different build of dwarf-harness", "use /shutdown in a window of that build or run dwarf-harness --colony-dir DIR --shutdown with that build and the same colony directory, then start again"},
 	"wrong_colony":                      {"the endpoint belongs to another colony", "select the intended colony and start again"},
 	"busy":                              {"the host's connection or request capacity is occupied", "close an unused view or wait, then try explicitly"},
 	"protocol_error":                    {"the host connection sent an invalid protocol frame", "use matching builds and reconnect"},

@@ -184,18 +184,20 @@ func (r *runner) restoreLookup(m message, attempt *launcher.ToolsAttempt, v laun
 	case "unknown":
 		text = fmt.Sprintf("It is unknown whether the earlier /restore command went in. Check the file and change @%d in /changes.", v.AttemptSequence)
 	case "deciding":
-		text = "The earlier /restore command is still being decided; nothing new was sent. Type /reconnect to look again."
+		text = "The earlier /restore command is still being decided; nothing new was sent. Check /changes before trying again."
 	}
-	if v.AttemptOutcome != "deciding" {
-		r.unknownRestore = nil
-	}
+	r.unknownRestore = nil
 	m.id("command", attempt.CommandID)
 	r.folderMessage(m, fmt.Sprintf("command_id=%s connection_id=%s attempt_state=%s change=%d", attempt.CommandID, attempt.ConnectionID, v.AttemptOutcome, v.AttemptSequence), text)
 }
 
 func copySize(n int64) string {
-	if n > 0 && n%(1<<20) == 0 {
-		return fmt.Sprintf("%d MiB", n>>20)
+	if n >= 1<<20 {
+		size := strconv.FormatFloat(float64(n)/(1<<20), 'f', 1, 64)
+		return strings.TrimSuffix(size, ".0") + " MiB"
+	}
+	if n == 1 {
+		return "1 byte"
 	}
 	return fmt.Sprintf("%d bytes", n)
 }
@@ -215,7 +217,10 @@ func (r *runner) showChanges(m message, q launcher.FolderChanges, page launcher.
 		detail := m
 		detail.id("folder_id", row.FolderID)
 		detail.sequence("change", uint64(row.Sequence))
-		r.folderMessage(detail, toolsLogList(row), changeText(row))
+		ambiguous := slices.ContainsFunc(page.Rows, func(other launcher.FolderChange) bool {
+			return other.FolderID != row.FolderID && strings.EqualFold(other.Folder, row.Folder)
+		})
+		r.folderMessage(detail, toolsLogList(row), changeText(row, ambiguous))
 	}
 	text := fmt.Sprintf("Kept copies: %s of %s. /restore @N puts back what change @N replaced.", copySize(page.KeptBytes), copySize(page.LimitBytes))
 	if page.NextBefore != 0 {
@@ -228,7 +233,7 @@ func (r *runner) showChanges(m message, q launcher.FolderChanges, page launcher.
 	r.folderMessage(m, fmt.Sprintf("through_seq=%d next_before=%d kept_bytes=%d limit_bytes=%d", page.ThroughSeq, page.NextBefore, page.KeptBytes, page.LimitBytes), text)
 }
 
-func changeText(row launcher.FolderChange) string {
+func changeText(row launcher.FolderChange, showPath bool) string {
 	var action string
 	switch row.Operation {
 	case "folder.restore":
@@ -245,7 +250,11 @@ func changeText(row launcher.FolderChange) string {
 			action = "created"
 		}
 	}
-	text := fmt.Sprintf("@%d  %s  %s  %s %s", row.Sequence, escape(row.Agent), escape(row.Folder), action, folderQuote(row.Path))
+	folder := escape(row.Folder)
+	if showPath {
+		folder += " (" + folderQuote(row.FolderPath) + ")"
+	}
+	text := fmt.Sprintf("@%d  %s  %s  %s %s", row.Sequence, escape(row.Agent), folder, action, folderQuote(row.Path))
 	if row.NewPath != "" {
 		text += " to " + folderQuote(row.NewPath)
 	}
@@ -304,7 +313,7 @@ func restoreText(n int64, v launcher.FolderRestoreResult) string {
 	case "folder_path_refused":
 		return prefix + path + " now goes through a link, or into a place that can't be given."
 	case "folder_not_local":
-		return prefix + escape(row.Folder) + " is not on a local NTFS drive any more."
+		return prefix + fmt.Sprintf(`%s isn't available locally. In File Explorer choose "Always keep on this device", then repeat /restore @%d.`, file, n)
 	case "folder_in_use":
 		return prefix + fmt.Sprintf("another program has %s open. Close it and repeat /restore @%d.", path, n)
 	case "folder_file_special":

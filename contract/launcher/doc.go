@@ -93,7 +93,8 @@
 // concrete argument and result structs. It is extendable in later drafts:
 // colony-owner operations may use a native receipt without an F7-30 bind.
 // Here "owner" means colony_owner; "F7" means F7-30 bind;
-// "RAM" means host-incarnation-only idempotency; "none" means a passive call.
+// "RAM" means host-incarnation-only idempotency; "none" means no command
+// identity. In particular, folder.forget drops copies and must not be replayed.
 // "state" means native durable-state idempotency without a receipt or F7 bind.
 //
 //	operation          scope    command expected       idempotency

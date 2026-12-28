@@ -516,19 +516,19 @@ func (r *runner) folderEvent(m message, v session.FolderNotice) {
 		start = t.display.tools[v.ToolID]
 		delete(t.display.tools, v.ToolID)
 	}
-	// A reconnect can catch up across a host restart. This window has
-	// already shown the decision (including copy state) at opening.
-	for _, report := range r.connection.FolderRecovery {
-		if v.Change == uint64(report.Change) {
-			return
-		}
-	}
 	m = toolMessage(m, start, v.ToolID)
 	m.id("folder_id", v.FolderID)
 	m.sequence("change", v.Change)
 	if r.cfg.Format == Log {
 		r.logMessage(m, m.ids, "event", "folder.finished "+toolsLogList(v))
 		return
+	}
+	// A reconnect can catch up across a host restart. This window has
+	// already shown the decision (including copy state) at opening.
+	for _, report := range r.connection.FolderRecovery {
+		if v.Change == uint64(report.Change) {
+			return
+		}
 	}
 	notice := launcher.FolderNotice{
 		ToolID: v.ToolID, Operation: v.Operation, Outcome: v.Outcome, FolderID: v.FolderID,
@@ -571,6 +571,9 @@ func folderText(agent string, v launcher.FolderNotice, historical bool) string {
 	case "folder.read":
 		return "read " + file
 	case "folder.search":
+		if v.Path == "" {
+			return "searched files in " + folder
+		}
 		return "searched files under " + file
 	case "folder.rename":
 		return fmt.Sprintf("renamed %s to %s in %s (change @%d)", path, folderQuote(v.NewPath), folder, v.Change)
@@ -628,7 +631,10 @@ func folderFailure(who string, v launcher.FolderNotice) string {
 		return who + "'s change to " + file + " was stopped before it went in, because the right was taken away or the turn ended. Nothing was changed."
 	}
 	if v.Outcome == "denied" {
-		return "A tool call was refused before it ran: the agent asked for a tool that doesn't exist, doesn't hold the right for it, or named something its rights don't cover. Nothing was done. /tools " + who + " shows its rights."
+		return "A tool call was refused before it ran: the agent asked for a tool it can't use, named something its rights don't cover, or the right or the turn changed meanwhile. Nothing was done. /tools " + who + " shows its rights."
+	}
+	if v.Outcome == "invalid_argument" {
+		return who + "'s request for " + file + " wasn't valid. Nothing was done."
 	}
 	if v.Outcome == "too_large" {
 		return who + "'s result for " + file + " was too large. Ask for a narrower search."
