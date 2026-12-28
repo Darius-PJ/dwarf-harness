@@ -27,3 +27,11 @@ func OpenExisting(context.Context, string, uuid.UUID) (Recovery, error) {
 	return Recovery{}, ErrUnsupported
 }
 func (*Executor) Identity() (uuid.UUID, error) { return uuid.UUID{}, ErrUnsupported }
+
+type commandTarget struct{ image string }
+
+func PrepareCommand(string, uuid.UUID, string) (Command, error) { return Command{}, ErrUnsupported }
+func (Command) Run(context.Context) (Receipt, error)            { return Receipt{}, ErrUnsupported }
+func RecoverCommand(context.Context, string, uuid.UUID) (Recovery, error) {
+	return Recovery{}, ErrUnsupported
+}

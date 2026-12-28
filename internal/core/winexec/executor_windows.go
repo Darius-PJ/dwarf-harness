@@ -85,7 +85,7 @@ func fencePath(root, run string) string { return filepath.Join(root, "runs", run
 // Open claims a dedicated local root without adopting unrelated contents.
 // Recovery cleans validated closed runs only; uncertainty stays quarantined.
 func Open(ctx context.Context, root string) (*Executor, error) {
-	return openExecutor(ctx, root, nil)
+	return openExecutor(ctx, root, nil, nil)
 }
 
 // OpenExisting requires the existing identity before creating anything. It
@@ -94,7 +94,7 @@ func OpenExisting(ctx context.Context, root string, expectedRootID uuid.UUID) (R
 	if !canonicalID(expectedRootID.String()) {
 		return Recovery{}, ErrInvalidRoot
 	}
-	e, err := openExecutor(ctx, root, &expectedRootID)
+	e, err := openExecutor(ctx, root, &expectedRootID, nil)
 	result := Recovery{RootID: expectedRootID, State: Quarantined}
 	if err != nil {
 		if errors.Is(err, ErrCleanupPending) {
@@ -120,7 +120,7 @@ func (e *Executor) Identity() (uuid.UUID, error) {
 	return e.rootID, nil
 }
 
-func openExecutor(ctx context.Context, root string, expected *uuid.UUID) (*Executor, error) {
+func openExecutor(ctx context.Context, root string, expected, commandID *uuid.UUID) (*Executor, error) {
 	if ctx == nil {
 		return nil, ErrInvalid
 	}
@@ -156,7 +156,7 @@ func openExecutor(ctx context.Context, root string, expected *uuid.UUID) (*Execu
 	if expected == nil {
 		if err := os.Mkdir(root, 0o700); err == nil {
 			newRoot = true
-		} else if !errors.Is(err, os.ErrExist) {
+		} else if commandID != nil || !errors.Is(err, os.ErrExist) {
 			return nil, err
 		}
 	}
@@ -209,7 +209,11 @@ func openExecutor(ctx context.Context, root string, expected *uuid.UUID) (*Execu
 				return nil, ErrInvalidRoot
 			}
 		}
-		e.rootID = uuid.NewV7()
+		if commandID == nil {
+			e.rootID = uuid.NewV7()
+		} else {
+			e.rootID = *commandID
+		}
 		if err := securePath(e.root, owner, "", ""); err != nil {
 			return nil, err
 		}
@@ -256,6 +260,9 @@ func openExecutor(ctx context.Context, root string, expected *uuid.UUID) (*Execu
 	defer dir.Close()
 	for {
 		if err := cleanupCtx.Err(); err != nil {
+			if commandID != nil {
+				return nil, errors.Join(ErrQuarantined, err)
+			}
 			return nil, errors.Join(ErrCleanupPending, err)
 		}
 		entries, readErr := dir.ReadDir(128)
@@ -269,8 +276,16 @@ func openExecutor(ctx context.Context, root string, expected *uuid.UUID) (*Execu
 				return nil, errors.Join(ErrQuarantined, err)
 			}
 			f, err := decodeFence(data, e.rootID.String(), entry.Name())
-			if err != nil || f.State != "closed" {
+			if err != nil || (f.Format == 2) != (commandID != nil) {
 				return nil, fmt.Errorf("%w: run %s", ErrQuarantined, entry.Name())
+			}
+			if f.State != "closed" {
+				if commandID == nil {
+					return nil, fmt.Errorf("%w: run %s", ErrQuarantined, entry.Name())
+				}
+				if err := confirmCommand(cleanupCtx, path, &f); err != nil {
+					return nil, errors.Join(ErrQuarantined, err)
+				}
 			}
 			if err := e.cleanup(cleanupCtx, f); err != nil {
 				return nil, err
@@ -406,17 +421,33 @@ func (e *Executor) Run(ctx context.Context, request Request) (Receipt, error) {
 	runID := uuid.NewV7()
 	r := &nativeRun{executor: e, ctx: ctx, request: request, stop: make(chan struct{}), done: make(chan struct{}), admitted: now, wallEnd: now.Add(budget), receipt: Receipt{RootID: e.rootID, RunID: runID, InputBytes: charge}}
 	r.dir = filepath.Join(e.root, "runs", runID.String())
-	r.receipt.Program, r.receipt.Args = filepath.Join(r.dir, "input", filepath.FromSlash(request.Program)), append([]string(nil), request.Args...)
+	r.receipt.Args = append([]string(nil), request.Args...)
 	r.receipt.Environment, r.receipt.WorkingDirectory, err = launchEnvironment(filepath.Join(r.dir, "input"), filepath.Join(r.dir, "work"), request)
 	if err != nil {
 		e.mu.Unlock()
 		return Receipt{}, err
 	}
-	if _, _, err := commandLine(filepath.Join(r.dir, "input"), request); err != nil {
+	r.receipt.Program, _, err = commandLine(filepath.Join(r.dir, "input"), request)
+	if err != nil {
 		e.mu.Unlock()
 		return Receipt{}, err
 	}
 	r.fence = runFence{Format: 1, RootID: e.rootID.String(), RunID: runID.String(), ProfileName: "dwarf-harness-" + runID.String(), State: "unconfirmed"}
+	if request.command != nil {
+		session, err := currentSession()
+		if err != nil || request.command.id != e.rootID {
+			e.mu.Unlock()
+			return Receipt{}, errors.Join(ErrInvalid, err)
+		}
+		r.fence.Format, r.fence.Session, r.fence.JobName = 2, &session, commandJobName(e.rootID.String())
+		// Reserve the name before persisting a fence that could authorize
+		// recovery to terminate it. Never adopt a pre-existing Job.
+		r.job, err = createJob(request.Limits, e.owner, r.fence.JobName)
+		if err != nil {
+			e.mu.Unlock()
+			return Receipt{}, err
+		}
+	}
 	e.active = r
 	e.mu.Unlock()
 	r.request.Args = append([]string(nil), request.Args...)
@@ -597,8 +628,10 @@ func (r *nativeRun) setup() error {
 	if err := os.Mkdir(work, 0o700); err != nil {
 		return err
 	}
-	if err := stageFiles(r.ctx, work, r.request.WorkSeeds); err != nil {
-		return err
+	if r.request.command == nil {
+		if err := stageFiles(r.ctx, work, r.request.WorkSeeds); err != nil {
+			return err
+		}
 	}
 	if err := securePath(work, r.executor.owner, sid.String(), "FA"); err != nil {
 		return err
@@ -610,6 +643,16 @@ func (r *nativeRun) setup() error {
 	r.pins = append(r.pins, workBinding.Handle)
 	if err := lowerLabel(workBinding.Handle); err != nil {
 		return err
+	}
+	if r.request.command != nil {
+		// Inherit the DACL and low label at creation. Setting them on a
+		// populated tree makes Windows walk every seed twice before launch.
+		stageCtx, cancel := context.WithDeadline(r.ctx, r.wallEnd)
+		err := stageFiles(stageCtx, work, r.request.WorkSeeds)
+		cancel()
+		if err != nil {
+			return err
+		}
 	}
 	if err := lowerLabel(r.profile.Handle); err != nil {
 		return err
@@ -624,9 +667,17 @@ func (r *nativeRun) setup() error {
 		return err
 	}
 	r.pins = append(r.pins, directory.Handle)
-	r.job, err = createJob(r.request.Limits)
-	if err != nil {
-		return err
+	if r.request.command == nil {
+		r.job, err = createJob(r.request.Limits, "", "")
+		if err != nil {
+			return err
+		}
+	} else {
+		image, err := r.request.command.pinImage()
+		if err != nil {
+			return err
+		}
+		r.pins = append(r.pins, image)
 	}
 	r.pipes, err = newPipes(r.executor.owner, r.fence.RunID, r.request.Limits.OutputBytes)
 	if err != nil {
@@ -662,7 +713,7 @@ func (r *nativeRun) setup() error {
 	if err := processInJob(r.pi.Process, r.job); err != nil {
 		return err
 	}
-	if err := verifyJob(r.job, r.request.Limits); err != nil {
+	if err := verifyJob(r.job, r.request.Limits, r.request.command != nil); err != nil {
 		return err
 	}
 	r.observe("suspended_verified")
@@ -816,6 +867,9 @@ func (r *nativeRun) finish() {
 		} else {
 			r.receipt.Usage = usage
 			r.receipt.UsageKnown = true
+			if r.request.command != nil && usage.User100ns >= uint64(r.request.Limits.UserCPU/(100*time.Nanosecond)) {
+				r.check(windows.ERROR_NOT_ENOUGH_QUOTA)
+			}
 		}
 	}
 	if r.pi.Thread != 0 {
@@ -868,15 +922,25 @@ func (r *nativeRun) finish() {
 		} else {
 			r.receipt.State = Closed
 			r.observe("closed_fence")
+			cleanupDeadline := r.stopAt.Add(r.request.Limits.StopGrace)
+			if c := r.request.command; c != nil && r.created && r.cause == NotStarted && r.receipt.OutputComplete && r.receipt.ExitCodeKnown {
+				// Collection has its own budget. Neither a failed collection nor
+				// pending cleanup changes a proved natural exit into a stop.
+				start := time.Now()
+				r.err = errors.Join(r.err, c.collect(r.receipt.WorkingDirectory))
+				cleanupDeadline = cleanupDeadline.Add(time.Since(start))
+			}
 			r.closeJob()
 			if !r.uncertain {
-				ctx, cancel := context.WithDeadline(context.Background(), r.stopAt.Add(r.request.Limits.StopGrace))
+				ctx, cancel := context.WithDeadline(context.Background(), cleanupDeadline)
 				err := r.executor.cleanup(ctx, r.fence)
 				cancel()
-				if err != nil {
-					r.check(err)
-				} else {
+				if err == nil {
 					r.receipt.ResourcesReusable = true
+				} else if r.request.command != nil && errors.Is(err, ErrCleanupPending) && !errors.Is(err, ErrQuarantined) {
+					r.err = errors.Join(r.err, err)
+				} else {
+					r.check(err)
 				}
 			}
 		}

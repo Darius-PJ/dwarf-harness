@@ -1,6 +1,7 @@
 package winexec
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -64,6 +65,66 @@ type Limits struct {
 	StopGrace      time.Duration
 }
 
+const (
+	CommandInputFiles     = 4096
+	CommandInputBytes     = 64 << 20
+	CommandFileBytes      = 1 << 20
+	commandReturnFiles    = 512
+	commandReturnBytes    = 16 << 20
+	commandWalkEntries    = 8192
+	commandCollectionTime = 30 * time.Second
+)
+
+var (
+	ErrCommandStorage = errors.New("winexec: command storage exposed")
+	ErrCommandProgram = errors.New("winexec: command program unavailable")
+	ErrCommandInput   = errors.New("winexec: command input bound")
+	ErrCommandReturn  = errors.New("winexec: command return bound")
+)
+
+// CmdLine is the complete, already quoted cmd.exe /d /s /c "TEXT" line.
+// It is passed verbatim, never through Windows argv escaping.
+type CmdLine string
+
+// Command is prepared before recording the request. Core supplies only an
+// authorized private copy (slash-separated paths relative to its top) and
+// either Args or CmdLine. Deadline includes the turn deadline. A zero Timeout
+// selects the maximum. Collect must return promptly; it may retain its input
+// but must not publish or apply changes until Run returns.
+type Command struct {
+	commandTarget
+	Files    []InputFile
+	Args     []string
+	CmdLine  CmdLine
+	Timeout  time.Duration
+	Deadline time.Time
+	Collect  func([]CommandChange)
+}
+
+// CommandChange is an untrusted candidate, not authority to write. Delete
+// distinguishes a deletion from an empty file. A nonempty Cause forbids both.
+type CommandChange struct {
+	Path   string
+	Data   []byte
+	Delete bool
+	Cause  string
+}
+
+func (c Command) Image() string { return c.image }
+
+// Limits supplies the same native limits for the request record and Run.
+// File count and content are bounded separately from the admission charge,
+// which also includes argv, environment and all staged path names.
+func (c Command) Limits() Limits {
+	wall := c.Timeout
+	if wall == 0 {
+		wall = 120 * time.Second
+	}
+	return Limits{Wall: wall, UserCPU: 120 * time.Second, CPUPercent: 25,
+		JobCommitBytes: 512 << 20, Processes: 16, InputBytes: math.MaxUint64,
+		OutputBytes: 1 << 20, StopGrace: 30 * time.Second}
+}
+
 // Request contains Core-assembled authorized inputs, never model launch controls.
 // Program exactly names one .exe in Files. Deadline and every limit are required.
 type Request struct {
@@ -80,6 +141,7 @@ type Request struct {
 	Stdin    []byte
 	Limits   Limits
 	Deadline time.Time
+	command  *Command
 }
 
 // Usage retains exact native counters; memory peaks are the Job's reported
@@ -162,7 +224,14 @@ func validateRequest(r Request) (uint64, error) {
 		total += n
 		return total <= l.InputBytes
 	}
-	if !validInputPath(r.Program) || !strings.HasSuffix(strings.ToLower(r.Program), ".exe") || !charge(uint64(len(r.Program))+1) || !charge(uint64(len(r.Stdin))) {
+	if r.command == nil {
+		if !validInputPath(r.Program) {
+			return 0, ErrInvalid
+		}
+	} else if line := string(r.command.CmdLine); !canonicalDrivePath(r.Program) || !validText(line) || !charge(uint64(len(line))) {
+		return 0, ErrInvalid
+	}
+	if !strings.HasSuffix(strings.ToLower(r.Program), ".exe") || !charge(uint64(len(r.Program))+1) || !charge(uint64(len(r.Stdin))) {
 		return 0, ErrInvalid
 	}
 	for _, a := range r.Args {
@@ -240,7 +309,7 @@ func validateRequest(r Request) (uint64, error) {
 			return 0, ErrInvalid
 		}
 	}
-	if programs != 1 {
+	if r.command == nil && programs != 1 {
 		return 0, fmt.Errorf("%w: Program must name exactly one input", ErrInvalid)
 	}
 	return total, nil

@@ -39,8 +39,20 @@ func jobLimits(l Limits) windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
 	info.JobMemoryLimit = uintptr(l.JobCommitBytes)
 	return info
 }
-func createJob(l Limits) (windows.Handle, error) {
-	job, err := windows.CreateJobObject(nil, nil)
+
+const commandUI = windows.JOB_OBJECT_UILIMIT_DESKTOP | windows.JOB_OBJECT_UILIMIT_DISPLAYSETTINGS |
+	windows.JOB_OBJECT_UILIMIT_EXITWINDOWS | windows.JOB_OBJECT_UILIMIT_GLOBALATOMS |
+	windows.JOB_OBJECT_UILIMIT_HANDLES | windows.JOB_OBJECT_UILIMIT_READCLIPBOARD |
+	windows.JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS | windows.JOB_OBJECT_UILIMIT_WRITECLIPBOARD
+
+func createJob(l Limits, owner, name string) (windows.Handle, error) {
+	var job windows.Handle
+	var err error
+	if name == "" {
+		job, err = windows.CreateJobObject(nil, nil)
+	} else {
+		job, err = createNamedJob(owner, name)
+	}
 	if err != nil {
 		return 0, nativeError("CreateJobObject", err)
 	}
@@ -53,12 +65,25 @@ func createJob(l Limits) (windows.Handle, error) {
 	if err == nil {
 		err = setJob(job, windows.JobObjectEndOfJobTimeInformation, unsafe.Pointer(&action), unsafe.Sizeof(action))
 	}
+	if err == nil && name != "" {
+		ui := uint32(commandUI)
+		err = setJob(job, windows.JobObjectBasicUIRestrictions, unsafe.Pointer(&ui), unsafe.Sizeof(ui))
+	}
 	if err != nil {
 		return 0, errors.Join(err, closeOwnedHandle("CloseHandle.Job", job))
 	}
 	return job, nil
 }
-func verifyJob(job windows.Handle, l Limits) error {
+func verifyJob(job windows.Handle, l Limits, command bool) error {
+	if command {
+		var ui uint32
+		if err := queryJob(job, windows.JobObjectBasicUIRestrictions, unsafe.Pointer(&ui), unsafe.Sizeof(ui)); err != nil {
+			return err
+		}
+		if ui != commandUI {
+			return fmt.Errorf("%w: Job UI restrictions mismatch", ErrUnsupported)
+		}
+	}
 	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 	if err := queryJob(job, windows.JobObjectExtendedLimitInformation, unsafe.Pointer(&info), unsafe.Sizeof(info)); err != nil {
 		return err
@@ -107,13 +132,21 @@ func jobUsage(job windows.Handle) (Usage, error) {
 	return Usage{User100ns: uint64(a.Basic.User), Kernel100ns: uint64(a.Basic.Kernel), PeakJobMemoryBytes: uint64(e.PeakJobMemoryUsed), PeakProcessMemoryBytes: uint64(e.PeakProcessMemoryUsed), ReadBytes: a.IO.ReadTransferCount, WriteBytes: a.IO.WriteTransferCount, OtherBytes: a.IO.OtherTransferCount, TotalProcesses: a.Basic.Total}, nil
 }
 func commandLine(input string, r Request) (string, []uint16, error) {
-	local, err := filepath.Localize(r.Program)
-	if err != nil || !filepath.IsLocal(local) {
-		return "", nil, ErrInvalid
+	program := r.Program
+	var line string
+	if r.command == nil {
+		local, err := filepath.Localize(r.Program)
+		if err != nil || !filepath.IsLocal(local) {
+			return "", nil, ErrInvalid
+		}
+		program = filepath.Join(input, local)
+	} else {
+		line = string(r.command.CmdLine)
 	}
-	program := filepath.Join(input, local)
-	argv := append([]string{program}, r.Args...)
-	command, err := windows.UTF16FromString(windows.ComposeCommandLine(argv))
+	if line == "" {
+		line = windows.ComposeCommandLine(append([]string{program}, r.Args...))
+	}
+	command, err := windows.UTF16FromString(line)
 	if err != nil || len(command) > 32767 {
 		return "", nil, fmt.Errorf("%w: command line exceeds native representation", ErrInvalid)
 	}
@@ -217,9 +250,16 @@ func launchEnvironment(input, work string, r Request) ([]string, string, error) 
 	}
 	wide, err := windows.UTF16FromString(directory)
 	if err != nil || len(wide) > 260 {
+		if r.command != nil {
+			return nil, "", ErrCommandInput
+		}
 		return nil, "", ErrInvalid
 	}
-	values := []string{"DWARF_WORK=" + work, "LOCALAPPDATA=" + localAppData, "SystemRoot=" + system, "TEMP=" + work, "TMP=" + work, "WINDIR=" + system}
+	temp := work
+	if r.command != nil {
+		temp = filepath.Join(work, "temp")
+	}
+	values := []string{"DWARF_WORK=" + work, "LOCALAPPDATA=" + localAppData, "SystemRoot=" + system, "TEMP=" + temp, "TMP=" + temp, "WINDIR=" + system}
 	for _, v := range r.Variables {
 		value := ""
 		if v.Value != nil {

@@ -36,6 +36,22 @@ func TestWinexecPayload(t *testing.T) {
 		t.Fatal("missing payload operation")
 	}
 	switch args[0] {
+	case "command-profile":
+		commandProfilePayload(t)
+	case "command-hold":
+		child := exec.Command(os.Args[0], "-test.run=TestWinexecPayload", "--", "--winexec-payload", "command-grandchild")
+		child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
+		t.Fatal(child.Run())
+	case "command-grandchild":
+		f, err := os.Open("held.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := json.NewEncoder(os.Stdout).Encode(struct{ PID int }{os.Getpid()}); err != nil {
+			t.Fatal(err)
+		}
+		payloadHold(t)
 	case "resource":
 		payloadResourceEvidence(t, args[1:])
 	case "exchange":

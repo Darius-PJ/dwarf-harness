@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -16,6 +17,40 @@ func ownerSID() (string, error) {
 		return "", nativeError("GetTokenUser", err)
 	}
 	return u.User.Sid.String(), nil
+}
+
+// Check only the colony root. Even an inherit-only grant can expose
+// descendants. A null DACL or an allow form we cannot inspect is unsafe.
+func checkCommandStorage(colony string) error {
+	if err := checkLocalRoot(colony); err != nil {
+		return errors.Join(ErrCommandStorage, err)
+	}
+	sd, err := windows.GetNamedSecurityInfo(colony, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return errors.Join(ErrCommandStorage, err)
+	}
+	defer runtime.KeepAlive(sd)
+	acl, _, err := sd.DACL()
+	if err != nil || acl == nil {
+		return errors.Join(ErrCommandStorage, err)
+	}
+	for i := range uint32(acl.AceCount) {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(acl, i, &ace); err != nil {
+			return errors.Join(ErrCommandStorage, err)
+		}
+		switch ace.Header.AceType {
+		case windows.ACCESS_ALLOWED_ACE_TYPE:
+			sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)).String()
+			if sid == "" || strings.HasPrefix(sid, "S-1-15-2-") || strings.HasPrefix(sid, "S-1-15-3-") {
+				return ErrCommandStorage
+			}
+		case windows.ACCESS_DENIED_ACE_TYPE, 6, 10, 12: // object and callback denies
+		default:
+			return ErrCommandStorage
+		}
+	}
+	return nil
 }
 
 func securityDescriptor(owner, sid, rights string) (*windows.SECURITY_DESCRIPTOR, error) {

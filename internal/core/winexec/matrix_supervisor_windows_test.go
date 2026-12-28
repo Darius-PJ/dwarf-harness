@@ -332,6 +332,10 @@ func TestWinexecSupervisor(t *testing.T) {
 		t.Fatal("supervisor payload path must be a regular file")
 	}
 	testPayloadSource = args[3]
+	if mode == "command" {
+		commandHost(t, root, target)
+		return
+	}
 	e, err := Open(context.Background(), root)
 	if err != nil {
 		t.Fatal(err)

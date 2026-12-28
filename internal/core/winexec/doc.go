@@ -9,8 +9,8 @@
 // completed I/O ownership, durable closure and safe cleanup are all necessary
 // for reuse; a successful kill request or root exit alone never suffices.
 // Unknown resources leave a persistent unconfirmed fence. Explicit reopening
-// may clean only validated closed fences; it never replays a request or clears
-// quarantine. Open bounds recovery cleanup to five seconds or its caller's
+// through Open may clean only validated closed fences; it never replays a request
+// or clears quarantine. Open bounds recovery cleanup to five seconds or its caller's
 // earlier deadline. Close forbids admission and releases the root lock last.
 // Close adds ErrCloseFailed for a new handle or lock release failure, not for a
 // retained Run error such as cleanup pending or quarantine.
@@ -29,7 +29,20 @@
 // WorkSeeds uses the same path checks and streaming rules, but stages writable
 // files before launch. Its explicit Directory entry creates an empty directory;
 // it carries neither bytes nor a source and is forbidden in the sealed tree.
-// No work seed or profile file is collected afterward.
+// Executor.Run never returns work or profile files.
+//
+// PrepareCommand instead checks colony storage permissions and resolves the
+// installed executable under Windows or Program Files. Command.Run starts it
+// in place, with a filtered system PATH, private home and temporary directories,
+// and an authorized writable copy. Its Job adds all eight UI limits and a
+// protected session-local name. On natural exit (even nonzero), after Job
+// zero, complete I/O and durable closure, Collect gets bounded, untrusted
+// candidates from the copy in memory, before cleanup. It gets no partial
+// list on a failed walk. Core alone decides whether to apply or disclose them.
+// RecoverCommand requires Core's exclusive command slot. With the root locked
+// and the recorded session matched it may confirm an interrupted command by
+// terminating the named Job and observing zero, or by exact name absence.
+// Recovery never launches, collects or applies anything.
 //
 // WorkSeeds and Variables are Core-assembled backend inputs, not model controls.
 // Directory and path-valued Variables are relative to the owned input/work tree.
@@ -56,8 +69,11 @@
 // run-directory removal retain their existing quarantine behavior.
 // A kernel API itself is not preempted by these between-operation deadlines.
 //
-// the child's environment reveals the host's LocalAppData path, hence the user name; it is required by AppContainer launch and is not a grant beyond the owned profile folder.
-// the token holds ALL APPLICATION PACKAGES (`S-1-15-2-1`); any object that grants it is reachable; Core's protected objects must never grant it.
+// The child's environment reveals the host's LocalAppData path, hence the
+// user name. It is required by AppContainer launch and is not a grant beyond
+// the owned profile folder. The token holds ALL APPLICATION PACKAGES
+// (S-1-15-2-1); any object granting it is reachable. Core's protected objects
+// must never grant it.
 //
 // Windows may rewrite LocalAppData and TEMP/TMP into the owned profile. The
 // environment otherwise contains native system paths, DWARF_WORK and explicitly

@@ -11,12 +11,61 @@ import (
 )
 
 var (
-	userenv           = windows.NewLazySystemDLL("userenv.dll")
-	createProfileProc = userenv.NewProc("CreateAppContainerProfile")
-	deleteProfileProc = userenv.NewProc("DeleteAppContainerProfile")
-	profileFolderProc = userenv.NewProc("GetAppContainerFolderPath")
-	inJobProc         = windows.NewLazySystemDLL("kernel32.dll").NewProc("IsProcessInJob")
+	userenv            = windows.NewLazySystemDLL("userenv.dll")
+	createProfileProc  = userenv.NewProc("CreateAppContainerProfile")
+	deleteProfileProc  = userenv.NewProc("DeleteAppContainerProfile")
+	profileFolderProc  = userenv.NewProc("GetAppContainerFolderPath")
+	inJobProc          = windows.NewLazySystemDLL("kernel32.dll").NewProc("IsProcessInJob")
+	createNamedJobProc = windows.NewLazySystemDLL("kernel32.dll").NewProc("CreateJobObjectW")
+	openJobProc        = windows.NewLazySystemDLL("kernel32.dll").NewProc("OpenJobObjectW")
 )
+
+// The x/sys CreateJobObject wrapper discards ERROR_ALREADY_EXISTS on
+// success. A colliding handle must never be configured, used or terminated.
+func createNamedJob(owner, name string) (windows.Handle, error) {
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;;GA;;;SY)(A;;GA;;;" + owner + ")")
+	if err != nil {
+		return 0, err
+	}
+	sa := windows.SecurityAttributes{SecurityDescriptor: sd}
+	sa.Length = uint32(unsafe.Sizeof(sa))
+	p, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return 0, err
+	}
+	h, _, err := createNamedJobProc.Call(uintptr(unsafe.Pointer(&sa)), uintptr(unsafe.Pointer(p)))
+	runtime.KeepAlive(sd)
+	if h == 0 {
+		return 0, nativeError("CreateJobObjectW", err)
+	}
+	if err == windows.ERROR_ALREADY_EXISTS {
+		return 0, errors.Join(ErrBusy, closeOwnedHandle("CloseHandle.collision", windows.Handle(h)))
+	}
+	return windows.Handle(h), nil
+}
+
+const (
+	jobQuery     = 0x0004
+	jobTerminate = 0x0008
+)
+
+func openNamedJob(name string, access uint32) (windows.Handle, error) {
+	p, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return 0, err
+	}
+	h, _, err := openJobProc.Call(uintptr(access), 0, uintptr(unsafe.Pointer(p)))
+	if h == 0 {
+		return 0, err
+	}
+	return windows.Handle(h), nil
+}
+
+func currentSession() (uint32, error) {
+	var session uint32
+	err := windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &session)
+	return session, nativeError("ProcessIdToSessionId", err)
+}
 
 type securityCapabilities struct {
 	SID             *windows.SID

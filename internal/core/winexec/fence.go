@@ -18,17 +18,23 @@ type rootMarker struct {
 	Owner  string `json:"owner_sid"`
 }
 type runFence struct {
-	Format         int    `json:"format"`
-	RootID         string `json:"root_id"`
-	RunID          string `json:"run_id"`
-	ProfileName    string `json:"profile_name"`
-	ProfileCreated bool   `json:"profile_created"`
-	ProfilePath    string `json:"profile_path,omitempty"`
-	ProfileVolume  string `json:"profile_volume,omitempty"`
-	ProfileFileID  string `json:"profile_file_id,omitempty"`
-	State          string `json:"state"`
-	Proof          string `json:"closed_proof,omitempty"`
+	Format         int     `json:"format"`
+	RootID         string  `json:"root_id"`
+	RunID          string  `json:"run_id"`
+	ProfileName    string  `json:"profile_name"`
+	ProfileCreated bool    `json:"profile_created"`
+	ProfilePath    string  `json:"profile_path,omitempty"`
+	ProfileVolume  string  `json:"profile_volume,omitempty"`
+	ProfileFileID  string  `json:"profile_file_id,omitempty"`
+	State          string  `json:"state"`
+	Proof          string  `json:"closed_proof,omitempty"`
+	JobName        string  `json:"job_name,omitempty"`
+	Session        *uint32 `json:"session,omitempty"`
 }
+
+// A command root uses the command ID as its durable identity. Recovery
+// never accepts a Job name chosen independently of the locked root.
+func commandJobName(id string) string { return `Local\dwarf-harness-command-` + id }
 
 func canonicalID(s string) bool {
 	id, err := uuid.Parse(s)
@@ -83,16 +89,13 @@ func strictObject(data []byte, allowed map[string]bool) (map[string]json.RawMess
 	if _, err := d.Token(); err != io.EOF {
 		return nil, ErrQuarantined
 	}
-	if string(fields["format"]) != "1" {
-		return nil, ErrQuarantined
-	}
 	return fields, nil
 }
 func decodeRoot(data []byte, owner string) (rootMarker, error) {
 	allowed := map[string]bool{"format": true, "root_id": true, "owner_sid": true}
 	fields, err := strictObject(data, allowed)
 	var r rootMarker
-	if err != nil || len(fields) != 3 {
+	if err != nil || len(fields) != 3 || string(fields["format"]) != "1" {
 		return r, ErrInvalidRoot
 	}
 	if err := json.Unmarshal(data, &r); err != nil || !canonicalID(r.RootID) || r.Owner != owner {
@@ -101,7 +104,7 @@ func decodeRoot(data []byte, owner string) (rootMarker, error) {
 	return r, nil
 }
 func decodeFence(data []byte, rootID, runID string) (runFence, error) {
-	allowed := map[string]bool{"format": true, "root_id": true, "run_id": true, "profile_name": true, "profile_created": true, "profile_path": true, "profile_volume": true, "profile_file_id": true, "state": true, "closed_proof": true}
+	allowed := map[string]bool{"format": true, "root_id": true, "run_id": true, "profile_name": true, "profile_created": true, "profile_path": true, "profile_volume": true, "profile_file_id": true, "state": true, "closed_proof": true, "job_name": true, "session": true}
 	fields, err := strictObject(data, allowed)
 	var f runFence
 	if err != nil {
@@ -113,6 +116,18 @@ func decodeFence(data []byte, rootID, runID string) (runFence, error) {
 		}
 	}
 	if err := json.Unmarshal(data, &f); err != nil {
+		return runFence{}, ErrQuarantined
+	}
+	switch string(fields["format"]) {
+	case "1":
+		if fields["job_name"] != nil || fields["session"] != nil {
+			return runFence{}, ErrQuarantined
+		}
+	case "2":
+		if f.Session == nil || f.JobName != commandJobName(rootID) {
+			return runFence{}, ErrQuarantined
+		}
+	default:
 		return runFence{}, ErrQuarantined
 	}
 	if !canonicalID(rootID) || !canonicalID(runID) || f.RootID != rootID || f.RunID != runID || f.ProfileName != "dwarf-harness-"+runID {
@@ -141,7 +156,8 @@ func decodeFence(data []byte, rootID, runID string) (runFence, error) {
 			return runFence{}, ErrQuarantined
 		}
 	case "closed":
-		if !hasProof || f.Proof != "not_created" && f.Proof != "job_empty" || f.Proof == "job_empty" && !f.ProfileCreated {
+		named := f.Format == 2 && (f.Proof == "named_job_empty" || f.Proof == "named_job_absent")
+		if !hasProof || !named && f.Proof != "not_created" && (f.Proof != "job_empty" || !f.ProfileCreated) {
 			return runFence{}, ErrQuarantined
 		}
 	default:
