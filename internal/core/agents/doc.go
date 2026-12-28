@@ -397,7 +397,13 @@
 // them. Reads and searches are passive: no workspace, scratch or local units.
 // Core checks the folder grant before start and disclosure. Native inspection
 // and access run outside Core locks, with current repository exclusions.
-// Folder change rights can be held but no changing tool runs; replay stops at a folder change record.
+// A folder change holds the colony's change slot, not Service.mu, during file
+// work. It keeps nonempty earlier content for rewrites and deletions, records
+// an intent, applies at most once, then records the outcome. The tool receipt
+// names that result; command retries consult history before touching a file.
+// At startup open intents are decided by observation, never by reapplying.
+// Owners can put back one change when the current state still permits it.
+// The restore is itself a change; clearing copies leaves the ledger intact.
 //
 // Task mutations compare the task version and, after assignment, its assignment
 // ID and generation. Reassignment requires a fresh work context and clears the

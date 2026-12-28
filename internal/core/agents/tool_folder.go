@@ -180,6 +180,8 @@ func folderCorrection(err error, path string) *modelToolCorrection {
 	}
 	code := "unavailable"
 	switch failure.Cause {
+	case "folder_conflict":
+		code = "conflict"
 	case "folder_path_refused":
 		code = "denied"
 	case "folder_not_text":
@@ -193,6 +195,112 @@ func folderCorrection(err error, path string) *modelToolCorrection {
 func (s *Service) openFolder(folder ledger.ToolRightsFolder) (*durable.Folder, error) {
 	location := durable.FolderLocation{Path: folder.Path, Volume: folder.Volume, File: folder.File}
 	return durable.OpenFolder(location, s.folderProtection())
+}
+
+type folderFileArgs struct {
+	loopFileArgs
+	NewPath string `json:"new_path"`
+}
+
+func (r *loopRuntime) changeFolder(t *loopTurn, inv *loopInvocation) (any, uint64, *modelToolCorrection, error) {
+	s, start := r.service, inv.started.start
+	release, err := s.acquireFolder(t.ctx)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	defer release()
+	status, err := s.lookupFolder(t.ctx, start.EffectCommandID)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	sequence := inv.started.first + 1
+	if g := status.intent; g != nil {
+		if !g.matchesTool(loopToolState{origin: t.origin, start: *start, sequence: sequence}) ||
+			g.intent().FolderID != inv.folder.FolderID || g.intent().GrantID != inv.grant {
+			return nil, 0, nil, ErrCommandMismatch
+		}
+		if status.decision.Sequence == 0 {
+			status, err = s.recoverFolderIntent(g)
+			if err != nil {
+				return nil, 0, nil, err
+			}
+		}
+		return status.toolAnswer()
+	}
+	if err := r.recheckTool(t, inv); err != nil {
+		return nil, 0, nil, err
+	}
+	var args folderFileArgs
+	if decodeLoopJSON(inv.normalized.Arguments, &args) != nil || args.WorkspaceID != inv.folder.FolderID ||
+		args.TaskContextID != (uuid.UUID{}) && args.TaskContextID != t.origin.ContextID {
+		return nil, 0, nil, ErrInvalid
+	}
+	f, err := s.openFolder(inv.folder)
+	if err != nil {
+		return nil, 0, folderCorrection(err, args.Path), err
+	}
+	defer f.Close()
+	m := folderMutation{op: start.Operation, path: args.Path, newPath: args.NewPath,
+		expected: args.ExpectedSHA256, text: args.Text, oldText: args.OldText, newText: args.NewText}
+	sub := ledger.FolderChangeSubmission{Schema: 17, Actor: "agent", Origin: t.origin,
+		TurnID: t.id, Operation: start.Operation, Arguments: ledger.FolderIntentArguments{
+			FolderID: args.WorkspaceID, GrantID: inv.grant, ToolID: start.ToolID,
+			StartedSequence: int64(sequence), RequestSHA256: start.RequestSHA256}}
+	status, err = s.applyFolder(t.ctx, f, m, start.EffectCommandID, sub, func() bool {
+		return s.loopBoundary(t) == "" && r.toolResultAuthority(context.Background(), t, inv) == nil
+	})
+	if err != nil {
+		return nil, 0, folderCorrection(err, args.Path), err
+	}
+	return status.toolAnswer()
+}
+
+// Reconstruct the same answer even after a lost acknowledgement. No file is
+// opened and no earlier content is needed for a model result.
+func (status folderStatus) toolAnswer() (any, uint64, *modelToolCorrection, error) {
+	g, end := status.intent, status.decision
+	path, newPath := folderPaths(g)
+	switch end.Outcome {
+	case "unknown":
+		return nil, end.Sequence, nil, errLoopUnknownEffect
+	case "not_applied":
+		if end.Reason == "authority_lost" {
+			return nil, end.Sequence, nil, ErrDenied
+		}
+		if !strings.HasPrefix(end.Reason, "folder_") {
+			return nil, end.Sequence, nil, ErrUnavailable
+		}
+		err := &durable.FolderError{Cause: end.Reason}
+		return nil, end.Sequence, folderCorrection(err, path), err
+	case "applied":
+	default:
+		return nil, 0, nil, ErrRecoveryPending
+	}
+	entries := g.intent().Entries
+	e := entries[0]
+	if newPath != "" {
+		if e.Before.State == "absent" {
+			e = entries[1]
+		}
+		return struct {
+			Path    string        `json:"path"`
+			NewPath string        `json:"new_path"`
+			SHA256  ledger.Digest `json:"sha256"`
+			Bytes   int64         `json:"bytes"`
+		}{path, newPath, e.Before.SHA256, e.Before.Bytes}, end.Sequence, nil, nil
+	}
+	if e.After.State == "absent" {
+		return struct {
+			Path           string        `json:"path"`
+			PreviousSHA256 ledger.Digest `json:"previous_sha256"`
+			Deleted        bool          `json:"deleted"`
+		}{path, e.Before.SHA256, true}, end.Sequence, nil, nil
+	}
+	result := loopFileResult{Path: path, SHA256: e.After.SHA256, Bytes: e.After.Bytes}
+	if e.Before.State == "file" {
+		result.PreviousSHA256 = e.Before.SHA256
+	}
+	return result, end.Sequence, nil, nil
 }
 
 func (r *loopRuntime) readFolder(t *loopTurn, inv *loopInvocation) (any, *modelToolCorrection, error) {

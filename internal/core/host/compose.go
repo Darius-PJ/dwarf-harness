@@ -61,6 +61,7 @@ type Composition struct {
 	Workspace       *workspace.Service
 	Report          agents.Reconciliation
 	WorkspaceReport workspace.Reconciliation
+	FolderRecovery  []session.FolderRecovery
 	Bound           []terminal.ScopeBinding
 	Conditions      []string
 	stage           int
@@ -166,6 +167,15 @@ func (c *Composition) OpenWorkspace(ctx context.Context) *Failure {
 		appData = nil
 	}
 	c.Service.AttachFolders(c.Workspace, program, appData)
+	c.FolderRecovery, err = c.Service.RecoverFolderChanges(ctx)
+	for _, report := range c.FolderRecovery {
+		if writeErr := terminal.WriteFolderRecovery(c.Output, report); writeErr != nil {
+			return c.failure("folder recovery", writeErr)
+		}
+	}
+	if err != nil {
+		return c.failure("folder recovery", err)
+	}
 	c.stage = 3
 	return nil
 }

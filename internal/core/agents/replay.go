@@ -461,11 +461,6 @@ func (s *Service) prepareCommitLocked(ctx context.Context, reads *historyReadSet
 // No installer exists until all decoding and planning succeeds. On a need the
 // caller discards every local plan and reruns this function from its top.
 func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, c ledger.Commit, expected *scopedInput) (commandMatch, func(), error) {
-	for _, record := range c.Records {
-		if record.Type == ledger.TypeRuntimeFolderChangeIntended || record.Type == ledger.TypeRuntimeFolderChangeResult {
-			return commandMatch{}, nil, ledger.ErrUnsupportedFolderChange
-		}
-	}
 	d := draftsOf(c)
 	g, scoped, review, paid, registration, loop, continuation, eligibility, err := decodeFamily(d, c.First)
 	if err != nil {
@@ -496,11 +491,17 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 		return commandMatch{}, nil, err
 	}
 	match := commandMatch{group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation, midturn: midturn, promotion: promotion, rights: rights}
+	match.folder, err = decodeFolderFamily(d, c.First)
+	if err != nil {
+		return commandMatch{}, nil, err
+	}
 	match.taskList, err = decodeTaskListFamily(d, c.First)
 	if err != nil {
 		return commandMatch{}, nil, err
 	}
 	switch {
+	case match.folder != nil:
+		match.command, match.found = match.folder.command, true
 	case match.taskList != nil:
 		match.command, match.found = match.taskList.command, true
 	case rights != nil:
@@ -565,6 +566,14 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 	if match.found {
 		if err := s.loopEffectAvailable(ctx, reads, match.command.CommandID, c.First-1); err != nil {
 			return commandMatch{}, nil, err
+		}
+	}
+	if match.folder != nil {
+		if err := s.planFolder(ctx, reads, match.folder); err != nil {
+			if isHistoryNeed(err) || errors.Is(err, ledger.ErrUnsupportedFolderChange) || ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+				return commandMatch{}, nil, err
+			}
+			return commandMatch{}, nil, inconsistent(c.First, "invalid folder change transition")
 		}
 	}
 	var taskListNext taskListState
@@ -655,7 +664,7 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 	if loop != nil {
 		loopNext, err = s.planLoop(ctx, reads, loop, c.First)
 		if err != nil {
-			if isHistoryNeed(err) || ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			if isHistoryNeed(err) || errors.Is(err, ledger.ErrUnsupportedFolderChange) || ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 				return commandMatch{}, nil, err
 			}
 			return commandMatch{}, nil, inconsistent(c.First, "invalid loop transition")
@@ -859,6 +868,7 @@ type commandMatch struct {
 	promotion    *promotionGroup
 	taskList     *taskListGroup
 	rights       *toolRightsGroup
+	folder       *folderGroup
 }
 
 func (s *Service) findCommand(ctx context.Context, reads *historyReadSet, id uuid.UUID, after, through uint64) (commandMatch, error) {
@@ -976,6 +986,10 @@ func (s *Service) commandFromCommit(ctx context.Context, reads *historyReadSet, 
 			return commandMatch{}, err
 		}
 		match := commandMatch{found: true, command: cmd, group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation, midturn: midturn, promotion: promotion, rights: rights}
+		match.folder, err = decodeFolderFamily(draftsOf(c), c.First)
+		if err != nil {
+			return commandMatch{}, err
+		}
 		match.taskList, err = decodeTaskListFamily(draftsOf(c), c.First)
 		if err != nil {
 			return commandMatch{}, err

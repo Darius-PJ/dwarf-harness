@@ -109,6 +109,21 @@ func (s *Service) loopEffectReceipt(ctx context.Context, reads *historyReadSet, 
 		}
 		return nil
 	}
+	if isFolderChange(start.Operation) {
+		if !m.folder.matchesTool(tool) {
+			return ErrInvalid
+		}
+		end, err := s.folderResult(ctx, reads, m.folder, through)
+		if err != nil {
+			return err
+		}
+		if int64(end.Sequence) != result.EffectReceiptSequence ||
+			result.Outcome == "ok" && end.Outcome != "applied" ||
+			result.Outcome == "unknown_effect" && end.Outcome != "unknown" {
+			return ErrInvalid
+		}
+		return nil
+	}
 	if start.Operation == "checks.run" {
 		run := s.p.midturn[start.EffectCommandID]
 		if m.midturn == nil || run == nil || run.origin != tool.origin || run.turn != start.ParentTurnID || run.request.ToolID != start.ToolID || run.ending == nil || run.endingReceipt != result.EffectReceiptSequence {

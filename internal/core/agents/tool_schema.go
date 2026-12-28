@@ -85,7 +85,11 @@ func makeModelTools() ([]modelTool, []modelTool) {
 		if op == "file.search" {
 			minPath = 0
 		}
-		base := []modelField{req("workspace_id", id), opt("task_context_id", id), req("path", modelString("path", minPath, 1024))}
+		base := []modelField{req("workspace_id", id)}
+		if !folderOnly(op) {
+			base = append(base, opt("task_context_id", id))
+		}
+		base = append(base, req("path", modelString("path", minPath, 1024)))
 		s := modelArguments(op, "workspace", append(base, fields...)...)
 		s.pathAlias = true
 		return modelTool{name, description, s}
@@ -95,6 +99,8 @@ func makeModelTools() ([]modelTool, []modelTool) {
 		file("file_search_v1", "file.search", "Search scoped paths or text by literal substring.", req("mode", modelEnum("path", "text")), req("query", text), req("max_bytes", readBytes)),
 		file("file_write_v1", "file.write", "Write a scoped file with an exact previous digest or absent expectation.", req("expected_sha256", modelString("digest_or_absent", 1, 64)), req("text", text)),
 		file("file_edit_v1", "file.edit", "Replace exactly one occurrence in a scoped file with an exact previous digest.", req("expected_sha256", digest), req("old_text", modelString("string", 1, maxObjectBytes)), req("new_text", text)),
+		file("file_rename_v1", "file.rename", "Rename or move one file inside a given folder. The file must match expected_sha256 and new_path must not exist.", req("new_path", modelString("path", 1, 1024)), req("expected_sha256", digest)),
+		file("file_delete_v1", "file.delete", "Delete one file in a given folder. The file must match expected_sha256.", req("expected_sha256", digest)),
 	}
 	status := modelChoice("subject", modelArguments("context.inspect", "context", req("subject", modelEnum("context"))), modelArguments("turn.inspect", "context", req("subject", modelEnum("turn")), req("id", id)), modelArguments("task.inspect", "task_status", req("subject", modelEnum("task")), req("id", id)))
 	common = append(common, modelTool{"core_status_v1", "Inspect authorized context, turn or task metadata.", status})
@@ -196,12 +202,20 @@ func (s *modelSchema) offered(held map[string]bool) bool {
 
 func modelToolDefinitions() []providers.Tool { return offeredDefinitions(nil, nil) }
 
+func folderOnly(op string) bool { return op == "file.rename" || op == "file.delete" }
+
+func isFolderChange(op string) bool {
+	return op == "folder.write" || op == "folder.edit" || op == "folder.rename" || op == "folder.delete"
+}
+
 func folderOperation(operation string) string {
 	switch operation {
 	case "file.read":
 		return "folder.read"
 	case "file.search":
 		return "folder.search"
+	case "file.write", "file.edit", "file.rename", "file.delete":
+		return "folder." + operation[len("file."):]
 	}
 	return ""
 }
@@ -214,6 +228,8 @@ func (tool modelTool) offeredDescription(projects, folders []string) string {
 	if len(folders) > 0 {
 		if tool.schema.operation == "file.search" {
 			end += ` To list a folder, use mode "path" with an empty query.`
+		} else if isFolderChange(folderOperation(tool.schema.operation)) {
+			end += " A change in a folder takes effect at once and is recorded."
 		}
 		// Reserve the first folder if possible, otherwise its omission count.
 		reserve = len(intro) + len(end) + len("; and "+strconv.Itoa(len(folders))+" more")
@@ -268,6 +284,9 @@ func offeredDefinitions(held map[string]bool, projects map[string][]string) []pr
 	}
 	for _, tool := range modelTools {
 		folder := folderOperation(tool.schema.operation)
+		if folderOnly(tool.schema.operation) && !held[folder] {
+			continue
+		}
 		offer := tool.schema.offered(held) || folder != "" && held[folder]
 		if tool.name == "tools_discover_v1" || tool.name == "tools_invoke_v1" {
 			offer = catalogue

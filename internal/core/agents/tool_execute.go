@@ -24,7 +24,7 @@ type loopToolEnvelope struct {
 }
 
 func loopNativeOperation(operation string) bool {
-	return operation == "checks.run" || strings.HasPrefix(operation, "file.") || strings.HasPrefix(operation, "task.") && operation != "task.inspect" && operation != "task.list" || operation == "private.read" || operation == "private.write" || operation == "artifact.read"
+	return isFolderChange(operation) || operation == "checks.run" || strings.HasPrefix(operation, "file.") || strings.HasPrefix(operation, "task.") && operation != "task.inspect" && operation != "task.list" || operation == "private.read" || operation == "private.write" || operation == "artifact.read"
 }
 func (r *loopRuntime) passiveGrant(t *loopTurn, inv *loopInvocation) (uuid.UUID, error) {
 	s := r.service
@@ -211,6 +211,11 @@ func (r *loopRuntime) tool(t *loopTurn) error {
 			}
 			if inv.normalized.Operation == "checks.run" {
 				data, receipt, err = r.checks(t, inv)
+			} else if isFolderChange(inv.normalized.Operation) {
+				data, receipt, correction, err = r.changeFolder(t, inv)
+				if errors.Is(err, ErrRecoveryPending) {
+					return err
+				}
 			} else if inv.folder.FolderID != (uuid.UUID{}) {
 				data, correction, err = r.readFolder(t, inv)
 			} else if strings.HasPrefix(inv.normalized.Operation, "file.") {
@@ -363,6 +368,17 @@ func (r *loopRuntime) toolResultAuthority(ctx context.Context, t *loopTurn, inv 
 	bound := submissionIDs{t.origin.AgentID, t.origin.SessionID, t.origin.ContextID}
 	return s.prepareHistoryLocked(ctx, &historyReadSet{}, &bound, true, func(reads *historyReadSet) error {
 		if inv.folder.FolderID != (uuid.UUID{}) {
+			if isFolderChange(inv.normalized.Operation) {
+				if _, err := s.continuationCallback(ctx, reads, inv.token); err != nil {
+					return err
+				}
+				if err := s.guardedContinuation(ctx, reads, t.origin, t.id, "tool", inv.id, inv.started.start.EffectCommandID, s.p.through); err != nil {
+					return err
+				}
+				if err := s.guardEligibility(t.origin, eligibilityWork{turn: t.id}, s.p.through); err != nil {
+					return err
+				}
+			}
 			return s.authorizeFolder(ctx, reads, t.origin, inv.grant, inv.normalized.Operation, inv.folder.FolderID, s.p.through)
 		}
 		if inv.normalized.Operation == "artifact.read" {
@@ -455,6 +471,21 @@ func (r *loopRuntime) recordToolResult(t *loopTurn, inv *loopInvocation, outcome
 func (r *loopRuntime) stopTool(t *loopTurn, inv *loopInvocation) error {
 	if inv.started == nil {
 		return nil
+	}
+	if isFolderChange(inv.started.start.Operation) {
+		status, err := r.service.lookupFolder(context.Background(), inv.started.start.EffectCommandID)
+		if err != nil {
+			return err
+		}
+		if status.intent != nil && status.decision.Sequence == 0 {
+			return ErrRecoveryPending
+		}
+		outcome := "unavailable"
+		if status.decision.Outcome == "unknown" {
+			outcome = "unknown_effect"
+		}
+		_, err = r.recordToolResult(t, inv, outcome, nil, &modelToolCorrection{Code: outcome}, status.decision.Sequence)
+		return err
 	}
 	if inv.started.start.Operation == "checks.run" {
 		sequence, err := r.service.stopMidTurn(context.Background(), inv.started.start.EffectCommandID, "cancelled", "checks_cancelled")

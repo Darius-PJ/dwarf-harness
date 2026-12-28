@@ -2,11 +2,13 @@ package agents
 
 import (
 	"bytes"
+	"cmp"
 	"container/list"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"hash/crc32"
+	"slices"
 	"sync"
 	"uuid"
 
@@ -868,6 +870,10 @@ func (h *historyIndex) command(id uuid.UUID, after, through uint64) (commandMatc
 				if rightsErr != nil {
 					err = rightsErr
 				}
+				folder, folderErr := decodeFolderFamily(drafts, e.first)
+				if folderErr != nil {
+					err = folderErr
+				}
 				occurrences := 0
 				for _, draft := range drafts {
 					if draft.Type == ledger.TypeCommand {
@@ -879,8 +885,8 @@ func (h *historyIndex) command(id uuid.UUID, after, through uint64) (commandMatc
 						}
 					}
 				}
-				if err == nil && occurrences == 1 && (g != nil || scoped != nil || review != nil || paid != nil || registration != nil || loop != nil || continuation != nil || eligibility != nil || service != nil || launcher != nil || validation != nil || midturn != nil || promotion != nil || taskList != nil || rights != nil) {
-					return commandMatch{found: true, command: command, group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation, midturn: midturn, promotion: promotion, taskList: taskList, rights: rights}, true
+				if err == nil && occurrences == 1 && (g != nil || scoped != nil || review != nil || paid != nil || registration != nil || loop != nil || continuation != nil || eligibility != nil || service != nil || launcher != nil || validation != nil || midturn != nil || promotion != nil || taskList != nil || rights != nil || folder != nil) {
+					return commandMatch{found: true, command: command, group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation, midturn: midturn, promotion: promotion, taskList: taskList, rights: rights, folder: folder}, true
 				}
 			}
 		}
@@ -899,7 +905,7 @@ func (h *historyIndex) putCommand(id uuid.UUID, after, through uint64, match com
 		v := historyCommandValue{Command: command}
 		// Unconsumed families need only the F0 identity, not arbitrary
 		// payloads that this service neither interprets nor retains.
-		if match.group != nil || match.scoped != nil || match.review != nil || match.paid != nil || match.registration != nil || match.loop != nil || match.continuation != nil || match.eligibility != nil || match.service != nil || match.launcher != nil || match.validation != nil || match.midturn != nil || match.promotion != nil || match.taskList != nil || match.rights != nil {
+		if match.group != nil || match.scoped != nil || match.review != nil || match.paid != nil || match.registration != nil || match.loop != nil || match.continuation != nil || match.eligibility != nil || match.service != nil || match.launcher != nil || match.validation != nil || match.midturn != nil || match.promotion != nil || match.taskList != nil || match.rights != nil || match.folder != nil {
 			v.Drafts = historyDrafts(draftsOf(commit))
 		}
 		e.first, e.last = commit.First, commit.Last
@@ -941,6 +947,10 @@ func (h *historyIndex) source(sequence int64, through uint64, colony uuid.UUID) 
 		_, err = ledger.DecodeRuntimeWorkAdmitted(record.Payload)
 	case ledger.TypeRuntimeScopedReceipt:
 		_, err = ledger.DecodeRuntimeScopedReceipt(record.Payload)
+	case ledger.TypeRuntimeFolderChangeIntended:
+		_, err = ledger.DecodeRuntimeFolderChangeIntended(record.Payload)
+	case ledger.TypeRuntimeFolderChangeResult:
+		_, err = ledger.DecodeRuntimeFolderChangeResult(record.Payload)
 	default:
 		return ledger.Record{}, false
 	}
@@ -1041,6 +1051,8 @@ const (
 	// One occurrence per changed slot. Retain positions, revisions, digests
 	// and sizes, never private text. The link identifies the bound session.
 	directoryPrivateChange
+	directoryFolderIntent
+	directoryFolderResult
 )
 
 type directoryKey struct {
@@ -1277,6 +1289,27 @@ func (d *commandDirectory) advance(c ledger.Commit, generation uint64) {
 		case ledger.TypeRuntimeEligibilityChanged:
 			_, err = ledger.DecodeRuntimeEligibilityChanged(r.Payload)
 			key = directoryKey{kind: directoryEligibility, id: r.AgentID}
+		case ledger.TypeRuntimeFolderChangeIntended:
+			key = directoryKey{kind: directoryFolderIntent}
+			row.link = r.OperationID
+		case ledger.TypeRuntimeFolderChangeResult:
+			result, decodeErr := ledger.DecodeRuntimeFolderChangeResult(r.Payload)
+			if decodeErr != nil {
+				d.known = false
+				return
+			}
+			intent := uint64(result.Submission.Arguments.(ledger.FolderResultArguments).IntentSequence)
+			k := directoryKey{kind: directoryFolderIntent}
+			bucket := d.rows[k]
+			i, found := slices.BinarySearchFunc(bucket.rows, intent, func(r directoryRow, seq uint64) int {
+				return cmp.Compare(r.sequence, seq)
+			})
+			if !found || bucket.count != len(bucket.rows) || !d.validRow(k, bucket.rows[i]) {
+				d.known = false
+				return
+			}
+			key = directoryKey{kind: directoryFolderResult, id: bucket.rows[i].link}
+			row.linkSequence = intent
 		case ledger.TypeRuntimeToolStarted:
 			var v ledger.RuntimeToolStarted
 			v, err = ledger.DecodeRuntimeToolStarted(r.Payload)

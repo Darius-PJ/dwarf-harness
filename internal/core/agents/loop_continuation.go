@@ -31,6 +31,9 @@ func (s *Service) resolveFolderTools(origin ledger.Origin, tools []loopInvocatio
 		}
 		folder, known := s.p.folders[call.Target.WorkspaceID]
 		if !known {
+			if folderOnly(call.Operation) {
+				inv.correction = &modelToolCorrection{Code: "unrecognized", Renderable: true}
+			}
 			continue
 		}
 		op := folderOperation(call.Operation)

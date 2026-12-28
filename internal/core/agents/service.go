@@ -36,6 +36,8 @@ type serviceDeps struct {
 	afterScopedCommit       func(ScopedReceipt) error
 	afterScopedClaim        func(ledger.ScopedSubmission)
 	afterLoopCommit         func(ledger.RuntimeLoopReceipt)
+	afterFolderIntent       func()
+	afterFolderApply        func()
 	afterLoopPrepare        func(uuid.UUID)
 	afterStopSnapshot       func(ledger.RuntimeContinuationChanged)
 	afterReviewCommit       func(ReviewReceipt) error
@@ -176,6 +178,8 @@ type Service struct {
 	store         privateStore
 	colony        string
 	folderHost    folderHost
+	folderGate    chan struct{}
+	folderCopies  folderCopies // Exclusively owned by the holder of folderGate.
 	limits        Limits
 	deps          serviceDeps
 	dirs          directoryDurability
@@ -231,6 +235,8 @@ func openServiceMode(ctx context.Context, store privateStore, colonyDir string, 
 		deps.reviewClock = func() (int64, error) { return time.Now().UTC().UnixNano(), nil }
 	}
 	s := &Service{store: store, colony: colony, limits: limits, deps: deps, p: newProjection(), history: newHistoryIndex(), gates: map[scopeKey]*scopeGate{}, closeSignal: make(chan struct{}), promotion: newPromotionRuntime()}
+	s.folderGate = make(chan struct{}, 1)
+	s.folderCopies.limit = folderCopyBytes
 	through := store.Durable()
 	var checkpoint *ledger.ReadCheckpoint
 	if through != s.p.through {
@@ -279,6 +285,11 @@ func (s *Service) Close() error {
 	if runtime != nil {
 		shutdownErr = runtime.shutdown()
 	}
+	// An owner restore past its intent still owes a result. Fence admission
+	// only after it releases the slot, never while holding Service.mu.
+	if s.folderGate != nil {
+		s.folderGate <- struct{}{}
+	}
 	s.mu.Lock()
 	first := !s.closed
 	s.closed = true
@@ -291,6 +302,9 @@ func (s *Service) Close() error {
 		}
 	}
 	s.mu.Unlock()
+	if s.folderGate != nil {
+		<-s.folderGate
+	}
 	if first && s.deps.afterCloseFence != nil {
 		s.deps.afterCloseFence()
 	}
@@ -414,6 +428,7 @@ func privateConsumption() ledger.Consumption {
 		ledger.TypeRuntimeDeclarationChanged: {1}, ledger.TypeRuntimeRegistrationReceipt: {1},
 		ledger.TypePrivateTurnRevision: {1}, ledger.TypeRuntimeTurnBound: {1},
 		ledger.TypeRuntimeToolStarted: {1}, ledger.TypeRuntimeToolResult: {1},
+		ledger.TypeRuntimeFolderChangeIntended: {1}, ledger.TypeRuntimeFolderChangeResult: {1},
 		ledger.TypeRuntimeTurnResult: {1}, ledger.TypeRuntimeLoopReceipt: {1},
 		ledger.TypeRuntimeContinuationChanged: {1}, ledger.TypeRuntimeContinuationReceipt: {1},
 		ledger.TypeRuntimeEligibilityChanged: {1}, ledger.TypeRuntimeEligibilityReceipt: {1},

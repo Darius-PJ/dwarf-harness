@@ -537,7 +537,7 @@ func (s *Service) folderNotice(ctx context.Context, event session.Event, through
 	origin := ledger.Origin{AgentID: event.AgentID, SessionID: event.ExecutionSessionID, ContextID: event.ContextID}
 	raw, err := s.readLoopObject(ctx, origin, start.RequestObject)
 	var request modelToolInvocation
-	var args loopFileArgs
+	var args folderFileArgs
 	if err != nil || decodeLoopJSON(raw, &request) != nil || request.Operation != start.Operation || decodeLoopJSON(request.Arguments, &args) != nil {
 		return nil
 	}
@@ -558,9 +558,25 @@ func (s *Service) folderNotice(ctx context.Context, event session.Event, through
 	notice := &session.FolderNotice{
 		ToolID: start.ToolID, Operation: start.Operation, Outcome: result.Outcome,
 		FolderID: folder.FolderID, Folder: request.Folder, FolderPath: folder.Path, Path: args.Path,
+		NewPath: args.NewPath, Created: start.Operation == "folder.write" && args.ExpectedSHA256 == "absent",
 	}
 	if output.Error != nil && output.Error.Folder != nil {
 		notice.Cause = output.Error.Folder.Cause
+	}
+	if result.EffectReceiptSequence != 0 {
+		r, found, err := s.sourceRecord(ctx, nil, result.EffectReceiptSequence, through)
+		if err != nil || !found || r.Type != ledger.TypeRuntimeFolderChangeResult {
+			return nil
+		}
+		v, err := ledger.DecodeRuntimeFolderChangeResult(r.Payload)
+		if err != nil {
+			return nil
+		}
+		end := v.Submission.Arguments.(ledger.FolderResultArguments)
+		notice.Change, notice.Native = uint64(end.IntentSequence), end.Outcome
+		if notice.Cause == "" {
+			notice.Cause = end.Reason
+		}
 	}
 	return notice
 }

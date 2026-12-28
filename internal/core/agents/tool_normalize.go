@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 	"uuid"
 
@@ -500,6 +501,9 @@ func modelCanonical(s *modelSchema, value any) json.RawMessage {
 
 func modelSemanticArguments(operation, target string, a map[string]any) *modelToolCorrection {
 	bad := func(field, allowed string) *modelToolCorrection { return modelCorrection(field, allowed, true) }
+	if operation == "file.rename" && strings.EqualFold(a["new_path"].(string), a["path"].(string)) {
+		return bad("new_path", "different file name")
+	}
 	if operation == "task.assign" || operation == "task.reassign" {
 		_, id := a["expected_assignment_id"]
 		generation, hasGeneration := a["expected_generation"]

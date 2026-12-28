@@ -347,6 +347,13 @@ func loopSupportedTool(start ledger.RuntimeToolStarted) bool {
 	if start.Operation == "checks.run" {
 		return start.EffectCommandID != (uuid.UUID{}) && start.GrantID == (uuid.UUID{}) && start.Target != nil && start.Target.Kind == "workspace" && start.Target.PathPrefix == ""
 	}
+	if isFolderChange(start.Operation) {
+		return start.EffectCommandID != (uuid.UUID{}) && start.GrantID == (uuid.UUID{}) && start.Target == nil &&
+			start.ToolName == "file_"+start.Operation[len("folder."):]+"_v1"
+	}
+	if folderOnly(start.Operation) {
+		return false
+	}
 	if start.Operation == "folder.read" || start.Operation == "folder.search" {
 		return start.EffectCommandID == (uuid.UUID{}) && start.GrantID != (uuid.UUID{}) && start.Target == nil &&
 			(start.Operation == "folder.read" && start.ToolName == "file_read_v1" || start.Operation == "folder.search" && start.ToolName == "file_search_v1")

@@ -17,6 +17,16 @@ var (
 	ErrServicePageStale = errors.New("agents: service outage page is stale")
 )
 
+// FolderRecovery reports one decision made at startup. The two copy flags
+// distinguish a missing copy from a change that never needed one.
+type FolderRecovery struct {
+	Agent, Folder, Path, NewPath string
+	Change, RestoreOf            uint64
+	Outcome, Reason              string
+	Created, Deleted             bool
+	EarlierContent, Kept         bool
+}
+
 // FolderNotice is an owner view. FolderPath never goes to the provider.
 type FolderNotice struct {
 	ToolID     uuid.UUID `json:"tool_id"`
@@ -26,7 +36,11 @@ type FolderNotice struct {
 	Folder     string    `json:"folder"`
 	FolderPath string    `json:"folder_path"`
 	Path       string    `json:"path"`
+	NewPath    string    `json:"new_path,omitempty"`
 	Cause      string    `json:"cause,omitempty"`
+	Change     uint64    `json:"change,omitempty"`
+	Native     string    `json:"native,omitempty"`
+	Created    bool      `json:"created,omitempty"`
 }
 
 // ChecksCause contains only Core-selected tokens and validated identities;

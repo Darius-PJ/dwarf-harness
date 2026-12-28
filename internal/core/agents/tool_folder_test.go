@@ -108,8 +108,7 @@ func TestLoopFolderReadOnlyAgent(t *testing.T) {
 		t.Logf("hard link refused by host (%v); using Git data for refusal", err)
 		link, skipped = ".git/HEAD", 1
 	}
-	// A change-only grant affects numbering but must not offer either
-	// changing tools or a read of that other folder.
+	// The two grants share numbering, never access to each other's files.
 	first := change(request("give", "folder_change", other), ToolsGiven)
 	given := change(give, ToolsGiven)
 	if !first.ColonyUpgraded || given.ColonyUpgraded || given.FolderName != "Notes (2)" {
@@ -215,8 +214,10 @@ func TestLoopFolderReadOnlyAgent(t *testing.T) {
 			t.Fatalf("wrong folder disclosure: %s", desc)
 		}
 	}
-	if offer["file_write_v1"] != "" || offer["file_edit_v1"] != "" {
-		t.Fatal("folder grant offered changes")
+	for _, name := range []string{"file_write_v1", "file_edit_v1", "file_rename_v1", "file_delete_v1"} {
+		if !strings.Contains(offer[name], first.Folder.FolderID.String()) || strings.Contains(offer[name], id.String()) {
+			t.Fatalf("wrong change authority for %s: %s", name, offer[name])
+		}
 	}
 	var listing, text loopSearchResult
 	if json.Unmarshal(later[1].Data, &listing) != nil || listing.Incomplete || listing.Skipped != skipped || !slices.Equal(listing.Matches, []loopSearchMatch{{Path: "big"}, {Path: "binary"}, {Path: "sub"}, {Path: "sub/note.txt"}}) {
