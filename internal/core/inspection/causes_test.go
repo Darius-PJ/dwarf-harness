@@ -116,6 +116,7 @@ func TestCauseNormalAndRefusedEndings(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, outcome, reason, resources, want string }{
 		{"natural_completion", "finished", "completed", "released", "cause_not_recorded"},
+		{"task_boundary", "finished", "completed", "released", "cause_not_recorded"},
 		{"recorded_time_bound", "unavailable", "checks_time_bound", "released", "checks_time_bound"},
 		{"recorded_quarantine", "unavailable", "checks_time_bound", "quarantined", "checks_native_quarantined"},
 	} {
@@ -143,6 +144,13 @@ func TestCauseNormalAndRefusedEndings(t *testing.T) {
 					p, e := ledger.DecodeRuntimeContinuationChanged(r.Payload)
 					if e != nil {
 						t.Fatal(e)
+					}
+					if tc.name == "task_boundary" {
+						if p.StopReason != "" {
+							p.StopReason, p.CancelCommandID = "task_boundary", uuid.UUID{}
+						}
+						r.Payload, err = p.Encode()
+						break
 					}
 					p.StopReason, p.CancelCommandID = "", uuid.UUID{}
 					if p.State == "stopping" {
@@ -187,6 +195,9 @@ func TestCauseNormalAndRefusedEndings(t *testing.T) {
 						t.Fatal(e)
 					}
 					p.Outcome, p.Reason, p.FinalMessageObject = "finished", "natural_stop", &bound.RenderObject
+					if tc.name == "task_boundary" {
+						p.Outcome, p.Reason, p.FinalMessageObject = "yielded", "task_boundary", nil
+					}
 					r.Payload, err = p.Encode()
 				}
 				if err != nil {

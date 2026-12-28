@@ -136,6 +136,9 @@ func TestNewCatalogue(t *testing.T) {
 		{"runtime.grant_issued", 2}:        true,
 		{"runtime.grant_revoked", 2}:       true,
 		{"runtime.tool_rights_receipt", 1}: true,
+
+		{"runtime.task_list_changed", 1}: true,
+		{"runtime.command_receipt", 2}:   true,
 	}
 	for tv := range want {
 		v2 := TypeVersion{tv.Type, 2}

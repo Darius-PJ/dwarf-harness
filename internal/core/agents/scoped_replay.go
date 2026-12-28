@@ -41,9 +41,12 @@ func isScopedType(typ string) bool {
 // Dispatch complete groups before any family validator. Shared F0 records do
 // not select a family; no group may embed two F3 families.
 func decodeFamily(drafts []ledger.Draft, first uint64) (*privateGroup, *scopedGroup, *reviewGroup, *paidGroup, *registrationGroup, *loopGroup, *continuationGroup, *eligibilityGroup, error) {
+	if list, err := decodeTaskListFamily(drafts, first); list != nil || err != nil {
+		return nil, nil, nil, nil, nil, nil, nil, nil, err
+	}
 	var private, scoped, review, paid, registration, loop, continuation, eligibility, service, launcher, validation, midturn, promotion bool
 	for _, draft := range drafts {
-		private = private || isPrivateType(draft.Type)
+		private = private || isPrivateType(draft)
 		scoped = scoped || isScopedType(draft.Type)
 		review = review || isReviewType(draft.Type)
 		paid = paid || isPaidType(draft.Type)

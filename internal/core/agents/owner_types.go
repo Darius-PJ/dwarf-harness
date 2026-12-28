@@ -144,7 +144,7 @@ func continuationKnownWait(reason string) bool {
 
 func continuationKnownStop(reason string) bool {
 	switch reason {
-	case "", "cancelled", "shutdown", "deadline", "loop_limit", "authority_lost", "integrity", "provider_error", "content_invalid", "request_too_large", "unresolved_result", "scratch_pending":
+	case "", "cancelled", "shutdown", "deadline", "loop_limit", "authority_lost", "integrity", "provider_error", "content_invalid", "request_too_large", "unresolved_result", "scratch_pending", "task_boundary", "money_limit":
 		return true
 	}
 	return false

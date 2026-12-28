@@ -158,13 +158,16 @@ func (q *Query) projectCauses(ctx context.Context, record ledger.Record, rows []
 	evidence := "recorded"
 	switch record.Type {
 	case ledger.TypeRuntimeTurnResult:
-		if row.Status == "finished" {
+		if row.Status == "finished" || row.Status == "yielded" && (code == "task_boundary" || code == "money_limit") {
 			return nil, nil
 		}
 	case ledger.TypeRuntimeContinuationChanged:
 		p, err := ledger.DecodeRuntimeContinuationChanged(record.Payload)
 		if err != nil {
 			return nil, err
+		}
+		if p.StopReason == "task_boundary" || p.StopReason == "money_limit" {
+			return nil, nil
 		}
 		if p.StopReason != "" {
 			code = p.StopReason

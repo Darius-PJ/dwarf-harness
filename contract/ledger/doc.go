@@ -187,7 +187,8 @@
 // types, the two F7-30 types, the eleven F4-17 types, the six F4-152
 // types and the one additive F2-20 type below, each at version 1
 // (90 types), plus F3-160's one new type at version 1 and two new
-// versions of earlier grant types (91 types, 93 type versions in all).
+// versions of earlier grant types, and F3-166's one new type at version 1
+// and one new receipt version (92 types, 95 type versions in all).
 // F2-05 joined by the owner's additive freeze (D115); it does not change F0
 // or format version 1. F2-06 is ticket 06's part of F2, frozen (D118),
 // also by addition to format version 1.
@@ -240,6 +241,8 @@
 // availability implies no operational producer, validation gate or landing.
 // F3-160 is ticket 160's part of F3, frozen (D207), also by addition
 // to format version 1; record availability implies no tool rights writer.
+// F3-166 is ticket 166's part of F3, frozen (D208), also by addition
+// to format version 1; record availability implies no task list writer.
 // The type namespace "ledger." is reserved for F0
 // record types: no other record family may use it. The namespace "fixture."
 // is reserved for this contract's golden fixtures and tests: no record
@@ -5041,4 +5044,97 @@
 // TestToolRightsRoundTrip -update writes testdata/f3/160/log's two example
 // commits: a read give in one project and a read take across all projects.
 // They illustrate the groups, not an agent and workspace registration log.
+//
+// # F3-166: continuing through an agent's task list
+//
+// F3-166 is frozen (D208). C3 owns the payloads; only internal/core/agents
+// may produce them through Core's ledger store. This freeze adds replay,
+// not a writer. It changes no earlier codec, group encoding or golden.
+//
+// One commit, in order, is ledger.command v1, runtime.task_list_changed v1,
+// runtime.command_receipt v2. The command and receipt actors are the
+// submission actor; the change actor is core. All three envelopes carry
+// the registered agent, its session and its General context, matching the
+// origin, and operation_id equal to the command ID. None carries turn_id,
+// measurement_path or body_refs. The receipt binds the same command_id and
+// submission_sha256 as the command, with outcome recorded and effect_sequence
+// the change's sequence. The digest covers the compact schema-16 submission.
+//
+// Members in compact wire and preimage order; ? means omitted when absent:
+//
+//	runtime.task_list_changed v1
+//	  run_id, expected_version, version, action, state, limits, turns_started,
+//	  reason?, cause?, task_binding?, turn_id?, related_task_id?
+//	  limits: max_turns, deadline_utc_ns, allowance_micros
+//	  task_binding: task_id, assignment_id, generation
+//	runtime.command_receipt v2
+//	  command_id, submission_sha256, submission, outcome, effect_sequence
+//	  submission: schema, actor, origin, operation, run_id, expected_version, arguments
+//	  origin: agent_id, session_id, context_id
+//
+// F3-15's JSON rules apply. Each complete payload, including the receipt
+// and the submission separately, fits 65,536 bytes. Require strict UTF-8,
+// unique keys at every depth, no null known field, canonical UUIDv7s,
+// nonzero lowercase SHA-256 digests and plain unsigned decimal integers
+// through MaxInt64. Ignore unknown optional members; emit only known ones.
+// Members specific to another operation's arguments are forbidden. Limits,
+// duration_ns and generation are positive; turns_started is in [0,max_turns].
+//
+// Schema is 16. Operation, actor and argument shape are closed:
+//
+//	task_list.on      owner  max_turns, duration_ns, allowance_micros
+//	task_list.resume  owner  {}
+//	task_list.off     owner  {}
+//	task_list.stop    owner  {}
+//	task_list.turn    core   turn_id, task_binding
+//	task_list.end     core   reason, cause?, task_binding?, turn_id?, related_task_id?
+//
+// Replay checks the action against the operation's last component, run_id
+// and expected_version against the submission, and version against the
+// agent's previous version plus one (initially zero, never reset). Only on
+// sets new limits. From any state it starts a run with a different run_id,
+// state on and zero turns; max_turns and allowance_micros match the request.
+// The deadline_utc_ns is Core's clock sample plus duration_ns. Replay checks
+// positivity, not the sum: the sample is not the record's event time.
+//
+// Resume needs an existing run and returns to on. Off, stop, turn and end
+// require on. Off and stop leave the list stopped with reason owner_off and
+// owner_stop respectively. End leaves it stopped with the submitted details.
+// Turn keeps it on, copies the submitted turn_id and task_binding, and adds
+// one to turns_started without exceeding max_turns. Its ID must be unique
+// in the current run and have no native work. No other action carries turn
+// details except end. Resume, off, stop, turn and end preserve the run and
+// limits; only turn increments the count. Replay retains the last turn and
+// current run's turn IDs until the next on. It never arms a list.
+//
+// Action, state, reason and cause are open ^[a-z][a-z0-9_]*$ tokens of at
+// most 64 ASCII bytes. In addition to the two owner reasons, writers use:
+//
+//	list_done, no_ready_task, answer_needed, decision_needed, review_needed,
+//	task_failed, task_cancelled, assignment_changed, turn_failed,
+//	turn_cancelled, no_progress, turn_limit, time_limit, money_limit,
+//	prerequisite_missing, start_refused, dependency_unlanded, dependency_stale
+//
+// Prerequisite causes are settings_missing, route_unavailable,
+// credential_missing, spend_ceiling_missing, spend_disabled, right_turn_start,
+// right_model_call, right_task_start, right_task_submit, right_task_complete
+// and right_description_read. A refused start reports the refusal's code or
+// denied, unavailable, too_large, eligibility_held or integrity. A well-formed
+// unfamiliar cause is retained as recorded; it explains a stop and does not
+// restrict use. An unfamiliar action, state or reason makes only this agent's
+// list unsupported: it cannot be armed and operations return ErrUnavailable.
+//
+// Additive readings: F3-15 loop.end and runtime.turn_result v1 accept yielded
+// with reason task_boundary or money_limit only for an agent with an earlier
+// F3-166 record. There is no final message; the native ending is released.
+// Both reasons also join F3-16 stop_reason. Neither normal yield is a failure.
+//
+// Agents consume runtime.task_list_changed at version 1 and distinguish
+// runtime.command_receipt v1 (F3-10) from v2 (F3-166) before private replay.
+// A version-1-only receipt reader skips the new change type but refuses the
+// first v2 receipt before returning that commit. An older host therefore
+// cannot read past the first on. A never-enabled log needs no migration.
+//
+// TestTaskListRoundTrip -update writes testdata/f3/166/log: the F3-10
+// registration followed by on, turn, end, resume, turn, off, on and stop.
 package ledger

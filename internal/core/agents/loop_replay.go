@@ -282,6 +282,10 @@ func (s *Service) planLoop(ctx context.Context, reads *historyReadSet, g *loopGr
 			outcome = "cancelled"
 		case "interrupted":
 			outcome = "interrupted"
+		case "yielded":
+			if _, exists := s.p.taskLists[sub.Origin.AgentID]; !exists || a.Reason != "task_boundary" && a.Reason != "money_limit" || a.FinalMessageObject != nil {
+				return plan, ErrInvalid
+			}
 		case "finished", "failed":
 		default:
 			return plan, ErrUnavailable

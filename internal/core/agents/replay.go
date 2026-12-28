@@ -29,7 +29,7 @@ type privateGroup struct {
 func decodeGroup(d []ledger.Draft, first uint64) (*privateGroup, error) {
 	found := false
 	for _, r := range d {
-		found = found || isPrivateType(r.Type)
+		found = found || isPrivateType(r)
 	}
 	if !found {
 		return nil, nil
@@ -487,7 +487,13 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 		return commandMatch{}, nil, err
 	}
 	match := commandMatch{group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation, midturn: midturn, promotion: promotion}
+	match.taskList, err = decodeTaskListFamily(d, c.First)
+	if err != nil {
+		return commandMatch{}, nil, err
+	}
 	switch {
+	case match.taskList != nil:
+		match.command, match.found = match.taskList.command, true
 	case g != nil:
 		match.command, match.found = g.command, true
 	case scoped != nil:
@@ -547,6 +553,13 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 	}
 	if match.found {
 		if err := s.loopEffectAvailable(ctx, reads, match.command.CommandID, c.First-1); err != nil {
+			return commandMatch{}, nil, err
+		}
+	}
+	var taskListNext taskListState
+	if match.taskList != nil {
+		taskListNext, err = s.planTaskList(ctx, reads, match.taskList)
+		if err != nil {
 			return commandMatch{}, nil, err
 		}
 	}
@@ -737,6 +750,9 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 			}
 			s.notifyServiceTimerLocked()
 		}
+		if match.taskList != nil {
+			s.p.installTaskList(match.taskList, taskListNext)
+		}
 		if g != nil {
 			s.p.install(g, privateNext)
 		}
@@ -817,6 +833,7 @@ type commandMatch struct {
 	validation   *validationGroup
 	midturn      *midTurnGroup
 	promotion    *promotionGroup
+	taskList     *taskListGroup
 }
 
 func (s *Service) findCommand(ctx context.Context, reads *historyReadSet, id uuid.UUID, after, through uint64) (commandMatch, error) {
@@ -930,6 +947,10 @@ func (s *Service) commandFromCommit(ctx context.Context, reads *historyReadSet, 
 			return commandMatch{}, err
 		}
 		match := commandMatch{found: true, command: cmd, group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation, midturn: midturn, promotion: promotion}
+		match.taskList, err = decodeTaskListFamily(draftsOf(c), c.First)
+		if err != nil {
+			return commandMatch{}, err
+		}
 		if s.deps.beforeHistoryFill != nil {
 			s.deps.beforeHistoryFill(historyKey{kind: historyCommand, id: id})
 		}

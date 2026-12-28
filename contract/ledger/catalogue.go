@@ -83,6 +83,8 @@ func (c Catalogue) Contains(tv TypeVersion) bool { return c.set[tv] }
 // F2-20 adds TypePromotionReceipt at version 1, frozen (D196).
 // F3-160 adds TypeRuntimeGrantIssued and TypeRuntimeGrantRevoked at version 2
 // and TypeRuntimeToolRightsReceipt at version 1, frozen (D207).
+// F3-166 adds TypeRuntimeTaskListChanged at version 1 and
+// TypeRuntimeCommandReceipt at version 2, frozen (D208).
 func Defined() Catalogue {
 	return Catalogue{set: map[TypeVersion]bool{
 		{TypeCommand, 1}:                        true,
@@ -186,5 +188,9 @@ func Defined() Catalogue {
 		{TypeRuntimeGrantIssued, 2}:       true,
 		{TypeRuntimeGrantRevoked, 2}:      true,
 		{TypeRuntimeToolRightsReceipt, 1}: true,
+
+		// F3-166, frozen (D208).
+		{TypeRuntimeTaskListChanged, 1}: true,
+		{TypeRuntimeCommandReceipt, 2}:  true,
 	}}
 }

@@ -129,6 +129,7 @@ type projection struct {
 	validation           validationProjection
 	midturn              map[uuid.UUID]*midTurnRun
 	promotions           map[uuid.UUID]promotionRequestState
+	taskLists            map[uuid.UUID]taskListState
 }
 
 func newProjection() projection {
@@ -154,6 +155,7 @@ func newProjection() projection {
 		validation: newValidationProjection(),
 		midturn:    map[uuid.UUID]*midTurnRun{},
 		promotions: map[uuid.UUID]promotionRequestState{},
+		taskLists:  map[uuid.UUID]taskListState{},
 	}
 }
 
@@ -392,8 +394,9 @@ func (s *Service) scopeIssuesLocked(ids submissionIDs, scope string) error {
 func privateConsumption() ledger.Consumption {
 	return ledger.Consumption{
 		ledger.TypeCommand: {1}, ledger.TypeBodyPin: {1}, ledger.TypeBodyUnpin: {1},
-		ledger.TypeRuntimeAgentRegistered: {1}, ledger.TypeRuntimeContextCreated: {1}, ledger.TypePrivateRevision: {1}, ledger.TypeRuntimeCommandReceipt: {1},
-		ledger.TypeWorkspaceRegistered: {1}, ledger.TypeScratchCreated: {1}, ledger.TypeScratchClosed: {1},
+		ledger.TypeRuntimeAgentRegistered: {1}, ledger.TypeRuntimeContextCreated: {1}, ledger.TypePrivateRevision: {1}, ledger.TypeRuntimeCommandReceipt: {1, 2},
+		ledger.TypeRuntimeTaskListChanged: {1},
+		ledger.TypeWorkspaceRegistered:    {1}, ledger.TypeScratchCreated: {1}, ledger.TypeScratchClosed: {1},
 		ledger.TypeRuntimeGrantIssued: {1}, ledger.TypeRuntimeGrantRevoked: {1}, ledger.TypeRuntimeTaskChanged: {1}, ledger.TypeRuntimeCapacityConfigured: {1},
 		ledger.TypeRuntimeWorkAdmitted: {1}, ledger.TypeRuntimeWorkDispatched: {1}, ledger.TypeRuntimeWorkEnded: {1}, ledger.TypeRuntimeLocalUsed: {1},
 		ledger.TypePrivateScopedRevision: {1}, ledger.TypeRuntimeScopedReceipt: {1},
@@ -423,8 +426,8 @@ func privateConsumption() ledger.Consumption {
 		ledger.TypePromotionAccepted: {1}, ledger.TypePromotionNoChange: {1}, ledger.TypePromotionFailed: {1},
 	}
 }
-func isPrivateType(t string) bool {
-	return t == ledger.TypeRuntimeAgentRegistered || t == ledger.TypeRuntimeContextCreated || t == ledger.TypePrivateRevision || t == ledger.TypeRuntimeCommandReceipt
+func isPrivateType(r ledger.Draft) bool {
+	return r.Type == ledger.TypeRuntimeAgentRegistered || r.Type == ledger.TypeRuntimeContextCreated || r.Type == ledger.TypePrivateRevision || r.Type == ledger.TypeRuntimeCommandReceipt && r.TypeVersion == 1
 }
 func (s *Service) releasePreparation() { s.mu.Lock(); s.preparing--; s.mu.Unlock() }
 func inconsistent(seq uint64, reason string) error {
