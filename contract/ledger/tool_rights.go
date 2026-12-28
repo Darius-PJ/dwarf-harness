@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"unicode/utf8"
 	"uuid"
 )
 
@@ -29,6 +30,9 @@ var toolRightsBundles = map[string]struct {
 	"tasks":  {"assigned_task", []string{"task.cancel", "task.inspect", "task.resume", "task.start", "task.submit", "task.wait"}},
 	"finish": {"assigned_task", []string{"task.complete"}},
 	"web":    {"web", []string{"web.read"}},
+
+	"folder_read":   {"folder", []string{"folder.read", "folder.search"}},
+	"folder_change": {"folder", []string{"folder.delete", "folder.edit", "folder.rename", "folder.write"}},
 }
 
 // ToolRightsBundle returns the region kind and a fresh, sorted operation
@@ -87,10 +91,21 @@ type ToolRightsWeb struct {
 	Origin WebSite `json:"origin,omitzero"`
 }
 
+// ToolRightsFolder binds a recorded path to the directory's native identity.
+// It is the same value in a grant region and a schema-15 selector.
+type ToolRightsFolder struct {
+	FolderID uuid.UUID `json:"folder_id"`
+	Platform string    `json:"platform"`
+	Path     string    `json:"path"`
+	Volume   string    `json:"volume"`
+	File     string    `json:"file"`
+}
+
 type ToolRightsRegion struct {
 	Kind        string    `json:"kind"`
 	WorkspaceID uuid.UUID `json:"workspace_id,omitzero"`
 	ToolRightsWeb
+	Folder ToolRightsFolder `json:"folder,omitzero"`
 }
 
 // RuntimeGrantIssuedV2 gives one agent an owner root, not a delegation.
@@ -118,15 +133,17 @@ type RuntimeGrantRevokedV2 struct {
 
 // ToolRightsSubmission is the canonical schema-15 preimage. A workspace
 // take without WorkspaceID applies across projects. A web take without
-// Web applies to all of the agent's web grants.
+// Web applies to all of the agent's web grants. A folder take without
+// Folder applies to every folder grant of that right.
 type ToolRightsSubmission struct {
-	Schema      int64         `json:"schema"`
-	Actor       string        `json:"actor"`
-	AgentID     uuid.UUID     `json:"agent_id"`
-	Action      string        `json:"action"`
-	Right       string        `json:"right"`
-	WorkspaceID uuid.UUID     `json:"workspace_id,omitzero"`
-	Web         ToolRightsWeb `json:"web,omitzero"`
+	Schema      int64            `json:"schema"`
+	Actor       string           `json:"actor"`
+	AgentID     uuid.UUID        `json:"agent_id"`
+	Action      string           `json:"action"`
+	Right       string           `json:"right"`
+	WorkspaceID uuid.UUID        `json:"workspace_id,omitzero"`
+	Web         ToolRightsWeb    `json:"web,omitzero"`
+	Folder      ToolRightsFolder `json:"folder,omitzero"`
 }
 
 type RuntimeToolRightsReceipt struct {
@@ -195,6 +212,50 @@ func readToolRightsWeb(m *members, alongside ...string) ToolRightsWeb {
 	return w
 }
 
+func (f ToolRightsFolder) check() error {
+	if !scopedToken(f.Platform) {
+		return errors.New("invalid folder platform")
+	}
+	if f.Platform != "windows" {
+		return ErrUnsupportedToolRights
+	}
+	if !isV7(f.FolderID) || len(f.Volume) != 16 || !isLowerHex([]byte(f.Volume)) ||
+		len(f.File) != 32 || !isLowerHex([]byte(f.File)) || strings.Trim(f.File, "0") == "" {
+		return errors.New("invalid folder identity")
+	}
+	// The record grammar is independent of the host reading the ledger.
+	path := f.Path
+	if len(path) < 4 || len(path) > 1024 || !utf8.ValidString(path) ||
+		path[0] < 'A' || path[0] > 'Z' || path[1:3] != `:\` {
+		return errors.New("invalid Windows folder path")
+	}
+	for part := range strings.SplitSeq(path[3:], `\`) {
+		if part == "" || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") ||
+			strings.ContainsAny(part, `<>:"/|?*`) || strings.ContainsFunc(part, func(r rune) bool { return r < 0x20 }) {
+			return errors.New("invalid Windows folder component")
+		}
+	}
+	return nil
+}
+
+func readToolRightsFolder(m *members) ToolRightsFolder {
+	f := ToolRightsFolder{Platform: m.text("platform")}
+	switch f.Platform {
+	case "windows":
+		validationClosed(m, "folder_id", "platform", "path", "volume", "file")
+		f.FolderID = m.id("folder_id")
+		f.Path = m.text("path")
+		f.Volume = m.text("volume")
+		f.File = m.text("file")
+	case "":
+		// An empty platform must not turn a selector into a take of all folders.
+		if m.err == nil {
+			m.err = errors.New("empty folder platform")
+		}
+	}
+	return f
+}
+
 func (r ToolRightsRegion) known() bool {
 	for _, b := range toolRightsBundles {
 		if b.region == r.Kind {
@@ -247,6 +308,8 @@ func (p RuntimeGrantIssuedV2) check() error {
 		return errors.New("invalid tool grant region")
 	} else if region != "web" && p.Region.ToolRightsWeb != (ToolRightsWeb{}) {
 		return errors.New("web access outside web region")
+	} else if region != "folder" && p.Region.Folder != (ToolRightsFolder{}) {
+		return errors.New("folder outside folder region")
 	}
 	opErr := checkToolRightsOperations(p.Operations, region)
 	if opErr != nil && !errors.Is(opErr, ErrUnsupportedToolRights) {
@@ -254,6 +317,11 @@ func (p RuntimeGrantIssuedV2) check() error {
 	}
 	if region == "web" {
 		if err := p.Region.ToolRightsWeb.check(); err != nil {
+			return err
+		}
+	}
+	if region == "folder" {
+		if err := p.Region.Folder.check(); err != nil {
 			return err
 		}
 	}
@@ -287,6 +355,9 @@ func DecodeRuntimeGrantIssuedV2(js json.RawMessage) (RuntimeGrantIssuedV2, error
 			r := ToolRightsRegion{Kind: b.text("kind")}
 			if r.Kind == "web" {
 				r.ToolRightsWeb = readToolRightsWeb(b, "kind")
+			} else if r.Kind == "folder" {
+				validationClosed(b, "kind", "folder")
+				r.Folder = graphObject(b, "folder", readToolRightsFolder)
 			} else if r.known() {
 				validationClosed(b, "kind", "workspace_id")
 			}
@@ -352,6 +423,18 @@ func (p ToolRightsSubmission) check() error {
 	if !ok {
 		return ErrUnsupportedToolRights
 	}
+	if b.region == "folder" {
+		if p.WorkspaceID != (uuid.UUID{}) || p.Web != (ToolRightsWeb{}) {
+			return errors.New("folder submission forbids a workspace or web selector")
+		}
+		if p.Action == "give" || p.Folder != (ToolRightsFolder{}) {
+			if err := p.Folder.check(); err != nil {
+				return err
+			}
+		}
+	} else if p.Folder != (ToolRightsFolder{}) {
+		return errors.New("folder selector outside folder submission")
+	}
 	if b.region == "web" {
 		if p.WorkspaceID != (uuid.UUID{}) {
 			return errors.New("web submission forbids a workspace")
@@ -394,8 +477,15 @@ func readToolRightsSubmission(m *members) ToolRightsSubmission {
 		if _, ok := m.get("web", false); ok {
 			p.Web = graphObject(m, "web", func(b *members) ToolRightsWeb { return readToolRightsWeb(b) })
 		}
-	} else if _, known := toolRightsBundles[p.Right]; known {
-		validationClosed(m, "schema", "actor", "agent_id", "action", "right", "workspace_id")
+	} else if b, known := toolRightsBundles[p.Right]; known {
+		if b.region == "folder" {
+			validationClosed(m, "schema", "actor", "agent_id", "action", "right", "folder")
+			if _, ok := m.get("folder", false); ok {
+				p.Folder = graphObject(m, "folder", readToolRightsFolder)
+			}
+		} else {
+			validationClosed(m, "schema", "actor", "agent_id", "action", "right", "workspace_id")
+		}
 	}
 	p.WorkspaceID, _ = m.optionalID("workspace_id")
 	return p

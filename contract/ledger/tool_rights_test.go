@@ -25,12 +25,14 @@ func toolRightsGroup(commit, command uuid.UUID, version int64, sub ToolRightsSub
 	}
 }
 
-func roundTripToolRights(t *testing.T, dir string, groups ...goldenCommit) []Commit {
+// The folder log follows the owner grants with intent and result commits.
+func roundTripToolRights(t *testing.T, dir string, grants []goldenCommit, changes ...goldenCommit) []Commit {
 	t.Helper()
 	g := mustBuild(t, func() (*goldenLog, error) {
 		return buildLog(dir, fid("60"), Consumption{
 			TypeCommand: {1}, TypeRuntimeGrantIssued: {1, 2}, TypeRuntimeGrantRevoked: {1, 2}, TypeRuntimeToolRightsReceipt: {1},
-		}, groups)
+			TypeRuntimeFolderChangeIntended: {1}, TypeRuntimeFolderChangeResult: {1},
+		}, append(grants, changes...))
 	})
 	path := filepath.Join(g.dir, g.final())
 	if *update {
@@ -47,10 +49,10 @@ func roundTripToolRights(t *testing.T, dir string, groups ...goldenCommit) []Com
 	}
 	t.Logf("%s SHA-256=%x", path, sha256.Sum256(data))
 	commits, _, err := readAll(g.dir, ReadOptions{Colony: g.colony, Through: ToEnd, Consume: g.consume})
-	if err != nil || len(commits) != len(groups) {
-		t.Fatalf("give and take groups: commits %v, error %v", lasts(commits), err)
+	if err != nil || len(commits) != len(grants)+len(changes) {
+		t.Fatalf("tool rights log: commits %v, error %v", lasts(commits), err)
 	}
-	for i, c := range commits {
+	for i, c := range commits[:len(grants)] {
 		if c.Last != uint64(3*(i+1)) || len(c.Records) != 3 {
 			t.Fatalf("group %d ends at %d with %d records", i, c.Last, len(c.Records))
 		}
@@ -96,10 +98,10 @@ func TestToolRightsRoundTrip(t *testing.T) {
 	ops := []string{"file.read", "file.search"}
 	issue := RuntimeGrantIssuedV2{grant, 0, 1, ToolRightsGrantee{"agent", agent}, ops, ToolRightsRegion{Kind: "workspace", WorkspaceID: workspace}}
 	revoke := RuntimeGrantRevokedV2{1, 2, agent, []ToolRightsMask{{grant, ops}}}
-	commits := roundTripToolRights(t, toolRightsDir,
+	commits := roundTripToolRights(t, toolRightsDir, []goldenCommit{
 		toolRightsGroup(fid("c1"), fid("f1"), 1, give, TypeRuntimeGrantIssued, issue),
 		toolRightsGroup(fid("c2"), fid("f2"), 2, take, TypeRuntimeGrantRevoked, revoke),
-	)
+	})
 	issued := commits[0].Records[1].Payload
 	revoked := commits[1].Records[1].Payload
 	if _, err := DecodeRuntimeGrantIssued(issued); !errors.Is(err, ErrInvalid) {
@@ -150,10 +152,10 @@ func TestToolRightsFinishRoundTrip(t *testing.T) {
 	}
 	issue := RuntimeGrantIssuedV2{grant, 0, 1, ToolRightsGrantee{"agent", agent}, ops, ToolRightsRegion{Kind: kind}}
 	revoke := RuntimeGrantRevokedV2{1, 2, agent, []ToolRightsMask{{grant, ops}}}
-	roundTripToolRights(t, "testdata/f3/160/finish/log",
+	roundTripToolRights(t, "testdata/f3/160/finish/log", []goldenCommit{
 		toolRightsGroup(fid("c6"), fid("f6"), 1, give, TypeRuntimeGrantIssued, issue),
 		toolRightsGroup(fid("c7"), fid("f7"), 2, take, TypeRuntimeGrantRevoked, revoke),
-	)
+	})
 	give.WorkspaceID = fid("61")
 	if _, err := give.Encode(); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("finish give with a workspace: %v", err)
@@ -176,11 +178,11 @@ func TestWebRightsRoundTrip(t *testing.T) {
 	issue := RuntimeGrantIssuedV2{grant, 0, 1, grantee, ops, ToolRightsRegion{Kind: "web", ToolRightsWeb: site}}
 	issueAll := RuntimeGrantIssuedV2{fid("64"), 1, 2, grantee, ops, ToolRightsRegion{Kind: "web", ToolRightsWeb: all}}
 	revoke := RuntimeGrantRevokedV2{2, 3, agent, []ToolRightsMask{{grant, ops}}}
-	commits := roundTripToolRights(t, "testdata/f3/161/log",
+	commits := roundTripToolRights(t, "testdata/f3/161/log", []goldenCommit{
 		toolRightsGroup(fid("c3"), fid("f3"), 1, give, TypeRuntimeGrantIssued, issue),
 		toolRightsGroup(fid("c4"), fid("f4"), 2, giveAll, TypeRuntimeGrantIssued, issueAll),
 		toolRightsGroup(fid("c5"), fid("f5"), 3, take, TypeRuntimeGrantRevoked, revoke),
-	)
+	})
 
 	// A future access value can carry its own members, even before the
 	// receipt's submission digest can be understood.

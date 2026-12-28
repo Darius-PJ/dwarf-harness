@@ -187,8 +187,9 @@
 // types, the two F7-30 types, the eleven F4-17 types, the six F4-152
 // types and the one additive F2-20 type below, each at version 1
 // (90 types), plus F3-160's one new type at version 1 and two new
-// versions of earlier grant types, and F3-166's one new type at version 1
-// and one new receipt version (92 types, 95 type versions in all).
+// versions of earlier grant types, F3-166's one new type at version 1
+// and one new receipt version, and F3-163's two new types at version 1
+// (94 types, 97 type versions in all).
 // F2-05 joined by the owner's additive freeze (D115); it does not change F0
 // or format version 1. F2-06 is ticket 06's part of F2, frozen (D118),
 // also by addition to format version 1.
@@ -243,6 +244,9 @@
 // to format version 1; record availability implies no tool rights writer.
 // F3-161 is ticket 161's part of F3, frozen (D209), adding web variants
 // to F3-160 and a passive operation to F3-15 without a new record type.
+// F3-163 is ticket 163's part of F3, frozen (D211), adding folder variants
+// to F3-160, six F3-15 operations and two types for folder changes.
+// Record availability implies no folder writer.
 // F3-166 is ticket 166's part of F3, frozen (D208), also by addition
 // to format version 1; record availability implies no task list writer.
 // The type namespace "ledger." is reserved for F0
@@ -5191,4 +5195,143 @@
 //
 // TestWebRightsRoundTrip -update writes testdata/f3/161/log: a site give,
 // an all_public give and a take of the site. Earlier goldens are unchanged.
+//
+// # F3-163: folder rights and changes
+//
+// F3-163 is frozen (D211). C3 owns the payloads; only internal/core/agents
+// may produce them through Core's ledger store. This freeze adds no writer.
+// No F3-11 resource, receipt or codec changes. Earlier goldens are unchanged.
+//
+// F3-160 adds two rights in the new region kind folder. Its grant and
+// receipt groups, versions, schema 15, bounds and strict JSON rules apply.
+// Members in compact wire and preimage order; ? means omitted when absent:
+//
+//	right          operations
+//	folder_read    folder.read, folder.search
+//	folder_change  folder.delete, folder.edit, folder.rename, folder.write
+//
+//	runtime.grant_issued v2 region: kind=folder, folder
+//	runtime.tool_rights_receipt v1 submission:
+//	  schema=15, actor=owner, agent_id, action, right, folder?
+//	folder: folder_id, platform=windows, path, volume, file
+//
+// A give requires folder. A take without it selects all the agent's folder
+// grants of that right. The new kind and rights forbid workspace_id and
+// web access; the earlier kinds and rights forbid folder.
+//
+// Platform is an open F3-160 token. An unfamiliar well-formed platform
+// returns ErrUnsupportedToolRights without judging its other members.
+// For windows the object is closed. folder_id is a canonical UUIDv7.
+// Path is 4..1024 UTF-8 bytes: an uppercase ASCII drive letter, colon,
+// backslash and one or more nonempty components separated by single
+// backslashes, with no trailing separator. No component is . or ..,
+// ends in a dot or space, or contains a character below U+0020 or one
+// of < > : " / \ | ? *. Volume is 16 lowercase hex digits. File is 32
+// lowercase hex digits, not all zero.
+//
+// Replay of a give requires a fresh grant ID, the submission's registered
+// agent, exactly the right's bundle and the submitted folder as its region.
+// A previously seen folder_id must carry the identical folder object.
+// A take follows F3-160's replay rule. The producer determines the grants
+// matching a selector, checks the filesystem, reuses the ID for the same
+// path, volume and file identity, and never mints a folder ID equal to a
+// workspace ID. Replay does not establish these facts.
+//
+// F3-15 adds the six operations above to its writer values. All six omit
+// target on runtime.tool_started. The tool names are file_read_v1,
+// file_search_v1, file_delete_v1, file_edit_v1, file_rename_v1 and
+// file_write_v1 respectively. Replay checks these readings:
+//
+//   - Read and search are passive: grant_id names a current folder grant
+//     of the caller's agent still holding the operation. There is no
+//     effect_command_id or effect_receipt_sequence. The producer checks
+//     that the requested folder is the grant's folder.
+//   - A changing tool omits grant_id. Its effect_command_id names the
+//     intent's command. Once the intent commits, the tool can end only
+//     with that intent's runtime.folder_change_result as its receipt:
+//     effect_receipt_sequence is the result's sequence, not the intent's.
+//     Tool outcome ok requires applied; unknown_effect requires unknown.
+//     Only a definite refusal before intent commit can omit the receipt,
+//     as in F3-15.
+//
+// Each of the two new record types is both effect and receipt. Each group
+// is one commit in this order:
+//
+//	ledger.command v1, runtime.folder_change_intended v1
+//	ledger.command v1, runtime.folder_change_result v1
+//
+// Replay checks that both envelopes carry the submission's actor, origin,
+// command ID as operation_id and the intent's turn or none. Neither has a
+// measurement_path or body_refs. Command ID and submission digest match the
+// command. Command lookup and same-ID checks include schema 17: the same ID
+// and meaning return the existing record; a different meaning is a mismatch.
+//
+// Members in compact wire and preimage order:
+//
+//	both records: command_id, submission_sha256, submission
+//	submission: schema=17, actor, origin, turn_id?, operation, arguments
+//	origin: agent_id, session_id, context_id
+//	intent arguments: folder_id, grant_id?, tool_id?, started_sequence?,
+//	                  request_sha256?, restore_of?, entries
+//	entry: path, before, after
+//	before and after: state=absent
+//	                  state=file, sha256, bytes
+//	result arguments: intent_sequence, outcome, reason?
+//
+// The digest is SHA-256 of the compact submission alone. The complete
+// payload and the submission separately each fit 65,536 bytes on input and
+// output. F0 strict JSON applies, with closed objects for known variants,
+// unique keys at every depth, no null members, canonical UUIDv7 IDs,
+// nonzero lowercase SHA-256 digests and unsigned decimal integers through
+// MaxInt64. Sequence numbers (including restore_of) are positive. The
+// length of a file may be zero. Operations use F3-160's dotted grammar;
+// state, outcome and reason use its single-token grammar. An unfamiliar
+// well-formed operation, state or outcome returns ErrUnsupportedFolderChange
+// and stops consumption, never success. A reason is open and retained.
+//
+// Agent intents have actor agent and require turn_id, grant_id, tool_id,
+// started_sequence and request_sha256; restore_of is forbidden. The owner
+// intent folder.restore requires actor owner and restore_of, forbids those
+// five agent fields and uses the restored change's agent, that agent's
+// session and General context as origin.
+//
+// Entries has one or two elements in strictly increasing path byte order.
+// Each path is nonempty and passes ValidResourcePath. Before and after
+// may be equal. Each operation requires the following shape:
+//
+//	folder.write    one entry, after a file
+//	folder.edit     one entry, both files
+//	folder.delete   one entry, file to absent
+//	folder.rename   two entries, file to absent and absent to a file
+//	                of the same digest and length, in either path order
+//	folder.restore  any of these shapes
+//
+// A result has actor core, operation folder.finish and outcome applied,
+// not_applied or unknown. The change records hold only metadata: no file
+// contents, native file IDs, handles, error text or temporary names.
+//
+// Replay checks the following joins, not the codecs:
+//
+//   - For an agent intent, started_sequence selects an unended F3-15
+//     runtime.tool_started of the same origin and turn with matching
+//     effect command, operation, tool ID and request digest. The agent's
+//     current grant identified by grant_id holds that operation for
+//     folder_id. This intent is a dispatch-class command for the turn's
+//     pending tool. F3-16 and F3-90 guard it as they guard local.admit.
+//   - For a restore, restore_of selects an earlier intent of the same
+//     folder and paths. The producer checks the content relation.
+//   - For a result, intent_sequence selects an intent without an earlier
+//     result. Its origin and turn (or absence of turn) must match.
+//     Neither a result nor an owner restore is dispatch-class.
+//
+// Grant-state consumers must know kind folder. Every log with a folder
+// change has an earlier folder give. A build without that kind must stop
+// at the first folder give, checking the effect first: skipping unknown
+// record types alone would miss the changes.
+//
+// TestFolderRecordsRoundTrip -update writes testdata/f3/163/log: a read
+// give, a change give, a read take with a selector, an edit and its applied
+// result, then an owner restore and its result. The seven commits illustrate
+// the bytes, not a replayable colony. Registration and the F3-15 journal
+// are omitted; the turn and started_sequence are illustrative.
 package ledger
