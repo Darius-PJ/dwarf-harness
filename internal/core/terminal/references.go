@@ -205,6 +205,22 @@ func outputArtifact(name string) bool {
 }
 
 func (r *runner) inspectReference(name string, fields []string) {
+	if name == "/output" && len(fields) == 1 {
+		if n := changeSequence(fields[0]); n > 0 {
+			// A command number survives closing the window. Capture a possible
+			// check/landing reference now, before the message ring can change.
+			m, _ := r.messages.resolve(fields[0])
+			q := &inspectionCommand{kind: name, commandSequence: n, localCauses: r.localCauses}
+			if m.canReadOutput() {
+				q.origin, q.output = m, m.output
+				if q.output.Artifact == "" {
+					q.output.Artifact = "diagnostic"
+				}
+			}
+			r.pending = append(r.pending, job{inspection: q})
+			return
+		}
+	}
 	m, ok := r.reference(fields[0])
 	if !ok {
 		return

@@ -205,7 +205,7 @@
 // no receipt while the connection could still submit, not_applied otherwise.
 //
 // tools.change takes give or take and read, change, checks, tasks, finish,
-// web, folder_read or folder_change. Only the first three take a project. Folder
+// web, commands, folder_read or folder_change. Only the first three take a project. Folder
 // rights take a path selector, omitted to take that right in every folder.
 // The recorded identity and name are owner data in tools.list and tools.change.
 // For web, Core parses the typed site. A selector of {all:true} means all
@@ -224,6 +224,9 @@
 // resubmitting it. folder.restore names the original intent sequence and
 // uses the owner command ID for its own intent. folder.forget drops kept
 // copies, not history, and is never retried automatically.
+// Command changes are grouped under their request sequence; command_sequence
+// selects the individual files. Restoring the request reports counts, not one
+// group receipt. Each file put back has its own ordinary restore record.
 //
 // On web.read, tool.started may include web_site, the requested origin only.
 // web.refused replaces the generic result with a validated cause, an optional
@@ -234,6 +237,10 @@
 // when its objects are readable. Timeline and cause rows may carry the same
 // facts without the root path. The last session.list page with window=true
 // claims any startup folder decisions once; probes leave them for a window.
+// The same claim covers command recovery and kept working copies.
+// command.started and command.finished carry CommandNotice; inspection
+// uses the request sequence for the command, including inspect.output with
+// artifact command (the agent's untrusted streams, subject to the source veto).
 //
 // task_list.set takes on (positive turns, duration in ns and allowance in
 // micros), off, stop or resume. The native command receipt, not a launcher
@@ -334,6 +341,8 @@
 //	tool.started                  runtime.tool_started v1       full
 //	tool.finished                 runtime.tool_result v1        full
 //	folder.finished               FolderNotice                  full
+//	command.started               CommandNotice                 full
+//	command.finished              CommandNotice                 full
 //	web.refused                   WebNotice                     full
 //	tool.output                   ObjectRef                     full
 //	usage                         runtime.paid_result v1        full

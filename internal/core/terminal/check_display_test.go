@@ -178,6 +178,9 @@ func TestPlainFailedLandingOutput(t *testing.T) {
 			}}
 			return page
 		case launcher.InspectOutput:
+			if q.Artifact == "command" {
+				return launcher.Response{Code: launcher.Unavailable, Refusal: &launcher.RefusalDetail{Class: "inspection", Reason: "inspection_output_unsupported"}}
+			}
 			if q.Sequence != 74 || q.Artifact != "diagnostic" {
 				t.Errorf("wrong check output: %+v", q)
 			}
@@ -245,6 +248,9 @@ func TestPlainLandingCheckChoices(t *testing.T) {
 			}
 			row.Sequence, row.CheckName, row.AttemptID = 44, "integration", uuid.NewV7()
 		case launcher.InspectOutput:
+			if q.Artifact == "command" {
+				return launcher.Response{Code: launcher.Unavailable, Refusal: &launcher.RefusalDetail{Class: "inspection", Reason: "inspection_output_unsupported"}}
+			}
 			if q.Sequence != 44 || q.Artifact != "stderr" {
 				t.Errorf("wrong menu choice: %+v", q)
 			}

@@ -6,7 +6,7 @@ import (
 )
 
 const (
-	DraftVersion  = 2
+	DraftVersion  = 3
 	MaxFrameBytes = 1_048_576
 	MaxTextBytes  = 65_536
 	MaxJSONDepth  = 32
@@ -248,6 +248,7 @@ type ToolsChangeResult struct {
 	WorkspaceID    uuid.UUID            `json:"workspace_id,omitzero"`
 	Project        string               `json:"project,omitempty"`
 	ChecksStopped  []ToolsChecksStopped `json:"checks_stopped"`
+	CommandStopped bool                 `json:"command_stopped,omitempty"`
 	ColonyUpgraded bool                 `json:"colony_upgraded"`
 	Projects       []string             `json:"projects"`
 	Replayed       bool                 `json:"replayed"`
@@ -463,12 +464,13 @@ type SessionHealth struct {
 	ChecksFault               string `json:"checks_fault"`
 }
 type SessionListResult struct {
-	FolderRecovery []FolderRecovery `json:"folder_recovery,omitempty"`
-	Rows           []SessionRow     `json:"rows"`
-	Health         SessionHealth    `json:"health"`
-	ThroughSeq     int64            `json:"through_seq"`
-	NextAgentID    uuid.UUID        `json:"next_agent_id,omitzero"`
-	NextContextID  uuid.UUID        `json:"next_context_id,omitzero"`
+	FolderRecovery  []FolderRecovery  `json:"folder_recovery,omitempty"`
+	CommandRecovery []CommandRecovery `json:"command_recovery,omitempty"`
+	Rows            []SessionRow      `json:"rows"`
+	Health          SessionHealth     `json:"health"`
+	ThroughSeq      int64             `json:"through_seq"`
+	NextAgentID     uuid.UUID         `json:"next_agent_id,omitzero"`
+	NextContextID   uuid.UUID         `json:"next_context_id,omitzero"`
 }
 type MutationResult struct {
 	RequestID             uuid.UUID `json:"request_id"`
@@ -611,6 +613,44 @@ type Event struct {
 	WebSite     string    `json:"web_site,omitempty"`
 	Data        any       `json:"data"`
 }
+
+// CommandNotice identifies the request effect, not a window's message number.
+// A refusal before the request has no sequence. Neither stream travels here.
+type CommandNotice struct {
+	ToolID        uuid.UUID `json:"tool_id"`
+	Sequence      uint64    `json:"sequence,omitempty"`
+	Agent         string    `json:"agent,omitempty"`
+	Workspace     string    `json:"workspace,omitempty"`
+	Project       bool      `json:"project,omitempty"`
+	Command       string    `json:"command,omitempty"`
+	LimitMS       int64     `json:"limit_ms,omitempty"`
+	Containment   string    `json:"containment,omitempty"`
+	Outcome       string    `json:"outcome,omitempty"`
+	Reason        string    `json:"reason,omitempty"`
+	ExitCode      *int64    `json:"exit_code,omitempty"`
+	Closure       string    `json:"closure,omitempty"`
+	Cleanup       string    `json:"cleanup,omitempty"`
+	Directory     string    `json:"directory,omitempty"`
+	Applied       int       `json:"applied,omitempty"`
+	NotReturned   int       `json:"not_returned,omitempty"`
+	Unknown       int       `json:"unknown,omitempty"`
+	HasResults    bool      `json:"has_results,omitempty"`
+	ReturnStopped bool      `json:"return_stopped,omitempty"`
+	Withheld      bool      `json:"withheld,omitempty"`
+}
+
+type CommandRecovery struct {
+	Sequence    uint64 `json:"sequence"`
+	Agent       string `json:"agent"`
+	Directory   string `json:"directory"`
+	Closure     string `json:"closure"`
+	Cleanup     string `json:"cleanup"`
+	Interrupted bool   `json:"interrupted"`
+	Project     bool   `json:"project"`
+	Applied     int    `json:"applied"`
+	Unknown     int    `json:"unknown"`
+}
+
 type WebNotice struct {
 	ToolID  uuid.UUID `json:"tool_id"`
 	Outcome string    `json:"outcome"`

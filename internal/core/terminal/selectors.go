@@ -221,6 +221,20 @@ func (r *runner) observeView(ids lineIDs, view session.TurnView) {
 				r.report(turnMessage(t.ids), "The live text isn't a recorded answer.")
 			}
 		}
+		if n := t.display.command; n != 0 {
+			m := turnMessage(ids)
+			m.sequence("command", n)
+			text := fmt.Sprintf("The record of command @%d couldn't be written. What it changed stays changed", n)
+			if !t.display.commandProject {
+				text += " (/changes " + r.agentName(ids.agent) + ")"
+			}
+			text += ". Check the disk, then restart dwarf-harness."
+			if r.cfg.Format == Plain {
+				r.report(m, text)
+			} else {
+				r.logMessage(m, ids, "command_recording_failed", text)
+			}
+		}
 		delete(r.turns, ids.turn)
 		r.resumeInput()
 	}

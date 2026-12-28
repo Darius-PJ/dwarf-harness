@@ -254,7 +254,7 @@ func checkShape(n *node, typ reflect.Type) error {
 		if n.kind != 'b' {
 			return ErrProtocol
 		}
-	case reflect.Int, reflect.Int64, reflect.Uint32:
+	case reflect.Int, reflect.Int64, reflect.Uint32, reflect.Uint64:
 		if n.kind != 'n' {
 			return ErrProtocol
 		}

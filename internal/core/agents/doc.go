@@ -691,8 +691,10 @@
 // scratch readiness: current binding, grants and an open matching scratch apply.
 //
 // Beside that bounded payload class, an incarnation directory retains every F0
-// command occurrence, including unconsumed families, and ordered turn/tool/paid
-// selectors. It charges 96 bytes per selector row and 24 per complete-commit
+// command occurrence, including unconsumed families, and ordered selectors
+// for turns, tools, paid calls, private slot changes, workspace registrations,
+// task descriptions, folder changes and sandbox commands.
+// It charges 96 bytes per selector row and 24 per complete-commit
 // boundary; map/slice/container overhead is separate. Rows are never individually
 // evicted or persisted. This is explicitly linear history metadata RAM, rebuilt
 // from genesis by Open and cleared by Close, not an increased payload-cache cap.

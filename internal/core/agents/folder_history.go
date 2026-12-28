@@ -54,9 +54,12 @@ func (s *Service) loadFolderCopies(create bool) (string, error) {
 		if err != nil || !validID(id) || id.String() != name {
 			continue
 		}
-		info, err := regularEntry(filepath.Join(dir, name))
+		info, err := entry.Info()
 		if err != nil {
 			return "", err
+		}
+		if !info.Mode().IsRegular() {
+			continue
 		}
 		sizes[name] = info.Size()
 		total += info.Size()

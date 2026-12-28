@@ -17,14 +17,18 @@ type ToolsFolder struct {
 }
 
 type FolderChanges struct {
-	Agent          string        `json:"agent,omitempty"`
-	BeforeSequence int64         `json:"before_sequence,omitempty"`
-	ThroughSeq     *int64        `json:"through_seq,omitempty"`
-	Limit          int           `json:"limit,omitempty"`
-	Attempt        *ToolsAttempt `json:"attempt,omitempty"`
+	CommandSequence int64         `json:"command_sequence,omitempty"`
+	Agent           string        `json:"agent,omitempty"`
+	BeforeSequence  int64         `json:"before_sequence,omitempty"`
+	ThroughSeq      *int64        `json:"through_seq,omitempty"`
+	Limit           int           `json:"limit,omitempty"`
+	Attempt         *ToolsAttempt `json:"attempt,omitempty"`
 }
 
 type FolderChange struct {
+	Applied        int       `json:"applied,omitempty"`
+	NotReturned    int       `json:"not_returned,omitempty"`
+	Unknown        int       `json:"unknown,omitempty"`
 	Sequence       int64     `json:"sequence"`
 	RestoreOf      int64     `json:"restore_of,omitempty"`
 	Agent          string    `json:"agent"`
@@ -49,6 +53,7 @@ type FolderChangesResult struct {
 	KeptBytes       int64          `json:"kept_bytes"`
 	LimitBytes      int64          `json:"limit_bytes"`
 	AgentUnknown    bool           `json:"agent_unknown,omitempty"`
+	CommandUnknown  bool           `json:"command_unknown,omitempty"`
 	AttemptOutcome  string         `json:"attempt_outcome,omitempty"`
 	AttemptSequence int64          `json:"attempt_sequence,omitempty"`
 }
@@ -64,6 +69,9 @@ type FolderRestoreResult struct {
 	Reason           string        `json:"reason,omitempty"`
 	Replayed         bool          `json:"replayed,omitempty"`
 	FoldersMayRemain bool          `json:"folders_may_remain,omitempty"`
+	Restored         int           `json:"restored,omitempty"`
+	Unchanged        int           `json:"unchanged,omitempty"`
+	NotRestored      int           `json:"not_restored,omitempty"`
 }
 
 type FolderForget struct{}

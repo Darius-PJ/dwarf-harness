@@ -45,6 +45,7 @@ type CommandNotice struct {
 	Applied       int       `json:"applied,omitempty"`
 	NotReturned   int       `json:"not_returned,omitempty"`
 	Unknown       int       `json:"unknown,omitempty"`
+	HasResults    bool      `json:"has_results,omitempty"`
 	ReturnStopped bool      `json:"return_stopped,omitempty"`
 	Withheld      bool      `json:"withheld,omitempty"`
 }

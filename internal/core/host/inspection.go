@@ -10,6 +10,7 @@ import (
 
 	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/agents"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/inspection"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/setup"
@@ -19,6 +20,55 @@ type inspectionQuery interface {
 	ID() uuid.UUID
 	Next(context.Context) (launcher.InspectionPage, error)
 	Close() error
+}
+
+// Command output is already bounded to what the agent received. Check the
+// complete content before every fragment, including on a later /more.
+type commandOutput struct {
+	id                uuid.UUID
+	sequence, through int64
+	diagnostic        bool
+	veto              inspection.Veto
+	text              string
+	offset            int
+}
+
+func (q *commandOutput) ID() uuid.UUID { return q.id }
+func (q *commandOutput) Close() error {
+	q.text = ""
+	return nil
+}
+
+func (q *commandOutput) Next(ctx context.Context) (launcher.InspectionPage, error) {
+	mode := "ordinary"
+	if q.diagnostic {
+		mode = "diagnostic"
+	}
+	row := launcher.TimelineRow{Kind: "output", Sequence: q.sequence, Subrow: int64(q.offset),
+		Output: &launcher.InspectionOutput{SourceSequence: q.sequence, Artifact: "command", Availability: "available", Bytes: int64(len(q.text))}}
+	if q.veto == nil {
+		row.Withheld = "credential_guard_unavailable"
+	} else {
+		switch q.veto(inspection.Text, []byte(q.text)) {
+		case inspection.Clean:
+			end := min(q.offset+16<<10, len(q.text))
+			for end < len(q.text) && q.text[end]&0xc0 == 0x80 {
+				end--
+			}
+			row.Text, q.offset = q.text[q.offset:end], end
+		case inspection.Match:
+			row.Withheld = "content_withheld"
+		case inspection.Undecodable:
+			row.Withheld = "unsupported_body"
+		default:
+			row.Withheld = "credential_guard_unavailable"
+		}
+	}
+	if row.Withheld != "" {
+		row.Output.Availability = row.Withheld
+	}
+	return launcher.InspectionPage{QueryID: q.id, ThroughSequence: q.through, Kind: "output", Mode: mode,
+		Rows: []launcher.TimelineRow{row}, Next: row.Withheld == "" && q.offset < len(q.text)}, ctx.Err()
 }
 
 type inspectionConnection struct {
@@ -102,11 +152,11 @@ func (c *connection) dispatchInspection(r launcher.Request) {
 		if page, ok := result.(launcher.InspectionPage); ok && owner != nil && (page.Kind == "" || page.Kind == "timeline" || page.Kind == "cause") {
 			for i := range page.Rows {
 				row := &page.Rows[i]
-				if row.Kind != ledger.TypeRuntimeToolResult && row.Kind != "cause" || row.ToolID == (uuid.UUID{}) || row.Withheld != "" || row.Visibility == "sealed" {
+				if row.Kind != ledger.TypeRuntimeToolResult && row.Kind != ledger.TypeRuntimeCommandRequested && row.Kind != "cause" || row.ToolID == (uuid.UUID{}) || row.Withheld != "" || row.Visibility == "sealed" {
 					continue
 				}
 				switch row.Operation {
-				case "folder.read", "folder.search", "folder.write", "folder.edit", "folder.rename", "folder.delete":
+				case "folder.read", "folder.search", "folder.write", "folder.edit", "folder.rename", "folder.delete", "command.run":
 				case "web.read", "unrecognized":
 					if row.Status == "ok" {
 						continue
@@ -115,6 +165,12 @@ func (c *connection) dispatchInspection(r launcher.Request) {
 					continue
 				}
 				switch v := owner.InspectionToolNotice(c.ctx, row.Sequence, page.ThroughSequence).(type) {
+				case session.CommandNotice:
+					if v.ToolID != row.ToolID {
+						continue
+					}
+					wire := launcher.CommandNotice(v)
+					row.Command = &wire
 				case session.FolderNotice:
 					if v.ToolID != row.ToolID {
 						continue
@@ -132,7 +188,7 @@ func (c *connection) dispatchInspection(r launcher.Request) {
 				}
 				// Keep the original page and cursor even if this optional detail cannot fit.
 				if raw, err := json.Marshal(page); err != nil || len(raw) > launcher.MaxInspectionBytes {
-					row.Folder, row.Web = nil, nil
+					row.Folder, row.Web, row.Command = nil, nil, nil
 				}
 			}
 		}
@@ -176,6 +232,24 @@ func (c *connection) inspect(r launcher.Request, store inspection.Store) (any, e
 	case launcher.InspectOutput:
 		if err := closeQuery(); err != nil {
 			return nil, err
+		}
+		if args.Artifact == "command" {
+			service := c.host.composition.Service
+			if service == nil {
+				return nil, &inspection.Failure{Code: "inspection_not_ready"}
+			}
+			stdout, stderr, err := service.CommandOutput(c.ctx, uint64(args.Sequence))
+			switch {
+			case errors.Is(err, agents.ErrNotBound):
+				return nil, &inspection.Failure{Code: "inspection_output_unsupported"}
+			case errors.Is(err, agents.ErrUnavailable):
+				return nil, &inspection.Failure{Code: "inspection_command_output_not_kept"}
+			case err != nil:
+				return nil, err
+			}
+			s.query = &commandOutput{id: uuid.NewV7(), sequence: args.Sequence, through: int64(store.Durable()),
+				diagnostic: s.diagnostic, veto: s.veto, text: "stdout: " + stdout + "  stderr: " + stderr}
+			break
 		}
 		bodies, ok := store.(inspection.BodyStore)
 		if !ok {

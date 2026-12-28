@@ -20,7 +20,7 @@ func TestStartupNamesNewerColony(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		version int
-	}{{"record_version", 3}, {"future_vocabulary", 2}, {"folder_grant", 3}} {
+	}{{"record_version", 3}, {"future_vocabulary", 2}, {"folder_grant", 3}, {"future_command", 1}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := newSetupCLI(t)
@@ -61,10 +61,22 @@ func TestStartupNamesNewerColony(t *testing.T) {
 				draft(ledger.TypeRuntimeGrantIssued, row.version, issue),
 				draft(ledger.TypeRuntimeToolRightsReceipt, 1, receipt),
 			}
+			if row.name == "future_command" {
+				next := ledger.CommandSubmission{Schema: 18, Actor: "agent", Origin: ledger.Origin{AgentID: origin.AgentID, SessionID: origin.SessionID, ContextID: origin.ContextID}, TurnID: uuid.NewV7(), Operation: "command.future", Arguments: struct{}{}}
+				digest := ledger.Digest(sha256.Sum256(setupJSON(t, next)))
+				drafts = []ledger.Draft{
+					draft(ledger.TypeCommand, 1, ledger.Command{CommandID: command, SubmissionSHA256: digest}),
+					draft(ledger.TypeRuntimeCommandRequested, 1, ledger.RuntimeCommandRequested{CommandID: command, SubmissionSHA256: digest, Submission: next}),
+				}
+				for i := range drafts {
+					drafts[i].Actor, drafts[i].TurnID = ledger.ActorAgent, next.TurnID
+				}
+			}
 			future, err := ledger.NewCatalogue(
 				ledger.TypeVersion{Type: ledger.TypeCommand, Version: 1},
 				ledger.TypeVersion{Type: ledger.TypeRuntimeGrantIssued, Version: row.version},
 				ledger.TypeVersion{Type: ledger.TypeRuntimeToolRightsReceipt, Version: 1},
+				ledger.TypeVersion{Type: ledger.TypeRuntimeCommandRequested, Version: 1},
 			)
 			if err != nil {
 				t.Fatal(err)

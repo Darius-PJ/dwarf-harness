@@ -11,6 +11,19 @@ import (
 // WriteCommandRecovery distinguishes an interrupted call from a later
 // cleanup attempt. A quarantine is never described as a successful stop.
 func WriteCommandRecovery(w io.Writer, r session.CommandRecovery) error {
+	_, err := fmt.Fprintln(w, commandRecoveryText(r))
+	return err
+}
+
+func (r *runner) commandRecovery(reports []launcher.CommandRecovery) {
+	for _, v := range reports {
+		m := message{}
+		m.sequence("command", v.Sequence)
+		r.folderMessage(m, "command.recovery="+toolsLogList(v), commandRecoveryText(session.CommandRecovery(v)))
+	}
+}
+
+func commandRecoveryText(r session.CommandRecovery) string {
 	line := fmt.Sprintf("Command @%d (%s)", r.Sequence, escape(r.Agent))
 	if r.Interrupted {
 		line += " was cut off when the host stopped."
@@ -25,20 +38,20 @@ func WriteCommandRecovery(w io.Writer, r session.CommandRecovery) error {
 	default:
 		line += " Every process has ended and its working copy is removed."
 	}
-	if r.Interrupted {
+	if r.Interrupted && (r.Closure != "unconfirmed" || r.Applied+r.Unknown != 0) {
+		count := quantity(int64(r.Applied), "file", "files")
 		switch {
 		case r.Unknown != 0:
-			line += fmt.Sprintf(" %d files had been returned; %d couldn't be confirmed.", r.Applied, r.Unknown)
+			line += fmt.Sprintf(" %s had been returned; %d couldn't be confirmed.", count, r.Unknown)
 		case r.Applied == 0:
 			line += " No files had been returned."
 		case r.Project:
-			line += fmt.Sprintf(" %d files had been returned to the working copy; the others were not.", r.Applied)
+			line += " " + count + " had been returned to the working copy; the others were not."
 		default:
-			line += fmt.Sprintf(" %d files had been returned (/changes %s); the others were not.", r.Applied, escape(r.Agent))
+			line += " " + count + " had been returned (/changes " + escape(r.Agent) + "); the others were not."
 		}
 	}
-	_, err := fmt.Fprintln(w, line)
-	return err
+	return line
 }
 
 // WriteFolderRecovery reports the on-disk decision, not the stopped tool's

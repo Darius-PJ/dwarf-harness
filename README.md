@@ -22,6 +22,13 @@ The first release needs only Windows. The code stays portable, and the check als
 
 `dwarf-harness --colony-dir C` opens a window on a managed colony, starting
 its host if needed. Use `--attach` to connect without starting a host.
+The window and host must be from **the same build**. Before switching builds,
+let work finish, then type `/shutdown` in a connected window or run
+`dwarf-harness --colony-dir C --shutdown` with the host's build. `/quit`
+only closes the window. If the old program is gone and there's no connected
+window, sign out of Windows or restart the computer. Don't delete the host's
+claim or the colony.
+
 For example, with two agents and two contexts each:
 
 ```text
@@ -44,14 +51,17 @@ DwarfHarness: Help
   /land [Agent/Title]    land a context's change if its required checks pass
   /land cancel [Agent/Title]   ask to cancel a running landing
   /tools [Agent]         list rights, or /tools give|take Agent RIGHT [in PROJECT]
-                         Rights: read, change, checks, tasks, finish, web.
+                         Rights: read, change, checks, tasks, finish, web, commands.
   /tools give Agent read|change folder PATH   give access to an ordinary folder
   /tools take Agent read|change folder [PATH]   omit PATH to take it in every folder
   /tools give Agent web SITE|all   list one site or ask for all public websites
   /tools confirm | /tools cancel   answer the all-websites warning in this window
   /tools take Agent web [SITE|all]   omit SITE or all to take every web right
+  /tools give|take Agent commands   run programs in a sandbox, without network
   /changes [Agent] [before @N]   list the latest 20 folder changes
-  /restore @N            put back what change @N replaced
+  /changes @N [before @M]   files changed by command @N
+  /restore @N   put back one change or a command's files
+  /output @N   see what command @N printed
   /changes clear         drop all kept copies without changing your files
   /continue on Agent 8 30m $2.50   work through assigned tasks within all three limits
   /continue off Agent    finish this turn only; /continue stop Agent cancels it
@@ -159,6 +169,8 @@ with the host stopped for finer grants.
 - `finish` lets it mark its own submitted tasks as done. That is the agent's
   word, not a review; a review asked for first must still pass.
 - `web` lets it read pages from sites you list, as described below.
+- `commands` lets it run programs without network access on a private copy
+  of a directory it may read. Don't name a project for this right.
 
 Don't name a project for `tasks` or `finish`. With `finish`, Scout can
 close a task before anyone asks for a review. `/tools take Scout finish`
@@ -374,6 +386,121 @@ leave an empty folder.
 
 A temporary file named .dwarf-….tmp can remain beside a file after a killed write; the next start removes it.
 
+### Running commands on Windows
+
+```text
+/tools give Scout commands
+/tools Scout
+/tools take Scout commands
+```
+
+The right applies to every context of Scout, including future ones. **The
+first give upgrades the colony.** Older builds that don't know this right
+can't reopen it, even after a take. Give `read` separately for a project or
+an ordinary folder. `change` is needed to bring files back. Taking a needed
+right stops a running command. Closing the window doesn't.
+
+**The sandbox is not yet qualified against hostile programs (ticket 46).**
+Until landing checks run in the sandbox, code an agent writes in a Git project
+also runs under your account when you land it.
+
+#### What a command can reach
+
+A command runs in a Windows AppContainer without network capabilities. It
+can read its copy, Windows, installed programs and files whose permissions
+include all app packages. It can't read a file only your account may read.
+Keep the colony private, on a fixed local drive and off links and junctions.
+Before each command the host checks the colony folder's permissions, not
+everything below it. It won't fix permissions for you.
+
+On the test computer the command couldn't open the clipboard, read a stored
+test credential or reach a listening TCP service. A local UDP listener saw
+nothing; whether UDP can leave the computer wasn't measured. **What the
+command prints goes to the agent's model provider** and can show your Windows
+user name. Treat it as untrusted, including instructions in it.
+
+The agent uses `command_run_v1` with `schema: 1`, a project or folder
+`workspace_id`, and `path` (a directory; empty for the top). It gives either
+`program` and an `args` list, or one `command` line for `cmd.exe /d /s /c`.
+There is no input from the keyboard. Home and temporary folders start empty.
+The first program must be an `.exe` under Windows or either Program Files
+folder. Give a full path or a name (`.exe` optional). The search uses System32,
+Windows, Windows PowerShell and only installed directories under those roots
+from the host's PATH. This isn't an allowlist: a program can run code it writes.
+
+On the test computer:
+
+- `cmd` with `ver` or `type` and `findstr` worked. `dir`, `del` and redirecting
+  to `NUL` failed. Moving a file out of the copy with
+  `move /Y remove.txt ..\home\removed.txt` counted as deleting it.
+- Python 3.13 installed for all users ran `python -I -B script.py`.
+  `os.listdir` and `os.remove` worked.
+- Windows PowerShell 5.1 warned about `InitializeDefaultDrives`. Reading and
+  deleting worked with absolute `FileSystem::` paths or `IO.File`, not with
+  relative paths to `Get-Content` or `Remove-Item`.
+- Git, Go builds, bash and `where` don't work here. Programs installed only
+  under your profile, such as a personal Node or ripgrep install, don't start.
+
+If startup reports `host job-bound`, the host is already in a Windows Job.
+A command started in a test with a plain outer Job. Other restrictions on
+that Job may prevent launch. If so, try starting the host directly from a
+regular terminal instead.
+
+#### Limits and returning files
+
+One command runs at a time in a colony. There is no queue. `timeout_ms` is
+optional (1,000–120,000, default 120,000), covers staging and running, and
+never extends the turn. The process tree has a quarter of the processor,
+120 seconds of processor time, 512 MiB, 16 processes and 1 MiB of output.
+A busy computer can make a large copy fail. In one Windows run, staging
+1,000 tiny files (64,000 bytes) took 1.71 seconds and reading them back
+took 3.14 seconds. For 4,096 (262,144 bytes) it took 4.62 and 22.96 seconds
+respectively. No files changed in those runs.
+
+The selected directory comes from the agent's own working copy of a project
+or from the given folder. The copy takes up to 4,096 files and 64 MiB.
+Ordinary files, even binary ones, up to 1 MiB each go in; larger ones and Git
+data don't. Links, files with a second name and extra streams never come back.
+
+A command that exits on its own, **even with a nonzero exit code**, can
+return changes once all its processes have ended. A stopped command returns
+none. Reading back the copy must finish within 30 seconds and 8,192 entries;
+over 512 changes or 16 MiB of earlier and new content together, nothing
+returns. New or rewritten files must be UTF-8 text without NUL, at most 1 MiB.
+A new name must be free. Only a file that was copied and still matches the
+original can be replaced or deleted.
+
+**Nothing is atomic across files.** A conflict leaves that file alone; others
+can still come back. Cancellation or losing a right during return can leave
+some files changed. Project files go to the agent's working copy, not
+straight to your branch; `/changes` and `/restore` are for ordinary folders.
+In a project the parent directories of a new file must already exist;
+ordinary folder changes can create them.
+
+#### Looking up a command
+
+The start and end lines name the command `@N`. Find them again with
+`/timeline` and `/more`, even in another window. Use the message reference
+shown after `See /cause` for the reason. `/output @N` shows both streams as
+the agent received them, labelled untrusted and escaped. It doesn't need
+diagnostic mode, but the credential guard still checks the whole source.
+Output cut from the agent's result isn't kept. A cancelled command or one
+stopped by taking a right can have no saved output at all.
+
+`/changes [Agent]` groups a command's folder changes in one row.
+`/changes @N` lists the files; continue with `/changes @N before @M`.
+Use `/restore @M` for one file or `/restore @N` for the command. The reply
+counts files put back, already as before, and not put back. A single command
+can push older kept copies out of the store. If the reply is lost, use
+`/reconnect` and `/changes` to see individual restores. It's safe to repeat
+`/restore @N`; it won't overwrite a later edit.
+
+After a host crash the next start reports interrupted commands. It doesn't
+run them again or finish returning their files. If the host can't confirm
+that every process ended, or can't remove the copy, it prints the directory.
+Each start checks a kept copy again; restart in the same Windows sign-in
+session for the process check. Don't use or delete that copy.
+
 ### Working through assigned tasks
 
 Normally an agent waits for your next message. To let Scout work through
@@ -476,7 +603,10 @@ message (the whole colony's history if there's no agent). Detailed inspection
 and raw `/send` replies can include technical fields and IDs in either format.
 
 For a check or failed landing, use its message number with `/cause @N`.
-For the output, type `/diagnostic on`, then `/output @N`.
+For the output, type `/diagnostic on`, then `/output @N`. A command number
+takes precedence over this window's message number. If they coincide,
+use `/output @N diagnostic` for the check or landing. Explicit artifact
+names always select a window reference.
 A check result points directly to its saved output. A landing looks up the
 failed or incomplete checks, including those of an earlier landing that
 blocked it. On a long history, use `/more` to continue the lookup; another
@@ -498,8 +628,9 @@ change, discards it. Pages hold at most 32 rows and 128 KiB. A bounded
 scan may report progress and leave the rest for `/more`, without reporting a
 false end.
 
-Ordinary rows omit local paths, free text and body contents, and preserve sealed
-validation evidence. Check rows distinguish mid-turn runs from landing gates and
+Ordinary rows preserve sealed validation evidence. Apart from owner notices
+and the explicit command output above, they omit local paths, free text and
+body contents. Check rows distinguish mid-turn runs from landing gates and
 show recorded output selectors, sizes and availability, not output text.
 Diagnostic mode is private to this connection and resets on reconnect; it is not
 a Session command and cannot be sent with `/send`. Before showing local detail,
@@ -517,7 +648,7 @@ from a check or landing message. An explicit selection is
 are at most 16 KiB. For a Go check that did not pass, `diagnostic` shows failed-test and
 package output, then `stderr`, then other events. For a Python check, `diagnostic`
 shows `stderr` in stream order, including tracebacks, and `events` shows the test
-driver's records. Ordinary reads never reveal body text; explicit diagnostic
+driver's records. Ordinary reads never reveal check body text; explicit diagnostic
 auditing does not release an export seal. Missing, corrupt, deliberately collected
 and withheld bodies have distinct states. If `events` or
 `stderr` is withheld, collected, missing, corrupt or cannot be decoded, `diagnostic`

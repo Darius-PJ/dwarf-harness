@@ -52,10 +52,14 @@ func parseFolderCommand(name string, fields []string) (session.Command, bool) {
 	}
 	var q launcher.FolderChanges
 	if len(fields) > 0 && fields[0] != "before" {
-		if fields[0] == "clear" || strings.HasPrefix(fields[0], "@") || !utf8.ValidString(fields[0]) {
+		if seq := changeSequence(fields[0]); seq > 0 {
+			q.CommandSequence = seq
+		} else if fields[0] == "clear" || strings.HasPrefix(fields[0], "@") || !utf8.ValidString(fields[0]) {
 			return session.Command{}, false
+		} else {
+			q.Agent = fields[0]
 		}
-		q.Agent, fields = fields[0], fields[1:]
+		fields = fields[1:]
 	}
 	if len(fields) == 2 && fields[0] == "before" {
 		q.BeforeSequence = changeSequence(fields[1])
@@ -71,7 +75,7 @@ func parseFolderCommand(name string, fields []string) (session.Command, bool) {
 func (r *runner) folderLine(name string, fields []string) {
 	command, ok := parseFolderCommand(name, fields)
 	if !ok {
-		r.folderMessage(message{}, "outcome=invalid", "Use /changes [Agent] [before @N], /changes clear or /restore @N. Nothing was sent.")
+		r.folderMessage(message{}, "outcome=invalid", "Use /changes [Agent|@N] [before @M], /changes clear or /restore @N. Nothing was sent.")
 		return
 	}
 	j := job{command: command}
@@ -148,6 +152,8 @@ func (r *runner) folderResult(j job, result session.CommandResult, err error) {
 			r.lostFolder(j)
 		case errors.Is(err, ErrConfig):
 			r.folderMessage(m, "outcome=unavailable", "This command isn't available here; nothing was sent. Open a new terminal window.")
+		case code == launcher.RecoveryPending:
+			r.folderMessage(m, "outcome=recovery_pending", "The change isn't settled yet. Check /changes before trying again.")
 		case !listing && code != launcher.NotReady:
 			r.lostFolder(j)
 		default:
@@ -159,6 +165,8 @@ func (r *runner) folderResult(j job, result session.CommandResult, err error) {
 	case launcher.FolderChangesResult:
 		if q.Attempt != nil {
 			r.restoreLookup(m, q.Attempt, v)
+		} else if v.CommandUnknown {
+			r.folderMessage(m, fmt.Sprintf("command=%d outcome=command_unknown", q.CommandSequence), fmt.Sprintf("@%d isn't a command in a given folder. /changes lists them.", q.CommandSequence))
 		} else if v.AgentUnknown {
 			r.folderMessage(m, fmt.Sprintf("agent=%q outcome=agent_unknown", q.Agent), unknownToolAgent(q.Agent))
 		} else {
@@ -170,7 +178,8 @@ func (r *runner) folderResult(j job, result session.CommandResult, err error) {
 		m.sequence("change", uint64(v.Sequence))
 		r.folderMessage(m, fmt.Sprintf("operation=folder.restore command_id=%s intent=%d result=%s", j.command.CommandID, n, toolsLogList(v)), restoreText(n, v))
 	case launcher.FolderForgetResult:
-		r.folderMessage(m, fmt.Sprintf("operation=folder.forget count=%d bytes=%d", v.Count, v.Bytes), fmt.Sprintf("Dropped %d kept copies (%s). The files in your folders are untouched. Earlier contents from before now can no longer be put back; renames still can.", v.Count, copySize(v.Bytes)))
+		count := quantity(int64(v.Count), "kept copy", "kept copies")
+		r.folderMessage(m, fmt.Sprintf("operation=folder.forget count=%d bytes=%d", v.Count, v.Bytes), fmt.Sprintf("Dropped %s (%s). The files in your folders are untouched. Earlier contents from before now can no longer be put back; renames still can.", count, copySize(v.Bytes)))
 	}
 }
 
@@ -179,7 +188,10 @@ func (r *runner) restoreLookup(m message, attempt *launcher.ToolsAttempt, v laun
 	switch v.AttemptOutcome {
 	case "applied":
 		text = fmt.Sprintf("The earlier /restore command was applied (change @%d).", v.AttemptSequence)
-	case "not_applied", "not_found":
+	case "not_found":
+		// A grouped restore records only the individual file changes.
+		text = "No single-file restore was recorded with that number. For a command, /changes shows what was put back. It's safe to repeat /restore."
+	case "not_applied":
 		text = "Nothing was put back by that command. Repeat it if you still want it."
 	case "unknown":
 		text = fmt.Sprintf("It is unknown whether the earlier /restore command went in. Check the file and change @%d in /changes.", v.AttemptSequence)
@@ -208,6 +220,8 @@ func (r *runner) showChanges(m message, q launcher.FolderChanges, page launcher.
 		text := "No agent has changed a file in a given folder."
 		if q.BeforeSequence != 0 {
 			text = "No older changes match."
+		} else if q.CommandSequence != 0 {
+			text = fmt.Sprintf("Command @%d has no recorded file changes.", q.CommandSequence)
 		} else if q.Agent != "" {
 			text = escape(q.Agent) + " hasn't changed a file in a given folder."
 		}
@@ -227,6 +241,8 @@ func (r *runner) showChanges(m message, q launcher.FolderChanges, page launcher.
 		command := "/changes"
 		if q.Agent != "" {
 			command += " " + escape(q.Agent)
+		} else if q.CommandSequence != 0 {
+			command += fmt.Sprintf(" @%d", q.CommandSequence)
 		}
 		text += fmt.Sprintf(" %s before @%d shows older ones.", command, page.NextBefore)
 	}
@@ -244,15 +260,29 @@ func changeText(row launcher.FolderChange, showPath bool) string {
 		action = "deleted"
 	case "folder.edit":
 		action = "edited"
-	case "folder.write":
+	case "folder.write", "folder.command_change":
 		action = "rewrote"
 		if row.Created {
 			action = "created"
+		} else if row.Deleted {
+			action = "deleted"
 		}
 	}
 	folder := escape(row.Folder)
 	if showPath {
 		folder += " (" + folderQuote(row.FolderPath) + ")"
+	}
+	if row.Operation == "command.run" {
+		text := fmt.Sprintf("@%d  %s  %s  command: ", row.Sequence, escape(row.Agent), folder)
+		if row.Outcome == "deciding" {
+			text += "in progress"
+		} else {
+			text += fmt.Sprintf("%s changed, %d not returned", quantity(int64(row.Applied), "file", "files"), row.NotReturned)
+			if row.Unknown != 0 {
+				text += fmt.Sprintf(", %d unknown", row.Unknown)
+			}
+		}
+		return text + fmt.Sprintf(". /changes @%d lists the files.", row.Sequence)
 	}
 	text := fmt.Sprintf("@%d  %s  %s  %s %s", row.Sequence, escape(row.Agent), folder, action, folderQuote(row.Path))
 	if row.NewPath != "" {
@@ -278,6 +308,19 @@ func restoreText(n int64, v launcher.FolderRestoreResult) string {
 	row := v.Original
 	if row == nil {
 		return fmt.Sprintf("@%d isn't a change in a given folder. /changes lists them. Nothing changed.", n)
+	}
+	if row.Operation == "command.run" {
+		text := fmt.Sprintf("Put back %s that command @%d changed in %s.", quantity(int64(v.Restored), "file", "files"), n, escape(row.Folder))
+		if v.Unchanged != 0 {
+			text += " " + quantity(int64(v.Unchanged), "was", "were") + " already as before."
+		}
+		if v.NotRestored != 0 {
+			text += " " + quantity(int64(v.NotRestored), "was", "were") + fmt.Sprintf(" not put back: changed since, or no longer kept. /changes @%d lists them.", n)
+		}
+		if v.FoldersMayRemain {
+			text += " Any folders it created stay; remove them yourself if you don't want them."
+		}
+		return text
 	}
 	file := folderQuote(row.Path) + " in " + escape(row.Folder)
 	switch v.Outcome {

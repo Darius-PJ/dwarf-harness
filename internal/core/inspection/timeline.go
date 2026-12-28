@@ -130,6 +130,7 @@ func timelineConsumption() ledger.Consumption {
 		ledger.TypeRuntimeWorkAdmitted, ledger.TypeRuntimeWorkDispatched, ledger.TypeRuntimeWorkEnded,
 		ledger.TypePrivateScopedRevision, ledger.TypePrivateTurnRevision,
 		ledger.TypeRuntimeTurnBound, ledger.TypeRuntimeToolStarted, ledger.TypeRuntimeToolResult, ledger.TypeRuntimeTurnResult, ledger.TypeRuntimeContinuationChanged,
+		ledger.TypeRuntimeCommandRequested,
 		ledger.TypeWorkspaceRegistered, ledger.TypeCaptureInputsPinned, ledger.TypeScratchCreated, ledger.TypeScratchClosed, ledger.TypeScratchChanged, ledger.TypeScratchMergeBack,
 		ledger.TypePromotionAdmitted, ledger.TypeGenerationDerived, ledger.TypePromotionFailed, ledger.TypeFinalizationIntended, ledger.TypePromotionAccepted, ledger.TypePromotionNoChange, ledger.TypePromotionReceipt,
 		ledger.TypePolicyActivationRequested, ledger.TypePolicyActivationHoldChanged, ledger.TypePolicyActivationEnded, ledger.TypePolicyActivated,
@@ -257,6 +258,16 @@ func (q *Query) project(record ledger.Record) ([]launcher.TimelineRow, error) {
 			return nil, e
 		}
 		a.operation, a.effect = p.Operation, p.EffectCommandID
+	case ledger.TypeRuntimeCommandRequested:
+		p, e := ledger.DecodeRuntimeCommandRequested(record.Payload)
+		if e != nil {
+			return nil, e
+		}
+		args := p.Submission.Arguments.(ledger.CommandRunArguments)
+		row.ToolID, row.Status, row.Operation = args.ToolID, "started", "command.run"
+		if _, e = q.state.join(&row, "tool", args.ToolID, args.StartedSequence); e != nil {
+			return nil, e
+		}
 	case ledger.TypeRuntimeToolResult:
 		p, e := ledger.DecodeRuntimeToolResult(record.Payload)
 		if e != nil {

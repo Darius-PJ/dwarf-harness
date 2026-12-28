@@ -314,6 +314,9 @@ func (r *runner) showTools(a launcher.ToolsAgent) {
 	for _, row := range a.Rights {
 		if r.cfg.Format == Log {
 			extra := toolsFolderLog(row.Folder)
+			if row.Right == "commands" {
+				extra = " sandboxed, no network"
+			}
 			if row.Right == "web" {
 				extra = fmt.Sprintf(" site=%q all_public=%t", row.Site, row.AllPublic)
 			}
@@ -344,6 +347,8 @@ func (r *runner) showTools(a launcher.ToolsAgent) {
 				site = "all public websites"
 			}
 			fmt.Fprintf(&block, "\nweb   %s   %s", site, coverage)
+		} else if row.Right == "commands" {
+			fmt.Fprintf(&block, "\ncommands   sandboxed, no network   %s", coverage)
 		} else {
 			fmt.Fprintf(&block, "\n%s: %s", label, coverage)
 		}
@@ -362,6 +367,14 @@ func (r *runner) showTools(a launcher.ToolsAgent) {
 	r.report(m, block.String()+"\nset up separately: "+escape(other))
 }
 
+func commandGrant(a string) string {
+	return "Given commands. " + a + " can run programs in a sandbox, on a private copy of a project or folder it may read. Text files a command changed or deleted come back when it ends, only where " + a + " may change files. In a given folder each is recorded and /restore puts them back.\n" +
+		"- No network. One command at a time: at most 120 s, a quarter of the processor, 512 MiB, 16 processes.\n" +
+		"- A command can't read files that only your account can read. It can read Windows, installed programs and files whose permissions include all app packages. What it prints goes to " + a + "'s model provider and can show your Windows user name.\n" +
+		"- Only programs under Windows and Program Files start. Git, Go builds and bash don't work without network.\n" +
+		"- The sandbox is not yet qualified against hostile programs. Until landing checks run in the sandbox, code an agent writes in a Git project also runs under your account when you land it."
+}
+
 func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launcher.ToolsChangeResult) {
 	m.id("agent_id", v.AgentID)
 	m.id("workspace_id", v.WorkspaceID)
@@ -374,6 +387,12 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 	}
 	if r.cfg.Format == Log {
 		extra := toolsFolderLog(v.Folder)
+		if v.Right == "commands" && v.Outcome == "given" && !v.Replayed {
+			extra += " " + commandGrant(escape(v.AgentName))
+		}
+		if v.CommandStopped {
+			extra += " command_stopped=true"
+		}
 		if v.Right == "web" {
 			extra = fmt.Sprintf(" site=%q all=%t suggested_site=%q all_public_held=%t sites_left=%d", v.Site, request.Web != nil && request.Web.All, v.SuggestedSite, v.AllPublicHeld, v.SitesLeft)
 		}
@@ -417,6 +436,9 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 	switch v.Outcome {
 	case "given":
 		text = "Given " + right + "."
+		if v.Right == "commands" {
+			text = commandGrant(a)
+		}
 		if request.Web != nil && request.Web.All {
 			text = "Given web all: " + a + " may read all public websites. This computer and the local network still need their own listing."
 		}
@@ -431,7 +453,12 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 			}
 			text += "Agents see it as " + folderQuote(f.Name) + ", not where it is."
 		}
-		text += fmt.Sprintf(" It covers %s, and contexts created later. It is offered from the agent's next turn. Capacity and spending limits are unchanged.", contexts)
+		if v.Right == "commands" {
+			text += "\n"
+		} else {
+			text += " "
+		}
+		text += fmt.Sprintf("It covers %s, and contexts created later. It is offered from the agent's next turn. Capacity and spending limits are unchanged.", contexts)
 		if v.Site != "" && v.AllPublicHeld {
 			text += " " + a + " may already read all public websites; this site stays listed if that is taken away."
 		}
@@ -449,6 +476,9 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 		}
 		if v.Right == "folder_change" {
 			text += " What was changed stays changed; /changes and /restore still work."
+		}
+		if v.CommandStopped {
+			text += " " + a + "'s running command was stopped; none of its files were returned."
 		}
 		if len(v.ChecksStopped) != 0 {
 			var stopped launcher.ToolsCoverage

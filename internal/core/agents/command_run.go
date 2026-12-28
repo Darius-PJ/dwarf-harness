@@ -110,7 +110,11 @@ func (r *loopRuntime) runCommand(t *loopTurn, inv *loopInvocation) (any, uint64,
 		if errors.Is(err, ErrDenied) || loopBusy(err) {
 			return nil, 0, nil, err
 		}
-		return nil, 0, commandRefusal(commandCause(err)), ErrUnavailable
+		cause := commandCause(err)
+		if cause == "command_failed" {
+			cause = "command_input_failed"
+		}
+		return nil, 0, commandRefusal(cause), ErrUnavailable
 	}
 	cmd.Files = input.files
 	var candidates []winexec.CommandChange
@@ -135,6 +139,7 @@ func (r *loopRuntime) runCommand(t *loopTurn, inv *loopInvocation) (any, uint64,
 		run = func(ctx context.Context, c winexec.Command) (winexec.Receipt, error) { return c.Run(ctx) }
 	}
 	receipt, runErr := run(ctx, cmd)
+	input.files, cmd.Files = nil, nil
 	s.mu.Lock()
 	slot.returning = true
 	s.mu.Unlock()

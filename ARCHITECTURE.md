@@ -67,6 +67,21 @@ No test-only dependency is recorded yet.
 | `tools/artgen` | Renders the DwarfHarness art sample from text pixel maps. A development tool: it never ships and makes no model call. |
 | `helpers/go-analyzer` | The separate, pinned Go dependency resolver (D132). The harness builds it; an analyzed repository or a test never does. |
 
+A sandboxed command needs both the agent's `commands` right and read access to
+the chosen directory. Core admits one at a time per colony. `agents` records
+the request; `winexec` runs on a private copy in a Windows AppContainer without
+network capabilities, under a named Job. Only after confirmed closure can a
+natural exit produce a return manifest. Core checks authority and the copied
+content per file, applying changes to project scratch or recording individual
+folder changes. The command end is the tool's receipt. Recovery reconciles
+unfinished records and retained copies without running or returning work again.
+
+The launcher uses the durable request sequence to group folder changes, list
+their files, restore them individually or together, and select the agent's
+untrusted output under the inspection credential guard. Live events and
+history project the same owner notices; a group restore has per-file receipts,
+not one atomic result.
+
 ## The ledger
 
 Each colony has one durable history: one append-only log, written only through one Core-owned appender.

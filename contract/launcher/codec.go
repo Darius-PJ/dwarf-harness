@@ -458,13 +458,13 @@ func validateValue(value any) error {
 		}
 	case ToolsRight:
 		if !toolRight(p.Right) || len(p.Operations) == 0 || isFolderRight(p.Right) != (p.Folder != nil) ||
-			(p.Folder != nil || p.Right == "web") && (p.Project != "" || p.WorkspaceID != (uuid.UUID{})) ||
+			(p.Folder != nil || p.Right == "web" || p.Right == "commands") && (p.Project != "" || p.WorkspaceID != (uuid.UUID{})) ||
 			(p.Right == "web") != (p.Site != "" || p.AllPublic) || p.AllPublic && p.Site != "" {
 			return ErrProtocol
 		}
 	case ToolsChange:
 		if p.Agent == "" || p.Action != "give" && p.Action != "take" || !toolRight(p.Right) ||
-			p.Project != "" && (p.Right == "tasks" || p.Right == "finish" || p.Right == "web" || isFolderRight(p.Right)) ||
+			p.Project != "" && (p.Right == "tasks" || p.Right == "finish" || p.Right == "web" || p.Right == "commands" || isFolderRight(p.Right)) ||
 			p.Web != nil && (p.Right != "web" || p.Web.All && p.Web.Site != "") ||
 			p.AllWebsitesConfirmed && (p.Action != "give" || p.Web == nil || !p.Web.All) ||
 			p.Folder != nil && (!isFolderRight(p.Right) || p.Folder.Path == "") ||
@@ -475,7 +475,8 @@ func validateValue(value any) error {
 		if !toolRight(p.Right) || !slices.Contains([]string{"given", "taken", "already_held", "not_held", "agent_unknown", "project_required", "project_unknown", "grant_spans_projects", "grant_limit", "too_many_grants", "folder_path_invalid", "folder_not_allowed", "confirmation_required", "site_invalid"}, p.Outcome) ||
 			p.SitesLeft < 0 || p.SuggestedSite != "" && p.Outcome != "site_invalid" ||
 			p.Right != "web" && (p.Site != "" || p.AllPublicHeld || p.SitesLeft != 0 || p.Outcome == "site_invalid" || p.Outcome == "confirmation_required") ||
-			p.Right == "web" && (p.Project != "" || p.WorkspaceID != (uuid.UUID{})) ||
+			(p.Right == "web" || p.Right == "commands") && (p.Project != "" || p.WorkspaceID != (uuid.UUID{})) ||
+			p.CommandStopped && (p.Outcome != "taken" || p.Replayed) ||
 			(p.Outcome == "folder_not_allowed") != (p.FolderReason != "") ||
 			!slices.Contains([]string{"", "protected", "unsupported"}, p.FolderReason) ||
 			!isFolderRight(p.Right) && (p.Folder != nil || strings.HasPrefix(p.Outcome, "folder_")) ||
@@ -488,20 +489,28 @@ func validateValue(value any) error {
 		}
 	case FolderChanges:
 		if p.Limit < 0 || p.Limit > 20 || p.BeforeSequence < 0 || p.ThroughSeq != nil && *p.ThroughSeq < 0 ||
-			p.Attempt != nil && (p.Agent != "" || p.ThroughSeq != nil || p.BeforeSequence != 0) {
+			p.CommandSequence < 0 || p.CommandSequence != 0 && p.Agent != "" ||
+			p.Attempt != nil && (p.Agent != "" || p.ThroughSeq != nil || p.BeforeSequence != 0 || p.CommandSequence != 0) {
 			return ErrProtocol
 		}
 	case FolderChangesResult:
 		if p.Rows == nil || len(p.Rows) > 20 || p.ThroughSeq < 0 || p.NextBefore < 0 || p.KeptBytes < 0 || p.LimitBytes < 0 || p.AttemptSequence < 0 ||
 			!slices.Contains([]string{"", "not_found", "deciding", "applied", "not_applied", "unknown"}, p.AttemptOutcome) ||
-			p.AgentUnknown && p.AttemptOutcome != "" ||
-			(p.AgentUnknown || p.AttemptOutcome != "") && (len(p.Rows) != 0 || p.NextBefore != 0) ||
+			p.AgentUnknown && p.CommandUnknown || (p.AgentUnknown || p.CommandUnknown) && p.AttemptOutcome != "" ||
+			(p.AgentUnknown || p.CommandUnknown || p.AttemptOutcome != "") && (len(p.Rows) != 0 || p.NextBefore != 0) ||
 			p.AttemptOutcome != "deciding" && (p.AttemptSequence == 0) != (p.AttemptOutcome == "" || p.AttemptOutcome == "not_found") {
 			return ErrProtocol
 		}
 	case FolderChange:
-		if p.Sequence <= 0 || p.RestoreOf < 0 || !agentName(p.Agent) || p.Kept && !p.EarlierContent ||
-			!slices.Contains([]string{"folder.write", "folder.edit", "folder.rename", "folder.delete", "folder.restore"}, p.Operation) ||
+		if p.Sequence <= 0 || p.RestoreOf < 0 || !agentName(p.Agent) || p.Kept && !p.EarlierContent {
+			return ErrProtocol
+		}
+		if p.Operation == "command.run" {
+			if p.Applied < 0 || p.NotReturned < 0 || p.Unknown < 0 || !slices.Contains([]string{"exited", "deciding", "stopped", "unknown", "not_started"}, p.Outcome) {
+				return ErrProtocol
+			}
+		} else if p.Applied != 0 || p.NotReturned != 0 || p.Unknown != 0 ||
+			!slices.Contains([]string{"folder.write", "folder.edit", "folder.rename", "folder.delete", "folder.restore", "folder.command_change"}, p.Operation) ||
 			!slices.Contains([]string{"applied", "not_applied", "unknown", "deciding"}, p.Outcome) {
 			return ErrProtocol
 		}
@@ -511,11 +520,36 @@ func validateValue(value any) error {
 		}
 	case FolderRestoreResult:
 		if p.Sequence < 0 || (p.Original == nil) != (p.Outcome == "not_found") ||
+			p.Restored < 0 || p.Unchanged < 0 || p.NotRestored < 0 ||
+			(p.Restored != 0 || p.Unchanged != 0 || p.NotRestored != 0) && (p.Original == nil || p.Original.Operation != "command.run") ||
 			!slices.Contains([]string{"applied", "not_applied", "unknown", "unchanged", "not_found", "refused"}, p.Outcome) {
 			return ErrProtocol
 		}
 	case FolderForgetResult:
 		if p.Count < 0 || p.Bytes < 0 {
+			return ErrProtocol
+		}
+	case CommandNotice:
+		if !agentName(p.Agent) || p.Sequence > math.MaxInt64 || p.LimitMS < 0 || p.Applied < 0 || p.NotReturned < 0 || p.Unknown < 0 ||
+			(p.Outcome == "exited") != (p.ExitCode != nil) || p.ExitCode != nil && (*p.ExitCode < 0 || *p.ExitCode > math.MaxUint32) ||
+			p.Reason != "" && !refusalToken(p.Reason) || utf8.RuneCountInString(p.Command) > 80 {
+			return ErrProtocol
+		}
+		if p.Sequence == 0 {
+			if p.Outcome != "not_started" || p.Containment != "" || p.Closure != "" || p.Cleanup != "" {
+				return ErrProtocol
+			}
+		} else if p.LimitMS == 0 || p.Containment != "appcontainer" ||
+			!slices.Contains([]string{"", "exited", "stopped", "not_started", "unknown"}, p.Outcome) ||
+			(p.Outcome == "") != (p.Closure == "") || (p.Outcome == "") != (p.Cleanup == "") ||
+			!slices.Contains([]string{"", "closed", "not_started", "unconfirmed"}, p.Closure) ||
+			!slices.Contains([]string{"", "removed", "pending", "retained"}, p.Cleanup) {
+			return ErrProtocol
+		}
+	case CommandRecovery:
+		if !agentName(p.Agent) || p.Sequence == 0 || p.Sequence > math.MaxInt64 || p.Applied < 0 || p.Unknown < 0 ||
+			p.Closure != "closed" && p.Closure != "unconfirmed" ||
+			!slices.Contains([]string{"removed", "pending", "retained"}, p.Cleanup) {
 			return ErrProtocol
 		}
 	case WebNotice:
@@ -673,6 +707,10 @@ func validateValue(value any) error {
 		if reflect.TypeOf(p.Data) != typ {
 			return ErrProtocol
 		}
+		if cmd, ok := p.Data.(CommandNotice); ok && ((p.Type == "command.started") != (cmd.Outcome == "") ||
+			p.Type == "command.started" && cmd.Sequence != uint64(p.Sequence) || p.TurnID == (uuid.UUID{})) {
+			return ErrProtocol
+		}
 		if tagged, ok := p.Data.(RecordPayload); ok && tagged.RecordType != record {
 			return ErrProtocol
 		}
@@ -727,7 +765,7 @@ func validateValue(value any) error {
 // ToolRights returns the standalone right words, in display order.
 // The terminal spells folder rights as "read folder" and "change folder".
 func ToolRights() []string {
-	return []string{"read", "change", "checks", "tasks", "finish", "web"}
+	return []string{"read", "change", "checks", "tasks", "finish", "web", "commands"}
 }
 
 func toolRight(right string) bool {
@@ -779,6 +817,8 @@ func eventDataType(kind string) (reflect.Type, string) {
 		return reflect.TypeFor[TaskBinding](), ""
 	case "continue.changed":
 		return reflect.TypeFor[TaskListNotice](), ""
+	case "command.started", "command.finished":
+		return reflect.TypeFor[CommandNotice](), ""
 	case "folder.finished":
 		return reflect.TypeFor[FolderNotice](), ""
 	case "web.refused":

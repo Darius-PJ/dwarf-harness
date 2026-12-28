@@ -48,6 +48,8 @@ func (r *runner) inspectionAdvice(code string, n uint64, m message) string {
 		return "No refusal has been shown here. Use /timeline to find a turn, tool, call, landing or command."
 	case "inspection_output_unsupported":
 		return "That source or file isn't supported output. Choose diagnostic, events, stdout or stderr from the timeline."
+	case "inspection_command_output_not_kept":
+		return "No output was kept for that command. If it's still running, try again after it ends."
 	case "inspection_output_not_recorded":
 		return "That ending or file isn't in this history. Choose an output selector shown by its timeline."
 	case "not_recorded":
@@ -203,6 +205,20 @@ func (r *runner) inspectionRow(row launcher.TimelineRow, page launcher.Inspectio
 			copy := m
 			r.lastOutput = &copy
 		}
+	}
+	if row.Command != nil {
+		m.sequence("command", row.Command.Sequence)
+		r.showCommand(m, row, true)
+		return
+	}
+	if row.Output != nil && row.Output.Artifact == "command" && row.Withheld == "" {
+		text := fmt.Sprintf("Untrusted command output (command @%d):\n%s", row.Sequence, escape(row.Text))
+		if r.cfg.Format == Log {
+			r.logMessage(m, m.ids, "output", text)
+		} else {
+			r.report(m, text)
+		}
+		return
 	}
 	if row.Cause != nil || row.Web != nil {
 		copy := row

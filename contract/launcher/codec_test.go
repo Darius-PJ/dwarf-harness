@@ -122,6 +122,7 @@ func TestRoundTrip(t *testing.T) {
 	notice := OutageNotice{testID(22), testID(21), "began", testID(23), 11}
 	payload := RecordPayload{"runtime.turn_result", 1, []byte(`{"turn_id":"01000000-0000-7000-8000-000000000008","bound_sequence":10,"outcome":"finished","reason":"natural_stop","model_calls":1,"tool_dispatches":0,"ending_sequence":11}`)}
 	httpStatus := 404
+	exit := int64(0)
 	events := []Event{
 		{Sequence: 11, Type: "turn.finished", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), TurnID: testID(8), Data: payload},
 		{Sequence: 12, Type: "tool.output", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), Data: object},
@@ -134,6 +135,8 @@ func TestRoundTrip(t *testing.T) {
 		{Sequence: 17, Type: "folder.finished", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), TurnID: testID(8), Data: FolderNotice{ToolID: testID(7), Operation: "folder.edit", Outcome: "ok", FolderID: testID(12), Folder: "Notes", FolderPath: `C:\Notes`, Path: "draft.txt", Change: 14, Native: "applied"}},
 		{Sequence: 17, Type: "checks.check_finished", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), TurnID: testID(8), Data: ChecksNotice{ToolID: testID(7), Outcome: "failed", ResourceState: "closed", Cause: ChecksCause{Code: "checks_failed", Reason: "required_failed", RunID: testID(9), CheckName: testID(10).String() + ":unit"}}},
 		{Sequence: 17, Type: "web.refused", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), TurnID: testID(8), Data: WebNotice{ToolID: testID(7), Outcome: "unavailable", Cause: WebCause{Code: "web_http_status", Site: "https://example.org", HTTPStatus: &httpStatus}}},
+		{Sequence: 18, Type: "command.started", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), TurnID: testID(8), Data: CommandNotice{Sequence: 18, ToolID: testID(7), Agent: "Scout", Workspace: "Notes", Containment: "appcontainer", Command: "echo ok", LimitMS: 120000}},
+		{Sequence: 22, Type: "command.finished", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), TurnID: testID(8), Data: CommandNotice{Sequence: 18, ToolID: testID(7), Agent: "Scout", Workspace: "Notes", Containment: "appcontainer", LimitMS: 120000, Outcome: "exited", ExitCode: &exit, Closure: "closed", Cleanup: "removed"}},
 	}
 	mutation := MutationResult{RequestID: testID(9), BindingSequence: 12, State: "resolved", Outcome: "applied", TurnID: testID(8)}
 	snapshot := SnapshotPart{ThroughSeq: 17, Contexts: []SnapshotContext{{
@@ -144,6 +147,7 @@ func TestRoundTrip(t *testing.T) {
 	}}}
 	folder := &ToolsFolder{FolderID: testID(12), Platform: "windows", Name: "Notes", Path: `C:\Notes`, Volume: "1234567890abcdef", File: "1234567890abcdef1234567890abcdef"}
 	edit := FolderChange{Sequence: 14, Agent: "Scout", Folder: folder.Name, FolderPath: folder.Path, FolderID: folder.FolderID, Operation: "folder.edit", Path: "draft.txt", Outcome: "applied", EarlierContent: true, Kept: true}
+	group := FolderChange{Sequence: 11, Agent: "Scout", Folder: folder.Name, FolderID: folder.FolderID, Operation: "command.run", Applied: 3, Unknown: 1, Outcome: "exited"}
 	rows := []struct {
 		op                string
 		arguments, result any
@@ -153,7 +157,8 @@ func TestRoundTrip(t *testing.T) {
 		{"host.watch", HostWatch{2}, status, ""},
 		{"host.shutdown", HostShutdown{}, HostStatusResult{HostID: testID(3), ColonyID: testID(2), State: "quiescing", LifecycleRevision: 4}, "host"},
 		{"session.list", SessionList{Limit: 128, Window: true}, SessionListResult{
-			FolderRecovery: []FolderRecovery{{Agent: "Scout", Folder: "Notes", Path: "draft.txt", Change: 9, Outcome: "unknown", EarlierContent: true, Kept: true}},
+			FolderRecovery:  []FolderRecovery{{Agent: "Scout", Folder: "Notes", Path: "draft.txt", Change: 9, Outcome: "unknown", EarlierContent: true, Kept: true}},
+			CommandRecovery: []CommandRecovery{{Sequence: 6, Agent: "Scout", Interrupted: true, Closure: "unconfirmed", Cleanup: "retained", Directory: `C:\Work\copy`}},
 			Rows: []SessionRow{{
 				AgentID: testID(4), AgentName: "Scout", SessionID: testID(5), ContextID: testID(6), Title: "Synthetic", ContextRevision: 1,
 				UnknownHolds: 2, UnknownHeldMicros: "18446744073709551614", QuarantinedChecks: 1,
@@ -170,6 +175,10 @@ func TestRoundTrip(t *testing.T) {
 				ToolsCoverage: ToolsCoverage{Contexts: []ToolsContext{{testID(6), "Work"}}},
 				Rights:        []ToolsRight{{GrantID: testID(11), WorkspaceID: testID(10), Project: "Notes", Right: "read", Operations: []string{"file.read", "file.search"}, AgentWide: true, ToolsCoverage: ToolsCoverage{Contexts: []ToolsContext{}}}},
 			}}, ThroughSeq: 17, AttemptState: "applied",
+		}, ""},
+		{"tools.change", ToolsChange{Agent: "Scout", Action: "take", Right: "commands"}, ToolsChangeResult{
+			Outcome: "taken", AgentName: "Scout", AgentID: testID(4), Right: "commands", CommandStopped: true,
+			Projects: []string{}, ToolsCoverage: ToolsCoverage{Contexts: []ToolsContext{}}, ChecksStopped: []ToolsChecksStopped{},
 		}, ""},
 		{"tools.change", ToolsChange{Agent: "Scout", Action: "take", Right: "read", Project: "Notes"}, ToolsChangeResult{
 			Outcome: "taken", AgentName: "Scout", AgentID: testID(4), Right: "read", WorkspaceID: testID(10), Project: "Notes", Projects: []string{"Notes"},
@@ -205,6 +214,8 @@ func TestRoundTrip(t *testing.T) {
 		{"folder.changes", FolderChanges{Agent: "Scout", BeforeSequence: 15, Limit: 20}, FolderChangesResult{Rows: []FolderChange{edit}, ThroughSeq: 17, KeptBytes: 7, LimitBytes: 64 << 20}, ""},
 		{"folder.changes", FolderChanges{Attempt: &ToolsAttempt{CommandID: testID(9), ConnectionID: testID(7)}}, FolderChangesResult{Rows: []FolderChange{}, ThroughSeq: 21, AttemptSequence: 19, AttemptOutcome: "applied"}, ""},
 		{"folder.restore", FolderRestore{IntentSequence: 14}, FolderRestoreResult{Original: &edit, Sequence: 19, Outcome: "applied"}, ""},
+		{"folder.changes", FolderChanges{CommandSequence: 11}, FolderChangesResult{Rows: []FolderChange{{Sequence: 14, Agent: "Scout", Folder: folder.Name, FolderID: folder.FolderID, Operation: "folder.command_change", Path: "draft.txt", Outcome: "applied"}}, ThroughSeq: 17}, ""},
+		{"folder.restore", FolderRestore{IntentSequence: 11}, FolderRestoreResult{Original: &group, Outcome: "applied", Restored: 2, NotRestored: 1, Unchanged: 1}, ""},
 		{"folder.forget", FolderForget{}, FolderForgetResult{Count: 2, Bytes: 14}, ""},
 		{"message.send", MessageSend{testID(8), "hello", []ArtifactRef{{10, digest, 5}}}, mutation, "context"},
 		{"turn.cancel", TurnCancel{testID(8)}, mutation, "continuation"},
@@ -215,7 +226,7 @@ func TestRoundTrip(t *testing.T) {
 		{"promotion.cancel", PromotionCancel{RequestID: testID(9)}, PromotionResult{RequestID: testID(9), Outcome: "applied", View: landing}, ""},
 		{"turn.status", TurnStatus{testID(8)}, turn, ""},
 		{"context.status", ContextStatus{}, ContextView{ContextID: testID(6), Revision: 1, Turns: []TurnView{turn}, ThroughSeq: 10, Eligibility: &eligibility, Service: &service}, ""},
-		{"session.events", SessionEvents{0, 128}, EventPage{events, 17, testID(12)}, ""},
+		{"session.events", SessionEvents{0, 128}, EventPage{events, 22, testID(12)}, ""},
 		{"session.snapshot", SessionSnapshot{}, snapshot, ""},
 		{"session.wait", SessionWait{testID(12)}, EmptyResult{}, ""},
 		{"text.attach", TextAttach{testID(8)}, TextSnapshotPart{Text: "snapshot", DeltaHighWater: 2, State: "provisional", SubscriptionID: testID(7)}, ""},
@@ -432,7 +443,7 @@ func TestRefusals(t *testing.T) {
 		{"unpaired_surrogate", strings.Replace(hello, `"base"`, `"\ud800"`, 1)},
 		{"depth_33", `{"kind":"hello","extra":` + strings.Repeat(`[`, 32) + `0` + strings.Repeat(`]`, 32) + `}`},
 		{"unknown_kind", strings.Replace(hello, `"hello"`, `"future"`, 1)},
-		{"other_version", strings.Replace(hello, `"versions":[2]`, `"versions":[1]`, 1)},
+		{"other_version", strings.Replace(hello, `"versions":[3]`, `"versions":[2]`, 1)},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {

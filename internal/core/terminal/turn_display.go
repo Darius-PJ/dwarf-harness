@@ -32,6 +32,8 @@ type turnDisplay struct {
 	checkResults        map[uuid.UUID]bool // by run
 	checksReported      map[uuid.UUID]bool // by tool
 	tools               map[uuid.UUID]displayTool
+	command             uint64 // requested, without a recorded finish
+	commandProject      bool
 }
 
 type displayTool struct {
@@ -525,6 +527,133 @@ func (r *runner) finishTool(ids lineIDs, id uuid.UUID) displayTool {
 		return tool
 	}
 	return displayTool{}
+}
+
+func (r *runner) commandEvent(m message, v session.CommandNotice) {
+	m = toolMessage(m, r.finishTool(m.ids, v.ToolID).start, v.ToolID)
+	m.sequence("command", v.Sequence)
+	if t := r.turns[m.ids.turn]; t != nil && t.ids == m.ids {
+		if r.cfg.Format == Plain {
+			r.speak(t, true)
+		}
+		t.display.command = 0
+		if v.Outcome == "" {
+			t.display.command, t.display.commandProject = v.Sequence, v.Project
+		}
+	}
+	if v.Reason == "host_lost" {
+		for _, report := range r.connection.CommandRecovery {
+			if report.Sequence == v.Sequence {
+				return
+			}
+		}
+	}
+	notice := launcher.CommandNotice(v)
+	row := launcher.TimelineRow{Kind: "cause", Sequence: int64(m.record), AgentID: m.ids.agent,
+		ContextID: m.ids.context, TurnID: m.ids.turn, ToolID: v.ToolID, Command: &notice}
+	r.showCommand(m, row, false)
+}
+
+func (r *runner) showCommand(m message, row launcher.TimelineRow, historical bool) {
+	v := *row.Command
+	problem := v.Reason != "" || v.Withheld || v.ReturnStopped || v.NotReturned != 0 || v.Unknown != 0 ||
+		v.Cleanup == "pending" || v.ExitCode != nil && *v.ExitCode != 0
+	if problem {
+		r.lastRefusal = &row
+	}
+	if r.cfg.Format == Log {
+		kind := "command.started"
+		if v.Outcome != "" {
+			kind = "command.finished"
+		}
+		r.logMessage(m, m.ids, "event", kind+" "+escape(toolsLogList(v))+" "+commandText(v))
+		return
+	}
+	text := commandText(v)
+	if problem && (!historical || row.Kind != "cause") {
+		text += fmt.Sprintf(" See /cause @%d.", r.messages.count+1)
+	}
+	r.report(m, text)
+}
+
+func commandText(v launcher.CommandNotice) string {
+	agent, where, cmd := escape(v.Agent), escape(v.Workspace), escape(v.Command)
+	if where == "" {
+		where = "(name unavailable)"
+	}
+	if cmd == "" {
+		cmd = "(command text unavailable)"
+	}
+	hint := ""
+	if v.Project {
+		where = "the working copy of " + where
+	} else if v.HasResults {
+		hint = " /changes " + agent + " lists them."
+	}
+	label := fmt.Sprintf("Command @%d", v.Sequence)
+	seconds := strconv.FormatFloat(float64(v.LimitMS)/1000, 'f', -1, 64)
+	if v.Reason == "host_lost" {
+		return commandRecoveryText(session.CommandRecovery{Sequence: v.Sequence, Agent: v.Agent, Directory: v.Directory,
+			Closure: v.Closure, Cleanup: v.Cleanup, Interrupted: true, Project: v.Project, Applied: v.Applied, Unknown: v.Unknown})
+	}
+	var text string
+	switch {
+	case v.Closure == "unconfirmed" || v.Reason == "command_unconfirmed":
+		text = fmt.Sprintf("It is unknown whether every process of command @%d ended. No files were returned; its working copy is kept at %s. Restart dwarf-harness; each start checks again.", v.Sequence, folderQuote(v.Directory))
+	case v.Outcome == "":
+		text = fmt.Sprintf("%s started in %s, without network: %s (limit %s s).", label, where, cmd, seconds)
+	case v.Outcome == "not_started":
+		text = commandRefusalText(agent, v.Reason, v.Directory)
+	case v.Outcome == "stopped":
+		reason := "the sandbox failed"
+		switch v.Reason {
+		case "cancelled":
+			reason = "the turn was cancelled"
+		case "timeout":
+			reason = "it ran longer than " + seconds + " s"
+		case "cpu_limit":
+			reason = "it used more than 120 s of processor time"
+		case "output_limit":
+			reason = "it printed more than 1 MiB"
+		case "right_taken":
+			reason = "a right it needs was taken away"
+		case "shutdown":
+			reason = "dwarf-harness is shutting down"
+		}
+		text = label + " was stopped: " + reason + ". Every process ended; no files were returned."
+	case v.Outcome == "exited" && v.ExitCode != nil:
+		text = fmt.Sprintf("%s exited %d", label, *v.ExitCode)
+		switch {
+		case v.Reason == "command_return_bound":
+			text += ". It changed more than 512 files or 16 MiB, or left more than 8,192 files, so none were returned."
+		case v.Reason == "command_collect_failed":
+			text += ", but its files couldn't be read back in time or completely, so none were returned."
+		case v.Applied == 0 && v.NotReturned == 0 && v.Unknown == 0 && !v.ReturnStopped:
+			text += ". No files changed."
+		default:
+			if v.ReturnStopped {
+				text += fmt.Sprintf(", but its files stopped coming back: %d changed", v.Applied)
+			} else {
+				text += ". " + quantity(int64(v.Applied), "file", "files") + " changed in " + where
+			}
+			if v.NotReturned != 0 {
+				text += fmt.Sprintf(", %d not returned", v.NotReturned)
+			}
+			if v.Unknown != 0 {
+				text += fmt.Sprintf(", %d unknown", v.Unknown)
+			}
+			text += "." + hint
+		}
+	default:
+		text = label + " has no confirmed result."
+	}
+	if v.Outcome == "exited" && v.Withheld {
+		text += " The result was withheld from " + agent + " because its rights or the turn changed meanwhile. What was already done stays done."
+	}
+	if v.Cleanup == "pending" {
+		text += "\n" + label + " ended, but its working copy at " + folderQuote(v.Directory) + " couldn't be removed yet. The next start tries again."
+	}
+	return text
 }
 
 func (r *runner) webEvent(m message, v session.WebNotice) {

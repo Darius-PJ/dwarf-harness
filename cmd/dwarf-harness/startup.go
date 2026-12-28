@@ -124,7 +124,7 @@ func startupFailure(err error, target setup.Target, path string) *setup.Failure 
 		}
 	case errors.As(err, &refusal):
 		code, path, fix = "review_invalid", refusal.Path, "--settings"
-	case errors.Is(err, ledger.ErrUnsupportedVersion), errors.Is(err, ledger.ErrUnsupportedToolRights):
+	case errors.Is(err, ledger.ErrUnsupportedVersion), errors.Is(err, ledger.ErrUnsupportedToolRights), errors.Is(err, ledger.ErrUnsupportedCommand):
 		code, fix = "newer_colony", "use the version that changed this colony or a newer one"
 	case errors.Is(err, ledgerstore.ErrLocked):
 		code, fix = "colony_in_use", "close the direct colony owner (setup, doctor or another Core owner)"

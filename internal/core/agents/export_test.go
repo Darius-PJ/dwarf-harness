@@ -20,6 +20,7 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/internal/core/providers"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/terminal"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/winexec"
 )
 
 // TerminalHostFixture contains only the inputs needed to reopen the real colony
@@ -30,6 +31,7 @@ type TerminalHostFixture struct {
 	Certificate           []byte
 	Settings              terminal.Settings
 	TestOnlyProtectedRoot string
+	TestOnlyCommands      bool
 }
 
 func NewTerminalHostFixture(t *testing.T, handler http.HandlerFunc, maxLive int64) TerminalHostFixture {
@@ -102,7 +104,7 @@ func NewWebTerminalFixture(t *testing.T) (TerminalHostFixture, string) {
 
 // NewFolderTerminalFixture runs one turn against the identity the host
 // actually returned from the owner's give, without a project or a check.
-func NewFolderTerminalFixture(t *testing.T) (TerminalHostFixture, chan<- uuid.UUID) {
+func NewFolderTerminalFixture(t *testing.T, commands bool) (TerminalHostFixture, chan<- uuid.UUID) {
 	t.Helper()
 	folder := make(chan uuid.UUID, 1)
 	var first sync.Once
@@ -111,6 +113,12 @@ func NewFolderTerminalFixture(t *testing.T) (TerminalHostFixture, chan<- uuid.UU
 		var calls []folderCall
 		first.Do(func() {
 			id := <-folder
+			if commands {
+				slow := folderCommand(id, "echo second")
+				slow.ID = "call_slow"
+				calls = []folderCall{folderCommand(id, "echo first"), slow}
+				return
+			}
 			calls = []folderCall{
 				{"create", "file_write_v1", fmt.Sprintf(`{"schema":1,"workspace_id":%q,"path":"note.txt","expected_sha256":"absent","text":"red"}`, id)},
 				{"edit", "file_edit_v1", fmt.Sprintf(`{"schema":1,"workspace_id":%q,"path":"note.txt","expected_sha256":%q,"old_text":"red","new_text":"blue"}`, id, changeDigest("red"))},
@@ -122,6 +130,7 @@ func NewFolderTerminalFixture(t *testing.T) (TerminalHostFixture, chan<- uuid.UU
 	}, 4<<20)
 	t.Cleanup(func() { close(folder) })
 	f.TestOnlyProtectedRoot = testRoot(t)
+	f.TestOnlyCommands = commands
 	return f, folder
 }
 
@@ -134,6 +143,22 @@ func (f TerminalHostFixture) Load() func(context.Context, *ledgerstore.Store) (t
 }
 
 func (f TerminalHostFixture) Bindings(ctx context.Context, s *Service, settings terminal.Settings) (terminal.Settings, error) {
+	if f.TestOnlyCommands {
+		var first sync.Once
+		s.deps.runCommand = func(_ context.Context, c winexec.Command) (winexec.Receipt, error) {
+			receipt := winexec.Receipt{State: winexec.Closed, Outcome: winexec.TimedOut, RootPID: 1, RootExited: true, TreeExited: true, ResourcesReusable: true}
+			var err error
+			first.Do(func() {
+				receipt, err = collectedCommand(c,
+					winexec.CommandChange{Path: "added.txt", Data: []byte("new")},
+					winexec.CommandChange{Path: "edited.txt", Data: []byte("after")},
+					winexec.CommandChange{Path: "gone.txt", Delete: true})
+				receipt.ExitCode = 1
+				receipt.Stdout, receipt.Stderr = []byte("from-copy\tone"), []byte("problem\rhere")
+			})
+			return receipt, err
+		}
+	}
 	if root := f.TestOnlyProtectedRoot; root != "" {
 		s.mu.Lock()
 		ws := s.folderHost.workspace

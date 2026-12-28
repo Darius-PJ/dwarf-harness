@@ -317,7 +317,12 @@ func (c *connection) listSessions(r launcher.Request) {
 		c.host.mu.Lock()
 		reports := c.host.composition.FolderRecovery
 		c.host.composition.FolderRecovery = nil
+		commands := c.host.composition.CommandRecovery
+		c.host.composition.CommandRecovery = nil
 		c.host.mu.Unlock()
+		for _, v := range commands {
+			out.CommandRecovery = append(out.CommandRecovery, launcher.CommandRecovery(v))
+		}
 		for _, v := range reports {
 			out.FolderRecovery = append(out.FolderRecovery, launcher.FolderRecovery{
 				Agent: v.Agent, Folder: v.Folder, Path: v.Path, NewPath: v.NewPath,
@@ -899,6 +904,8 @@ func wireEvent(e session.Event) (any, error) {
 			return nil, err
 		}
 		return launcher.TaskListNotice{Change: launcher.RecordPayload{RecordType: ledger.TypeRuntimeTaskListChanged, RecordVersion: 1, Payload: raw}, TaskContextID: v.TaskContextID, RelatedContextID: v.RelatedContextID, RemainingMicros: v.RemainingMicros}, nil
+	case session.CommandNotice:
+		return launcher.CommandNotice(v), nil
 	case session.FolderNotice:
 		return wireFolderNotice(v), nil
 	case session.WebNotice:

@@ -12,6 +12,29 @@ const (
 	folderAdvice = " /diagnostic on, then /storage shows where it is."
 )
 
+func commandRefusalText(agent, reason, dir string) string {
+	switch reason {
+	case "command_busy":
+		return "Another command is running, and one runs at a time. Nothing ran; " + agent + " can try again."
+	case "command_program":
+		return agent + " asked for a program that can't start in the sandbox: it isn't an .exe under Windows or Program Files, or wasn't found. A tool installed only for your account doesn't run; install it for all users. Nothing ran."
+	case "command_input_failed":
+		return "Nothing ran: the directory " + agent + " chose couldn't be copied. Check that the path names an existing, readable folder."
+	case "command_input_bound":
+		return "The folder " + agent + " chose holds more than 4,096 files or 64 MiB, so it wasn't copied and nothing ran. " + agent + " can choose a subfolder."
+	case "command_storage_exposed":
+		return "Nothing ran: the colony's folder " + folderQuote(dir) + " can be read by other accounts or app packages, so a command could read it. Remove those permissions, or keep the colony under your profile."
+	case "command_storage_location":
+		return "Nothing ran: the colony's folder " + folderQuote(dir) + " isn't on a local drive or is reached through a link, so its permissions can't be checked."
+	case "command_unsupported":
+		return "Commands need Windows. Nothing ran."
+	case "command_failed":
+		return "The sandbox couldn't start the command, or the colony couldn't hold its copy. Nothing ran. Check free disk space."
+	default:
+		return "The command didn't start. Nothing ran."
+	}
+}
+
 // A redirecting page can choose the site. Print the validated origin as
 // data, never as a command queued for the owner to approve.
 func webText(agent string, c launcher.WebCause) string {

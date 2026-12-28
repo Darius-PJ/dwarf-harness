@@ -24,11 +24,12 @@ func wireFolderChange(v agents.FolderChangeRow) launcher.FolderChange {
 		Folder: v.Folder, FolderPath: v.FolderPath, FolderID: v.FolderID,
 		Operation: v.Operation, Path: v.Path, NewPath: v.NewPath, Created: v.Created, Deleted: v.Deleted,
 		Outcome: v.Outcome, Reason: v.Reason, EarlierContent: v.EarlierContent, Kept: v.Kept,
+		Applied: v.Applied, NotReturned: v.NotReturned, Unknown: v.Unknown,
 	}
 }
 
 func (c *connection) folderChanges(a launcher.FolderChanges) (launcher.FolderChangesResult, error) {
-	q := agents.FolderChangesQuery{Agent: a.Agent, BeforeSequence: uint64(a.BeforeSequence), Limit: a.Limit}
+	q := agents.FolderChangesQuery{Agent: a.Agent, CommandSequence: uint64(a.CommandSequence), BeforeSequence: uint64(a.BeforeSequence), Limit: a.Limit}
 	if a.ThroughSeq != nil {
 		through := uint64(*a.ThroughSeq)
 		q.ThroughSequence = &through
@@ -42,7 +43,8 @@ func (c *connection) folderChanges(a launcher.FolderChanges) (launcher.FolderCha
 	page, err := c.host.composition.Service.ListFolderChanges(c.ctx, q)
 	out := launcher.FolderChangesResult{Rows: []launcher.FolderChange{}}
 	if errors.Is(err, agents.ErrNotBound) {
-		out.AgentUnknown = true
+		out.CommandUnknown = a.CommandSequence != 0
+		out.AgentUnknown = !out.CommandUnknown
 		return out, nil
 	}
 	if err != nil {
@@ -65,7 +67,10 @@ func (c *connection) folderRestore(id uuid.UUID, a launcher.FolderRestore) (laun
 	if err != nil {
 		return launcher.FolderRestoreResult{}, err
 	}
-	out := launcher.FolderRestoreResult{Sequence: int64(v.Sequence), Outcome: v.Outcome, Reason: v.Reason, Replayed: v.Replayed, FoldersMayRemain: v.FoldersMayRemain}
+	out := launcher.FolderRestoreResult{
+		Sequence: int64(v.Sequence), Outcome: v.Outcome, Reason: v.Reason, Replayed: v.Replayed, FoldersMayRemain: v.FoldersMayRemain,
+		Restored: v.Restored, Unchanged: v.Unchanged, NotRestored: v.NotRestored,
+	}
 	if v.Original.Sequence != 0 {
 		row := wireFolderChange(v.Original)
 		out.Original = &row

@@ -686,6 +686,7 @@ func (s *Service) commandFinished(ctx context.Context, origin ledger.Origin, sta
 	}
 	n := s.commandNotice(ctx, request, through)
 	n.Outcome, n.Reason, n.ExitCode, n.Closure, n.Cleanup = end.Outcome, end.Reason, end.ExitCode, end.Closure, end.Cleanup
+	n.HasResults = end.Results != nil
 	n.Withheld = result.Outcome == "denied" || result.Outcome == "unavailable" && (end.Outcome == "exited" || end.Outcome == "stopped")
 	if end.Cleanup != "removed" {
 		n.Directory = s.commandRoot(request)
@@ -950,7 +951,7 @@ func (v *loopSession) Since(ctx context.Context, cursor uint64, limit int) (sess
 			if err != nil {
 				return err
 			}
-			if record.Type == ledger.TypeRuntimeToolStarted && firstWeb != 0 && record.Seq > firstWeb {
+			if record.Type == ledger.TypeRuntimeToolStarted && len(events) != 0 && firstWeb != 0 && record.Seq > firstWeb {
 				events[0].WebSite = s.webStartSite(ctx, events[0])
 			}
 			if record.Type == ledger.TypeRuntimeToolResult && (firstFolder != 0 && record.Seq > firstFolder || firstCommand != 0 && record.Seq > firstCommand ||

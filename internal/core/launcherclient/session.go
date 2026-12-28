@@ -494,6 +494,8 @@ func nativeEvent(event launcher.Event) (any, error) {
 			return nil, launcher.ErrProtocol
 		}
 		return session.TaskListChange{Change: change, TaskContextID: p.TaskContextID, RelatedContextID: p.RelatedContextID, RemainingMicros: p.RemainingMicros}, nil
+	case launcher.CommandNotice:
+		return session.CommandNotice(p), nil
 	case launcher.WebNotice:
 		return session.WebNotice{ToolID: p.ToolID, Outcome: p.Outcome, Cause: session.WebCause(p.Cause)}, nil
 	case launcher.FolderNotice:

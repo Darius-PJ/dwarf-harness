@@ -37,6 +37,12 @@ func (c loseRestoreReply) RestoreFolder(ctx context.Context, id uuid.UUID, a lau
 func ownerWindow(t *testing.T, ctx context.Context, fixture agents.TerminalHostFixture) (*terminalView, string, *gatedTerminalTransport, <-chan *gatedTerminalTransport, func()) {
 	t.Helper()
 	stop, _, _, _ := startTerminalHost(t, ctx, fixture)
+	h, agent, transport, reopened := openOwnerWindow(t, ctx, fixture, true)
+	return h, agent, transport, reopened, stop
+}
+
+func openOwnerWindow(t *testing.T, ctx context.Context, fixture agents.TerminalHostFixture, loseReply bool) (*terminalView, string, *gatedTerminalTransport, <-chan *gatedTerminalTransport) {
+	t.Helper()
 	client, transport, rows := terminalClient(t, ctx, fixture)
 	connect := func(ctx context.Context, c *launcherclient.Client, rows []launcher.SessionRow) (terminal.Connection, error) {
 		status, err := c.Status(ctx)
@@ -54,7 +60,9 @@ func ownerWindow(t *testing.T, ctx context.Context, fixture agents.TerminalHostF
 	if err != nil {
 		t.Fatal(err)
 	}
-	first.Folders = loseRestoreReply{client, transport}
+	if loseReply {
+		first.Folders = loseRestoreReply{client, transport}
+	}
 	reopened := make(chan *gatedTerminalTransport, 1)
 	reconnect := func(ctx context.Context) (terminal.Connection, error) {
 		next, wire, rows, err := dialTerminalClient(ctx, fixture)
@@ -93,13 +101,163 @@ func ownerWindow(t *testing.T, ctx context.Context, fixture agents.TerminalHostF
 		<-h.done
 		t.Logf("owner window:\n%s", h.text())
 	})
-	return h, rows[0].AgentName, transport, reopened, stop
+	return h, rows[0].AgentName, transport, reopened
+}
+
+func TestCommandOwnerCommands(t *testing.T) {
+	t.Parallel()
+	ctx := terminalTestContext(t)
+	fixture, provider := agents.NewFolderTerminalFixture(t, true)
+	foreign := filepath.Join(fixture.Root, "folder-history", uuid.NewV7().String())
+	if err := os.MkdirAll(foreign, 0700); err != nil {
+		t.Fatal(err)
+	}
+	h, agent, transport, reopened, stop := ownerWindow(t, ctx, fixture)
+	defer stop()
+	at := h.wait(t, 0, "You're talking to")
+	command := func(line string, want ...string) string {
+		t.Helper()
+		h.send(t, line)
+		at = h.wait(t, at+1, want...)
+		return h.line(at)
+	}
+	give, take := "/tools give "+agent+" ", "/tools take "+agent+" "
+	command(give+"commands", "Given commands", "private copy")
+	command("/tools "+agent, "commands   sandboxed, no network", "all contexts")
+	if runtime.GOOS != "windows" {
+		command(take+"commands", "Taken away commands")
+		h.stop(t)
+		return
+	}
+	command(give+"web https://example.org", "Given web")
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "Work notes")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, value string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(name, value string) {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if value == "" && os.IsNotExist(err) {
+			return
+		}
+		if err != nil || string(b) != value || value == "" {
+			t.Fatalf("%s: got %q %v, want %q (empty means absent)", name, b, err, value)
+		}
+	}
+	write("edited.txt", "before")
+	write("gone.txt", "old")
+	command(give+"read folder "+dir, "Given read folder")
+	command(give+"change folder "+dir, "Given change folder")
+	list, err := h.client.ListTools(ctx, agent, nil)
+	if err != nil || len(list.Agents) != 1 {
+		t.Fatalf("rights: %+v %v", list, err)
+	}
+	var folder uuid.UUID
+	for _, row := range list.Agents[0].Rights {
+		if row.Right == "folder_read" {
+			folder = row.Folder.FolderID
+		}
+	}
+	if folder == (uuid.UUID{}) {
+		t.Fatal("missing read grant")
+	}
+	provider <- folder
+	start := command("change the three notes, then run the slow command", "Command @", "started in Work notes, without network: echo first")
+	var n int64
+	_, number, _ := strings.Cut(start, "Command @")
+	if _, err := fmt.Sscanf(number, "%d", &n); err != nil || n <= 0 {
+		t.Fatal("missing command number", start)
+	}
+	ref := fmt.Sprintf("@%d", n)
+	at = h.wait(t, at+1, "Command "+ref+" exited 1", "3 files changed", "/changes "+agent)
+	at = h.wait(t, at+1, "was stopped", "ran longer than", "no files were returned")
+	command(take+"commands", "Taken away commands")
+	check("added.txt", "new")
+	check("edited.txt", "after")
+	check("gone.txt", "")
+	before := h.text()
+	command("/changes "+agent, "Kept copies:")
+	group := strings.TrimPrefix(h.text(), before)
+	if strings.Count(group, "command:") != 1 || !strings.Contains(group, "/changes "+ref) || strings.Contains(group, ".txt") {
+		t.Fatal("expected one grouped change", group)
+	}
+	before = h.text()
+	command("/changes "+ref, "Kept copies:")
+	files := strings.TrimPrefix(h.text(), before)
+	for _, item := range []string{`created "added.txt"`, `rewrote "edited.txt"`, `deleted "gone.txt"`} {
+		if !strings.Contains(files, item) {
+			t.Fatal("missing file", item, files)
+		}
+	}
+	command("/restore "+ref, "unknown whether", "/reconnect")
+	command("/reconnect", "/changes shows what was put back")
+	if transport.count("folder.restore") != 1 || (<-reopened).count("folder.restore") != 0 {
+		t.Fatal("restore repeated without the owner's say")
+	}
+	check("added.txt", "")
+	check("edited.txt", "before")
+	check("gone.txt", "old")
+	before = h.text()
+	command("/changes", "Kept copies:")
+	if strings.Count(strings.TrimPrefix(h.text(), before), "put back @") != 3 {
+		t.Fatal("lost reply hid individual restores")
+	}
+	command("/restore "+ref, "3 were already as before")
+	h.stop(t)
+
+	h, _, _, _ = openOwnerWindow(t, ctx, fixture, false)
+	at = h.wait(t, 0, "You're talking to")
+	before = h.text()
+	page := command("/timeline", "timeline as_of=")
+	for strings.Contains(page, "next: /more") {
+		page = command("/more", "timeline as_of=")
+	}
+	history := strings.TrimPrefix(h.text(), before)
+	if !strings.Contains(history, "Command "+ref+" started in Work notes") || !strings.Contains(history, "Command "+ref+" exited 1") {
+		t.Fatal("missing command history", history)
+	}
+	_, stopped, _ := strings.Cut(history, "was stopped: it ran longer than")
+	_, selector, _ := strings.Cut(stopped, "/cause @")
+	var cause int
+	if _, err := fmt.Sscanf(selector, "%d", &cause); err != nil {
+		t.Fatal("missing cause", history)
+	}
+	command(fmt.Sprintf("/cause @%d", cause), "was stopped", "ran longer than")
+	before = h.text()
+	command("/output "+ref, "output as_of=")
+	output := strings.TrimPrefix(h.text(), before)
+	// The published result strips CR but preserves tabs. The terminal must
+	// escape the latter, not read a second, unsanitized copy.
+	if !strings.Contains(output, "Untrusted command output (command "+ref+"):") || !strings.Contains(output, `from-copy\tone`) || !strings.Contains(output, "problemhere") {
+		t.Fatal("missing label or escaped streams", output)
+	}
+	// Return to the post-command state, except for one outside edit.
+	write("added.txt", "new")
+	write("edited.txt", "outside")
+	if err := os.Remove(filepath.Join(dir, "gone.txt")); err != nil {
+		t.Fatal(err)
+	}
+	command("/restore "+ref, "Put back 2 files", "1 was not put back", "/changes "+ref)
+	check("added.txt", "")
+	check("edited.txt", "outside")
+	check("gone.txt", "old")
+	h.stop(t)
 }
 
 func TestFolderOwnerCommands(t *testing.T) {
 	t.Parallel()
 	ctx := terminalTestContext(t)
-	fixture, provider := agents.NewFolderTerminalFixture(t)
+	fixture, provider := agents.NewFolderTerminalFixture(t, false)
 	h, agent, transport, reopened, stop := ownerWindow(t, ctx, fixture)
 	client := h.client
 	at := h.wait(t, 0, "You're talking to")

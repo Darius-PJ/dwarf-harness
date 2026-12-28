@@ -30,7 +30,7 @@ func (c *connection) dispatchTools(r launcher.Request) {
 		projects := projectNames{names: []string{}}
 		list, listing := r.Arguments.(launcher.ToolsList)
 		change, changing := r.Arguments.(launcher.ToolsChange)
-		if listing && list.Attempt == nil || changing && change.Right != "folder_read" && change.Right != "folder_change" && change.Right != "web" {
+		if listing && list.Attempt == nil || changing && change.Right != "folder_read" && change.Right != "folder_change" && change.Right != "web" && change.Right != "commands" {
 			registered, err := h.composition.Workspace.ListWorkspaces()
 			if err != nil {
 				c.respondError(r, refusalCode(err), nil, err)
@@ -251,6 +251,7 @@ func (c *connection) changeTools(id uuid.UUID, a launcher.ToolsChange, projects 
 		out.AgentName = result.AgentName
 	}
 	out.ColonyUpgraded, out.Replayed = result.ColonyUpgraded, result.Replayed
+	out.CommandStopped = result.CommandStopped
 	out.ToolsCoverage = toolCoverage(result.ToolRightsCoverage)
 	for _, stopped := range result.ChecksStopped {
 		out.ChecksStopped = append(out.ChecksStopped, launcher.ToolsChecksStopped{

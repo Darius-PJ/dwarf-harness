@@ -40,19 +40,20 @@ type Context struct {
 // Connection owns all views on one host transport. Run closes it on replacement,
 // loss or exit; closing a view alone never closes a shared transport.
 type Connection struct {
-	Inspector      Inspector
-	Tools          ToolOwner
-	TaskLists      TaskListOwner
-	Folders        FolderOwner
-	FolderRecovery []launcher.FolderRecovery
-	HostID         uuid.UUID
-	ConnectionID   uuid.UUID // original transport for unanswered owner commands
-	Agents         []Agent
-	Done           <-chan struct{}
-	Err            func() error
-	Stopping       func() bool // optional; the host has announced quiescing or stopped
-	Shutdown       func(context.Context, func(string)) error
-	Close          func()
+	Inspector       Inspector
+	Tools           ToolOwner
+	TaskLists       TaskListOwner
+	Folders         FolderOwner
+	FolderRecovery  []launcher.FolderRecovery
+	CommandRecovery []launcher.CommandRecovery
+	HostID          uuid.UUID
+	ConnectionID    uuid.UUID // original transport for unanswered owner commands
+	Agents          []Agent
+	Done            <-chan struct{}
+	Err             func() error
+	Stopping        func() bool // optional; the host has announced quiescing or stopped
+	Shutdown        func(context.Context, func(string)) error
+	Close           func()
 	// Code returns a safe wire error token, or empty for a native error.
 	Code func(error) string
 	// HostLines is the executable's rendered host state and startup summary.
@@ -291,6 +292,7 @@ func Run(ctx context.Context, cfg Config) error {
 		r.writeService(cfg.Connection.HostLines)
 	}
 	r.folderRecovery(cfg.Connection.FolderRecovery)
+	r.commandRecovery(cfg.Connection.CommandRecovery)
 	for i := range cfg.Connection.Agents {
 		r.start(&cfg.Connection.Agents[i])
 	}
@@ -1536,6 +1538,7 @@ func (r *runner) reconnected(answer reconnectAnswer, err error) {
 		r.cause(lineIDs{}, "selection_unavailable", "")
 	}
 	r.folderRecovery(answer.connection.FolderRecovery)
+	r.commandRecovery(answer.connection.CommandRecovery)
 	r.resumeLandings()
 	if r.unknownRestore != nil {
 		q := launcher.FolderChanges{Attempt: r.unknownRestore}
@@ -2140,6 +2143,8 @@ func (r *runner) event(e session.Event) {
 	switch v := e.Data.(type) {
 	case session.TaskListChange:
 		r.listEvent(m, v)
+	case session.CommandNotice:
+		r.commandEvent(m, v)
 	case session.FolderNotice:
 		r.folderEvent(m, v)
 	case session.WebNotice:

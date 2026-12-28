@@ -27,15 +27,16 @@ type Inspector interface {
 }
 
 type inspectionCommand struct {
-	origin      message
-	localCauses uint64
-	kind        string
-	selection   launcher.InspectTimeline
-	output      launcher.InspectOutput
-	cause       launcher.InspectCause
-	enabled     *bool
-	export      launcher.InspectExport
-	destination string
+	commandSequence int64
+	origin          message
+	localCauses     uint64
+	kind            string
+	selection       launcher.InspectTimeline
+	output          launcher.InspectOutput
+	cause           launcher.InspectCause
+	enabled         *bool
+	export          launcher.InspectExport
+	destination     string
 }
 type inspectionFailure string
 
@@ -342,6 +343,15 @@ func (r *runner) inspect(j *job) (inspectionReply, error) {
 	case "/timeline":
 		page, err = inspector.Timeline(ctx, q.selection, progress)
 	case "/output":
+		if q.commandSequence != 0 {
+			reply.origin = message{}
+			page, err = inspector.Output(ctx, launcher.InspectOutput{Sequence: q.commandSequence, Artifact: "command"}, progress)
+			var cause interface{ InspectionCause() string }
+			if !errors.As(err, &cause) || cause.InspectionCause() != "inspection_output_unsupported" || !q.origin.canReadOutput() {
+				break
+			}
+			reply.origin = q.origin
+		}
 		if q.output.Sequence != 0 {
 			page, err = inspector.Output(ctx, q.output, progress)
 		} else {
@@ -653,7 +663,8 @@ func (r *runner) inspectHelp() {
 	help(`/timeline [{"agent_id":"UUID|all","from":"TIME","until":"TIME"}] | /more | /diagnostic on|off|status`)
 	help("bare /timeline selects the current agent, or all agents when none is selected; agent_id=all also includes owner-level records; dates are UTC YYYY-MM-DD or RFC3339 with an offset; range is [from,until), order is ledger sequence")
 	help("pages are fixed-height, at most 32 rows and 128 KiB; scans continue automatically up to 256 times, then /more continues; reads change no colony state")
-	help("ordinary pages withhold local paths and all output text; /diagnostic on is connection-local and resets on reconnect; a mode change discards the query")
+	help("/output @N shows command @N's untrusted output first, otherwise this window's check or landing. Add diagnostic, events, stdout or stderr to select the window reference only.")
+	help("ordinary pages withhold local paths and check output text; /diagnostic on is connection-local and resets on reconnect; a mode change discards the query")
 	help(output + `; /output {"sequence":N,"artifact":"diagnostic|events|stderr|stdout","offset":N}; /more reads the next 16 KiB page`)
 	help(`/export {"selector":{"kind":"agent","agent_id":"UUID","from":"TIME","until":"TIME"},"out":"NEW_FILE"}; or selector {"kind":"turn|task|landing","id":"UUID"}; optional bodies [{"source_sequence":N,"artifact":"events|stdout|stderr"}]`)
 	help("export is ordinary regardless of view mode; diagnostic export needs diagnostic:true and /diagnostic on; private context objects are metadata only; direct supports and complete commit companions retain provenance")
@@ -693,6 +704,7 @@ var inspectionCauses = map[string]HostCause{
 	"inspection_cause_no_default":              {"this view has not printed a refusal", "supply a turn, tool, paid, landing or command ID"},
 	"inspection_output_unsupported":            {"that source or artifact is not supported output", "select an offered diagnostic, events, stdout or stderr artifact"},
 	"inspection_output_not_recorded":           {"that finish or artifact is not recorded in this snapshot", "use a selector offered by /timeline"},
+	"inspection_command_output_not_kept":       {"no output was kept for that command", "if still running, try again after it ends"},
 	"not_recorded":                             {"no body reference was recorded", "use another recorded artifact"},
 	"artifact_unavailable":                     {"this diagnostic body was deliberately collected", "consult a retained export or another artifact; this is not corruption"},
 	"artifact_missing":                         {"the referenced diagnostic body is missing", "restore the colony's ledger/body backup; do not repair an agent working directory"},

@@ -352,6 +352,9 @@ func (r *loopRuntime) returnProjectFile(t *loopTurn, inv *loopInvocation, id uui
 	state, mode := observeProjectFile(root, e)
 	if state != "not_applied" {
 		out.Cause = "conflict"
+		if e.Before.State == "absent" && loopCheckEntries(root.root, root.name, true) != nil {
+			out.Cause = "path_refused"
+		}
 		return
 	}
 	tmp := commandTemporary(root.name, inv.effectID, index)

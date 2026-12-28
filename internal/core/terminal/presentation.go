@@ -166,8 +166,11 @@ func (r *runner) help() {
   /tools give Agent web SITE|all   list one site or ask for all public websites
   /tools confirm | /tools cancel   answer the all-websites warning in this window
   /tools take Agent web [SITE|all]   omit SITE or all to take every web right
+  /tools give|take Agent commands   run programs in a sandbox, without network
   /changes [Agent] [before @N]   list the latest 20 folder changes
-  /restore @N            put back what change @N replaced
+  /changes @N [before @M]   files changed by command @N
+  /restore @N   put back one change or a command's files
+  /output @N   see what command @N printed
   /changes clear         drop all kept copies without changing your files
   /continue on Agent 8 30m $2.50   work through assigned tasks within all three limits
   /continue off Agent    finish this turn only; /continue stop Agent cancels it

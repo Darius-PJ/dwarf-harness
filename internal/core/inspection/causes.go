@@ -175,6 +175,8 @@ func (q *Query) projectCauses(ctx context.Context, record ledger.Record, rows []
 		if code == "" || code == "none" {
 			return nil, nil
 		}
+	case ledger.TypeRuntimeCommandRequested:
+		code = "command_started"
 	case ledger.TypeRuntimeToolResult:
 		p, err := ledger.DecodeRuntimeToolResult(record.Payload)
 		if err != nil {
@@ -182,7 +184,13 @@ func (q *Query) projectCauses(ctx context.Context, record ledger.Record, rows []
 		}
 		if p.Outcome == "ok" {
 			delete(c.admitted, p.ToolID)
-			return nil, nil
+			// A command can report a stop or partial return successfully.
+			// The host adds the vetoed notice, not the untrusted result body.
+			if row.Operation != "command.run" {
+				return nil, nil
+			}
+			code = "command_finished"
+			break
 		}
 		code = "cause_detail_not_recorded_or_unavailable"
 		if row.Operation == "checks.run" && p.EffectReceiptSequence == 0 && !c.admitted[p.ToolID] {
@@ -279,6 +287,9 @@ func (q *Query) projectCauses(ctx context.Context, record ledger.Record, rows []
 	row.Kind = "cause"
 	row.Output = nil
 	row.Cause = &launcher.InspectionCause{Class: "refused", Code: code, Evidence: evidence, Operation: row.Operation}
+	if code == "command_started" || code == "command_finished" {
+		row.Cause.Class = "command"
+	}
 	if c.owner != nil && row.ValidationID != (uuid.UUID{}) {
 		row.Cause.LiveInHost = c.owner.InspectionRunLive(row.ValidationID)
 	}

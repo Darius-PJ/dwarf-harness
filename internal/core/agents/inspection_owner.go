@@ -131,30 +131,39 @@ func inspectionContent(body []byte, class inspection.ContentClass, visit func(st
 	}
 }
 
-// InspectionToolNotice projects a FolderNotice or WebNotice only for an
-// already selected result, with the same disclosure veto as the rest of the page.
+// InspectionToolNotice projects an already selected start or result with the
+// same disclosure veto as the rest of the page.
 func (s *Service) InspectionToolNotice(ctx context.Context, sequence, through int64) any {
 	if sequence <= 0 || through < sequence || s.enter(ctx) != nil {
 		return nil
 	}
 	defer s.active.Done()
 	record, ok, err := s.sourceRecord(ctx, nil, sequence, uint64(through))
-	if err != nil || !ok || record.Type != ledger.TypeRuntimeToolResult {
+	if err != nil || !ok {
 		return nil
 	}
-	events, err := loopEvents(record)
-	if err != nil || len(events) == 0 {
+	var notice any
+	switch record.Type {
+	case ledger.TypeRuntimeCommandRequested:
+		request, err := s.commandAt(ctx, nil, sequence, uint64(through))
+		if err != nil || request == nil {
+			return nil
+		}
+		notice = s.commandNotice(ctx, request, uint64(through))
+	case ledger.TypeRuntimeToolResult:
+		events, err := loopEvents(record)
+		if err != nil || len(events) == 0 || s.toolNotice(ctx, &events[0], uint64(through)) != nil {
+			return nil
+		}
+		notice = events[0].Data
+	default:
 		return nil
 	}
-	if s.toolNotice(ctx, &events[0], uint64(through)) != nil {
-		return nil
-	}
-	notice := events[0].Data
 	switch v := notice.(type) {
 	case session.FolderNotice:
 		v.FolderPath = "" // Historical label only, never the root path.
 		notice = v
-	case session.WebNotice:
+	case session.WebNotice, session.CommandNotice:
 	default:
 		return nil
 	}
