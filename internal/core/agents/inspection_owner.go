@@ -131,9 +131,9 @@ func inspectionContent(body []byte, class inspection.ContentClass, visit func(st
 	}
 }
 
-// InspectionFolderNotice projects only an already selected result. The
-// inspection view needs the historical label, never the folder's root path.
-func (s *Service) InspectionFolderNotice(ctx context.Context, sequence, through int64) *session.FolderNotice {
+// InspectionToolNotice projects a FolderNotice or WebNotice only for an
+// already selected result, with the same disclosure veto as the rest of the page.
+func (s *Service) InspectionToolNotice(ctx context.Context, sequence, through int64) any {
 	if sequence <= 0 || through < sequence || s.enter(ctx) != nil {
 		return nil
 	}
@@ -146,13 +146,18 @@ func (s *Service) InspectionFolderNotice(ctx context.Context, sequence, through 
 	if err != nil || len(events) == 0 {
 		return nil
 	}
-	s.toolNotice(ctx, &events[0], uint64(through))
-	folder, ok := events[0].Data.(session.FolderNotice)
-	if !ok {
+	if s.toolNotice(ctx, &events[0], uint64(through)) != nil {
 		return nil
 	}
-	notice := &folder
-	notice.FolderPath = ""
+	notice := events[0].Data
+	switch v := notice.(type) {
+	case session.FolderNotice:
+		v.FolderPath = "" // Historical label only, never the root path.
+		notice = v
+	case session.WebNotice:
+	default:
+		return nil
+	}
 	raw, err := json.Marshal(notice)
 	if err != nil || s.InspectionVeto(inspection.JSON, raw) != inspection.Clean {
 		return nil

@@ -510,6 +510,9 @@ func renderTimelineRow(row launcher.TimelineRow) string {
 	if row.Folder != nil {
 		line = strings.TrimSuffix(line, "\n") + " folder.finished " + toolsLogList(row.Folder) + "\n"
 	}
+	if row.Web != nil {
+		line = strings.TrimSuffix(line, "\n") + " web.refused " + toolsLogList(row.Web) + "\n"
+	}
 	return line
 }
 

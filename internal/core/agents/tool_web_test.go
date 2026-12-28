@@ -288,6 +288,9 @@ func TestLoopWebReadUntrusted(t *testing.T) {
 		}
 		got := result.Error.Code
 		if result.Error.Web != nil {
+			if result.Error.Web.Trust != "untrusted_web" {
+				t.Fatalf("website-selected data reached the model without a trust label: %s", results[id])
+			}
 			got = result.Error.Web.Cause
 		}
 		if got != cause || id == "invalid" && result.Error.Field != "url" {

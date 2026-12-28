@@ -200,6 +200,8 @@ type ToolsCoverage struct {
 }
 type ToolsRight struct {
 	Folder          *ToolsFolder `json:"folder,omitempty"`
+	Site            string       `json:"site,omitempty"`
+	AllPublic       bool         `json:"all_public,omitempty"`
 	GrantID         uuid.UUID    `json:"grant_id"`
 	WorkspaceID     uuid.UUID    `json:"workspace_id,omitzero"`
 	TaskID          uuid.UUID    `json:"task_id,omitzero"`
@@ -213,12 +215,18 @@ type ToolsRight struct {
 	Derived         bool         `json:"derived"`
 	ToolsCoverage
 }
+type WebSelector struct {
+	Site string `json:"site,omitempty"`
+	All  bool   `json:"all,omitempty"`
+}
 type ToolsChange struct {
-	Folder  *FolderSelector `json:"folder,omitempty"`
-	Agent   string          `json:"agent"`
-	Action  string          `json:"action"`
-	Right   string          `json:"right"`
-	Project string          `json:"project,omitempty"`
+	Folder               *FolderSelector `json:"folder,omitempty"`
+	Web                  *WebSelector    `json:"web,omitempty"`
+	AllWebsitesConfirmed bool            `json:"all_websites_confirmed,omitempty"`
+	Agent                string          `json:"agent"`
+	Action               string          `json:"action"`
+	Right                string          `json:"right"`
+	Project              string          `json:"project,omitempty"`
 }
 type ToolsChecksStopped struct {
 	WorkspaceID uuid.UUID `json:"workspace_id"`
@@ -229,6 +237,10 @@ type ToolsChecksStopped struct {
 type ToolsChangeResult struct {
 	Folder         *ToolsFolder         `json:"folder,omitempty"`
 	FolderReason   string               `json:"folder_reason,omitempty"`
+	Site           string               `json:"site,omitempty"`
+	SuggestedSite  string               `json:"suggested_site,omitempty"`
+	AllPublicHeld  bool                 `json:"all_public_held,omitempty"` // On a site take, only if public access still covers it.
+	SitesLeft      int                  `json:"sites_left,omitempty"`
 	Outcome        string               `json:"outcome"`
 	AgentID        uuid.UUID            `json:"agent_id,omitzero"`
 	AgentName      string               `json:"agent_name"`
@@ -596,7 +608,18 @@ type Event struct {
 	ContextID   uuid.UUID `json:"context_id,omitzero"`
 	TurnID      uuid.UUID `json:"turn_id,omitzero"`
 	OperationID uuid.UUID `json:"operation_id,omitzero"`
+	WebSite     string    `json:"web_site,omitempty"`
 	Data        any       `json:"data"`
+}
+type WebNotice struct {
+	ToolID  uuid.UUID `json:"tool_id"`
+	Outcome string    `json:"outcome"`
+	Cause   WebCause  `json:"cause"`
+}
+type WebCause struct {
+	Code       string `json:"code"`
+	Site       string `json:"site,omitempty"`
+	HTTPStatus *int   `json:"http_status,omitempty"`
 }
 type EventPage struct {
 	Events     []Event   `json:"events"`

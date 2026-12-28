@@ -163,6 +163,9 @@ func (r *runner) help() {
                          ` + toolsRightsLine + `
   /tools give Agent read|change folder PATH   give access to an ordinary folder
   /tools take Agent read|change folder [PATH]   omit PATH to take it in every folder
+  /tools give Agent web SITE|all   list one site or ask for all public websites
+  /tools confirm | /tools cancel   answer the all-websites warning in this window
+  /tools take Agent web [SITE|all]   omit SITE or all to take every web right
   /changes [Agent] [before @N]   list the latest 20 folder changes
   /restore @N            put back what change @N replaced
   /changes clear         drop all kept copies without changing your files

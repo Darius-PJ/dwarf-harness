@@ -31,7 +31,12 @@ type turnDisplay struct {
 	holdShown           bool
 	checkResults        map[uuid.UUID]bool // by run
 	checksReported      map[uuid.UUID]bool // by tool
-	tools               map[uuid.UUID]ledger.RuntimeToolStarted
+	tools               map[uuid.UUID]displayTool
+}
+
+type displayTool struct {
+	start   ledger.RuntimeToolStarted
+	webSite string
 }
 
 func (d *turnDisplay) resume() {
@@ -431,6 +436,8 @@ func toolWords(v ledger.RuntimeToolStarted) (past, action string) {
 		path = quoteValue(v.Target.PathPrefix)
 	}
 	switch v.Operation {
+	case "web.read":
+		return "read a web page", "read a web page"
 	case "file.read":
 		return "read " + path, "read " + path
 	case "file.search":
@@ -500,7 +507,8 @@ func toolMessage(m message, start ledger.RuntimeToolStarted, id uuid.UUID) messa
 }
 
 func (r *runner) flushTools(t *turnState) {
-	for id, start := range t.display.tools {
+	for id, tool := range t.display.tools {
+		start := tool.start
 		_, action := toolWords(start)
 		if action == "" {
 			action = "use a tool"
@@ -510,12 +518,33 @@ func (r *runner) flushTools(t *turnState) {
 	}
 }
 
-func (r *runner) folderEvent(m message, v session.FolderNotice) {
-	var start ledger.RuntimeToolStarted
-	if t := r.turns[m.ids.turn]; t != nil && t.ids == m.ids {
-		start = t.display.tools[v.ToolID]
-		delete(t.display.tools, v.ToolID)
+func (r *runner) finishTool(ids lineIDs, id uuid.UUID) displayTool {
+	if t := r.turns[ids.turn]; t != nil && t.ids == ids {
+		tool := t.display.tools[id]
+		delete(t.display.tools, id)
+		return tool
 	}
+	return displayTool{}
+}
+
+func (r *runner) webEvent(m message, v session.WebNotice) {
+	m = toolMessage(m, r.finishTool(m.ids, v.ToolID).start, v.ToolID)
+	notice := launcher.WebNotice{ToolID: v.ToolID, Outcome: v.Outcome, Cause: launcher.WebCause(v.Cause)}
+	r.lastRefusal = &launcher.TimelineRow{
+		Kind: "cause", Sequence: int64(m.record), AgentID: m.ids.agent, ContextID: m.ids.context,
+		TurnID: m.ids.turn, ToolID: v.ToolID, Web: &notice,
+		Cause: &launcher.InspectionCause{Class: "refused", Code: v.Cause.Code, Evidence: "recorded"},
+	}
+	if r.cfg.Format == Log {
+		r.logMessage(m, m.ids, "event", "web.refused "+toolsLogList(v))
+		return
+	}
+	text := webText(r.agentName(m.ids.agent), notice.Cause)
+	r.report(m, fmt.Sprintf("%s\nSee /cause @%d.", text, r.messages.count+1))
+}
+
+func (r *runner) folderEvent(m message, v session.FolderNotice) {
+	start := r.finishTool(m.ids, v.ToolID).start
 	m = toolMessage(m, start, v.ToolID)
 	m.id("folder_id", v.FolderID)
 	m.sequence("change", v.Change)
@@ -646,14 +675,11 @@ func folderFailure(who string, v launcher.FolderNotice) string {
 }
 
 func (r *runner) toolResult(m message, v ledger.RuntimeToolResult) {
-	var start ledger.RuntimeToolStarted
-	if t := r.turns[m.ids.turn]; t != nil && t.ids == m.ids {
-		start = t.display.tools[v.ToolID]
-		delete(t.display.tools, v.ToolID)
-		if t.display.checksReported[v.ToolID] {
-			delete(t.display.checksReported, v.ToolID)
-			return
-		}
+	tool := r.finishTool(m.ids, v.ToolID)
+	start := tool.start
+	if t := r.turns[m.ids.turn]; t != nil && t.ids == m.ids && t.display.checksReported[v.ToolID] {
+		delete(t.display.checksReported, v.ToolID)
+		return
 	}
 	m = toolMessage(m, start, v.ToolID)
 	m.sequence("started", uint64(v.StartedSequence))
@@ -681,6 +707,9 @@ func (r *runner) toolResult(m message, v ledger.RuntimeToolResult) {
 		return
 	}
 	if v.Outcome == "ok" {
+		if start.Operation == "web.read" && tool.webSite != "" {
+			past = "read a page of " + escape(tool.webSite)
+		}
 		r.report(m, past)
 		return
 	}

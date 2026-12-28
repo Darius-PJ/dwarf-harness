@@ -225,7 +225,7 @@ func (v *view) Since(ctx context.Context, after uint64, limit int) (session.Even
 		if err != nil {
 			return session.EventPage{}, err
 		}
-		out.Events = append(out.Events, session.Event{Sequence: uint64(event.Sequence), Type: event.Type, AgentID: event.AgentID, ExecutionSessionID: event.SessionID, ContextID: event.ContextID, TurnID: event.TurnID, OperationID: event.OperationID, Data: data})
+		out.Events = append(out.Events, session.Event{Sequence: uint64(event.Sequence), Type: event.Type, AgentID: event.AgentID, ExecutionSessionID: event.SessionID, ContextID: event.ContextID, TurnID: event.TurnID, OperationID: event.OperationID, WebSite: event.WebSite, Data: data})
 	}
 	wake := make(chan struct{})
 	out.Wake = wake
@@ -494,6 +494,8 @@ func nativeEvent(event launcher.Event) (any, error) {
 			return nil, launcher.ErrProtocol
 		}
 		return session.TaskListChange{Change: change, TaskContextID: p.TaskContextID, RelatedContextID: p.RelatedContextID, RemainingMicros: p.RemainingMicros}, nil
+	case launcher.WebNotice:
+		return session.WebNotice{ToolID: p.ToolID, Outcome: p.Outcome, Cause: session.WebCause(p.Cause)}, nil
 	case launcher.FolderNotice:
 		return session.FolderNotice{
 			ToolID: p.ToolID, Operation: p.Operation, Outcome: p.Outcome, FolderID: p.FolderID,

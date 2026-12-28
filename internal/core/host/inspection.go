@@ -11,6 +11,7 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/inspection"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/setup"
 )
 
@@ -106,14 +107,32 @@ func (c *connection) dispatchInspection(r launcher.Request) {
 				}
 				switch row.Operation {
 				case "folder.read", "folder.search", "folder.write", "folder.edit", "folder.rename", "folder.delete":
-					if v := owner.InspectionFolderNotice(c.ctx, row.Sequence, page.ThroughSequence); v != nil && v.ToolID == row.ToolID {
-						wire := wireFolderNotice(*v)
-						row.Folder = &wire
-						// Keep the original page and cursor even if this optional detail cannot fit.
-						if raw, err := json.Marshal(page); err != nil || len(raw) > launcher.MaxInspectionBytes {
-							row.Folder = nil
-						}
+				case "web.read", "unrecognized":
+					if row.Status == "ok" {
+						continue
 					}
+				default:
+					continue
+				}
+				switch v := owner.InspectionToolNotice(c.ctx, row.Sequence, page.ThroughSequence).(type) {
+				case session.FolderNotice:
+					if v.ToolID != row.ToolID {
+						continue
+					}
+					wire := wireFolderNotice(v)
+					row.Folder = &wire
+				case session.WebNotice:
+					if v.ToolID != row.ToolID {
+						continue
+					}
+					wire := wireWebNotice(v)
+					row.Web = &wire
+				default:
+					continue
+				}
+				// Keep the original page and cursor even if this optional detail cannot fit.
+				if raw, err := json.Marshal(page); err != nil || len(raw) > launcher.MaxInspectionBytes {
+					row.Folder, row.Web = nil, nil
 				}
 			}
 		}

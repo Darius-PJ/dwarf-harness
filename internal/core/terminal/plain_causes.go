@@ -1,11 +1,50 @@
 package terminal
 
-import "fmt"
+import (
+	"fmt"
+	"runtime"
+
+	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
+)
 
 const (
 	holdAdvice   = "This terminal can't release the hold. Run the doctor command with the host stopped to see what holds it."
 	folderAdvice = " /diagnostic on, then /storage shows where it is."
 )
+
+// A redirecting page can choose the site. Print the validated origin as
+// data, never as a command queued for the owner to approve.
+func webText(agent string, c launcher.WebCause) string {
+	site := escape(c.Site)
+	switch c.Code {
+	case "web_site_unlisted":
+		return agent + " may not read " + site + "; nothing was sent. To allow it: /tools give " + agent + " web " + site
+	case "web_redirect_unlisted":
+		return agent + "'s page redirects to " + site + ", which " + agent + " may not read; the redirect wasn't followed. To allow it: /tools give " + agent + " web " + site
+	case "web_address_local":
+		return site + " points to this computer or the local network. Websites reached by name must be public, so no connection was made. To allow a local machine, list its address: /tools give " + agent + " web http://ADDRESS[:PORT]"
+	case "web_unreachable":
+		return site + " couldn't be reached, or didn't finish answering within 20 seconds. It wasn't tried again. Check the address and the connection."
+	case "web_tls_failed":
+		if runtime.GOOS == "darwin" || runtime.GOOS == "ios" {
+			return site + " wasn't read. This version can't read https pages on macOS or iOS yet."
+		}
+		return site + "'s certificate couldn't be verified, so nothing was read. This check can't be turned off. Check the address."
+	case "web_http_status":
+		return fmt.Sprintf("%s answered HTTP %d, so no page was read. Check the address; pages that need a login can't be read.", site, *c.HTTPStatus)
+	case "web_redirect_refused":
+		return site + " redirected in a way that isn't followed: more than five times, to a bad address, or from https to http. Ask for the page's final address instead."
+	case "web_not_text":
+		return "The page at " + site + " isn't UTF-8 text this tool reads (its type, compression or character set). Nothing was passed on. This version reads plain text, Markdown, JSON and XML pages, not HTML yet."
+	case "web_too_large":
+		return "The page at " + site + " is larger than 2 MiB, so nothing was passed on. Use a smaller page."
+	case "web_right_taken":
+		return "The right to read that site was taken away or the turn ended during the read, so nothing from the page reached " + agent + ". /tools " + agent + " shows what it holds."
+	case "web_stopped":
+		return agent + "'s read of a web page was cut off before it finished and won't be restarted. The site may already have been contacted."
+	}
+	return "The page couldn't be read. Check /timeline for the recorded outcome."
+}
 
 func (r *runner) advice(m *message, code string) string {
 	command := "/service"

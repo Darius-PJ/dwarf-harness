@@ -34,10 +34,8 @@ func (c loseRestoreReply) RestoreFolder(ctx context.Context, id uuid.UUID, a lau
 	return v, err
 }
 
-func TestFolderOwnerCommands(t *testing.T) {
-	t.Parallel()
-	ctx := terminalTestContext(t)
-	fixture, provider := agents.NewFolderTerminalFixture(t)
+func ownerWindow(t *testing.T, ctx context.Context, fixture agents.TerminalHostFixture) (*terminalView, string, *gatedTerminalTransport, <-chan *gatedTerminalTransport, func()) {
+	t.Helper()
 	stop, _, _, _ := startTerminalHost(t, ctx, fixture)
 	client, transport, rows := terminalClient(t, ctx, fixture)
 	connect := func(ctx context.Context, c *launcherclient.Client, rows []launcher.SessionRow) (terminal.Connection, error) {
@@ -95,6 +93,15 @@ func TestFolderOwnerCommands(t *testing.T) {
 		<-h.done
 		t.Logf("owner window:\n%s", h.text())
 	})
+	return h, rows[0].AgentName, transport, reopened, stop
+}
+
+func TestFolderOwnerCommands(t *testing.T) {
+	t.Parallel()
+	ctx := terminalTestContext(t)
+	fixture, provider := agents.NewFolderTerminalFixture(t)
+	h, agent, transport, reopened, stop := ownerWindow(t, ctx, fixture)
+	client := h.client
 	at := h.wait(t, 0, "You're talking to")
 	command := func(line string, want ...string) string {
 		t.Helper()
@@ -110,7 +117,6 @@ func TestFolderOwnerCommands(t *testing.T) {
 	if err := os.Mkdir(path, 0700); err != nil {
 		t.Fatal(err)
 	}
-	agent := rows[0].AgentName
 	give := "/tools give " + agent
 	read := give + ` read folder "` + path + `"`
 	if runtime.GOOS != "windows" {

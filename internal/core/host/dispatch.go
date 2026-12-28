@@ -463,7 +463,7 @@ func (c *connection) events(r launcher.Request, view session.Session, a launcher
 			c.respondError(r, refusalCode(err), nil, err)
 			return
 		}
-		out.Events = append(out.Events, launcher.Event{Sequence: int64(event.Sequence), Type: event.Type, AgentID: event.AgentID, SessionID: event.ExecutionSessionID, ContextID: event.ContextID, TurnID: event.TurnID, OperationID: event.OperationID, Data: data})
+		out.Events = append(out.Events, launcher.Event{Sequence: int64(event.Sequence), Type: event.Type, AgentID: event.AgentID, SessionID: event.ExecutionSessionID, ContextID: event.ContextID, TurnID: event.TurnID, OperationID: event.OperationID, WebSite: event.WebSite, Data: data})
 	}
 	c.resources.Lock()
 	for id, token := range c.waits {
@@ -878,6 +878,11 @@ func wireResult(v any) (any, error) {
 		return nil, agents.ErrInvalid
 	}
 }
+
+func wireWebNotice(v session.WebNotice) launcher.WebNotice {
+	return launcher.WebNotice{ToolID: v.ToolID, Outcome: v.Outcome, Cause: launcher.WebCause(v.Cause)}
+}
+
 func wireEvent(e session.Event) (any, error) {
 	record := func(typ string, raw []byte, err error) (any, error) {
 		if err != nil {
@@ -896,6 +901,8 @@ func wireEvent(e session.Event) (any, error) {
 		return launcher.TaskListNotice{Change: launcher.RecordPayload{RecordType: ledger.TypeRuntimeTaskListChanged, RecordVersion: 1, Payload: raw}, TaskContextID: v.TaskContextID, RelatedContextID: v.RelatedContextID, RemainingMicros: v.RemainingMicros}, nil
 	case session.FolderNotice:
 		return wireFolderNotice(v), nil
+	case session.WebNotice:
+		return wireWebNotice(v), nil
 	case session.ChecksNotice:
 		return launcher.ChecksNotice{ToolID: v.ToolID, Outcome: v.Outcome, ResourceState: v.ResourceState, Cause: launcher.ChecksCause(v.Cause)}, nil
 	case session.ValidationView:

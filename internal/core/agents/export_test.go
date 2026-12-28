@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -62,6 +63,41 @@ func NewTerminalHostFixture(t *testing.T, handler http.HandlerFunc, maxLive int6
 		t.Fatal(err)
 	}
 	return out
+}
+
+// NewWebTerminalFixture serves only on loopback. Neither unlisted address
+// should be contacted, even when a listed page supplies the next address.
+func NewWebTerminalFixture(t *testing.T) (TerminalHostFixture, string) {
+	t.Helper()
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/page":
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = io.WriteString(w, "page body")
+		case "/redirect":
+			w.Header().Set("Location", "https://redirect.example/hidden?masked")
+			w.WriteHeader(http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(site.Close)
+	var first sync.Once
+	f := NewTerminalHostFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		model, _ := turnRequest(t, r)
+		var calls []struct{ ID, Name, Arguments string }
+		first.Do(func() {
+			calls = []struct{ ID, Name, Arguments string }{
+				{"read", "web_read_v1", webArgs(site.URL+"/page?masked", 0)},
+				{"missing", "web_read_v1", webArgs(site.URL+"/missing?masked", 0)},
+				{"redirect", "web_read_v1", webArgs(site.URL+"/redirect", 0)},
+				{"unlisted", "web_read_v1", webArgs("https://unlisted.example/hidden?masked", 0)},
+			}
+		})
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, turnAnthropic(model, calls, "web work done"))
+	}, 4<<20)
+	return f, site.URL
 }
 
 // NewFolderTerminalFixture runs one turn against the identity the host

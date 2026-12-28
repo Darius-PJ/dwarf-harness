@@ -52,6 +52,13 @@ func selectWeb(request ToolRightsChange, sub *ledger.ToolRightsSubmission, resul
 	return nil
 }
 
+// PublicAccessRemains reports whether the owner's all-public grant still
+// applies after the change. Check a removed literal outside the service lock:
+// deciding whether it is local can require enumerating network interfaces.
+func (r ToolRightsResult) PublicAccessRemains() bool {
+	return r.AllPublicHeld && (r.Outcome != ToolsTaken || r.Site == "" || !webread.Local(r.Receipt.Submission.Web.Origin))
+}
+
 type webSiteCheck struct {
 	origin ledger.WebSite
 	local  bool
@@ -134,6 +141,7 @@ func (s *Service) webDisclosure(ctx context.Context, t *loopTurn, inv *loopInvoc
 }
 
 type webFailure struct {
+	Trust      string `json:"trust"`
 	Cause      string `json:"cause"`
 	Site       string `json:"site"`
 	HTTPStatus *int   `json:"http_status,omitempty"`
@@ -156,7 +164,7 @@ func webCorrection(f *webread.Failure) *modelToolCorrection {
 	if code == "" || !f.Site.Valid() {
 		return &modelToolCorrection{Code: "denied"}
 	}
-	w := &webFailure{Cause: f.Cause, Site: webread.SiteText(f.Site)}
+	w := &webFailure{Trust: "untrusted_web", Cause: f.Cause, Site: webread.SiteText(f.Site)}
 	if f.Cause == webread.HTTPStatus {
 		w.HTTPStatus = &f.HTTPStatus
 	}

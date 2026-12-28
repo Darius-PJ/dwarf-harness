@@ -22,7 +22,7 @@ type ToolOwner interface {
 }
 
 var toolsRightsLine = "Rights: " + strings.Join(launcher.ToolRights(), ", ") + "."
-var toolsUsage = "Use /tools, /tools Agent, /tools give Agent RIGHT [in PROJECT] or /tools take Agent RIGHT [in PROJECT]. " + toolsRightsLine + " Nothing was sent. For a folder: /tools give Agent read folder PATH, or change folder PATH."
+var toolsUsage = "Use /tools, /tools Agent, /tools give Agent RIGHT [in PROJECT] or /tools take Agent RIGHT [in PROJECT]. " + toolsRightsLine + " Nothing was sent. For a folder: /tools give Agent read folder PATH, or change folder PATH. For web: /tools give Agent web SITE, or web all."
 
 func parseToolsChange(rest string, fields []string) (launcher.ToolsChange, bool) {
 	var a launcher.ToolsChange
@@ -32,6 +32,17 @@ func parseToolsChange(rest string, fields []string) (launcher.ToolsChange, bool)
 	a.Action, a.Agent, a.Right = fields[0], fields[1], fields[2]
 	if !slices.Contains(launcher.ToolRights(), a.Right) {
 		return a, false
+	}
+	if a.Right == "web" {
+		if len(fields) != 4 {
+			return a, len(fields) == 3 && a.Action == "take"
+		}
+		if fields[3] == "all" {
+			a.Web = &launcher.WebSelector{All: true}
+		} else {
+			a.Web = &launcher.WebSelector{Site: fields[3]}
+		}
+		return a, true
 	}
 	if len(fields) == 3 {
 		return a, true
@@ -68,19 +79,54 @@ func toolsListJob(q launcher.ToolsList) job {
 	return job{command: session.Command{Operation: "tools.list", Arguments: q}}
 }
 
+func (r *runner) webWarning(m message, agent string) {
+	r.pendingWebAgent = agent
+	a := escape(agent)
+	text := "Allow " + a + " to read all public websites? Nothing has changed yet.\n" +
+		"- A page can carry hostile instructions. Its text is marked as untrusted, which lowers this risk and does not remove it.\n" +
+		"- " + a + " could send anything it can read to any public site, for example inside an address.\n" +
+		"- Until landing checks run in the sandbox, code a misled agent writes in a Git project runs under your own account when you land that change, with your files, stored keys and network in reach.\n\n" +
+		"This computer and the local network stay closed unless you list them.\n" +
+		"Type /tools confirm to allow it, or /tools cancel to leave things as they are."
+	r.toolsNotice(m, "outcome=confirmation_required "+text, text)
+}
+
+func (r *runner) dropWeb() {
+	if r.pendingWebAgent != "" {
+		r.pendingWebAgent = ""
+		r.toolsNotice(message{}, "outcome=dropped", "The all-websites request was dropped; nothing was sent.")
+	}
+}
+
 func (r *runner) toolsLine(rest string, fields []string) {
 	if !utf8.ValidString(rest) {
 		r.toolsNotice(message{}, "outcome=invalid", toolsUsage)
 		return
 	}
-	if len(fields) <= 1 {
-		r.pending = append(r.pending, toolsListJob(launcher.ToolsList{Agent: strings.TrimSpace(rest)}))
+	var a launcher.ToolsChange
+	switch strings.TrimSpace(rest) {
+	case "cancel":
+		r.pendingWebAgent = ""
+		r.toolsNotice(message{}, "outcome=cancelled", "Nothing changed; nothing was sent.")
 		return
-	}
-	a, ok := parseToolsChange(rest, fields)
-	if !ok {
-		r.toolsNotice(message{}, "outcome=invalid", toolsUsage)
-		return
+	case "confirm":
+		if r.pendingWebAgent == "" {
+			r.toolsNotice(message{}, "outcome=no_confirmation", "Nothing is waiting for confirmation. To allow all websites: /tools give AGENT web all. Nothing was sent.")
+			return
+		}
+		a = launcher.ToolsChange{Action: "give", Agent: r.pendingWebAgent, Right: "web", Web: &launcher.WebSelector{All: true}, AllWebsitesConfirmed: true}
+		r.pendingWebAgent = ""
+	default:
+		if len(fields) <= 1 {
+			r.pending = append(r.pending, toolsListJob(launcher.ToolsList{Agent: strings.TrimSpace(rest)}))
+			return
+		}
+		var ok bool
+		a, ok = parseToolsChange(rest, fields)
+		if !ok {
+			r.toolsNotice(message{}, "outcome=invalid", toolsUsage)
+			return
+		}
 	}
 	changing := func(j job) bool { return j.command.Operation == "tools.change" }
 	if r.unknownTools != nil {
@@ -89,6 +135,14 @@ func (r *runner) toolsLine(rest string, fields []string) {
 	}
 	if r.running != nil && changing(*r.running) || slices.ContainsFunc(r.pending, changing) {
 		r.toolsNotice(message{}, "outcome=busy", "This window is already changing tool rights. Wait for the reply; nothing new was sent.")
+		return
+	}
+	if a.Action == "give" && a.Web != nil && a.Web.All && !a.AllWebsitesConfirmed {
+		if r.running != nil && r.running.reconnect || slices.ContainsFunc(r.pending, func(j job) bool { return j.reconnect }) {
+			r.toolsNotice(message{}, "outcome=busy", "This window is reconnecting. Wait for the reply; nothing was sent.")
+			return
+		}
+		r.webWarning(message{}, a.Agent)
 		return
 	}
 	r.pending = append(r.pending, job{command: session.Command{Operation: "tools.change", CommandID: uuid.NewV7(), Arguments: a}})
@@ -259,8 +313,12 @@ func (r *runner) showTools(a launcher.ToolsAgent) {
 	fmt.Fprintf(&block, "%s:", escape(a.AgentName))
 	for _, row := range a.Rights {
 		if r.cfg.Format == Log {
+			extra := toolsFolderLog(row.Folder)
+			if row.Right == "web" {
+				extra = fmt.Sprintf(" site=%q all_public=%t", row.Site, row.AllPublic)
+			}
 			r.logMessage(m, lineIDs{}, "tools", fmt.Sprintf("agent=%q agent_id=%s right=%s project=%q workspace_id=%s grant_id=%s context_id=%s target_context_id=%s task_id=%s prefix=%q operations=%q agent_wide=%t derived=%t contexts=%q more_contexts=%d",
-				a.AgentName, a.AgentID, row.Right, row.Project, row.WorkspaceID, row.GrantID, row.ContextID, row.TargetContextID, row.TaskID, row.PathPrefix, strings.Join(row.Operations, ","), row.AgentWide, row.Derived, toolsLogList(row.Contexts), row.MoreContexts)+toolsFolderLog(row.Folder))
+				a.AgentName, a.AgentID, row.Right, row.Project, row.WorkspaceID, row.GrantID, row.ContextID, row.TargetContextID, row.TaskID, row.PathPrefix, strings.Join(row.Operations, ","), row.AgentWide, row.Derived, toolsLogList(row.Contexts), row.MoreContexts)+extra)
 			continue
 		}
 		label := toolRegion(row.Right, row.Project)
@@ -280,7 +338,15 @@ func (r *runner) showTools(a launcher.ToolsAgent) {
 		if !row.AgentWide {
 			coverage = r.toolContexts(a.AgentID, row.ToolsCoverage)
 		}
-		fmt.Fprintf(&block, "\n%s: %s", label, coverage)
+		if row.Right == "web" {
+			site := escape(row.Site)
+			if row.AllPublic {
+				site = "all public websites"
+			}
+			fmt.Fprintf(&block, "\nweb   %s   %s", site, coverage)
+		} else {
+			fmt.Fprintf(&block, "\n%s: %s", label, coverage)
+		}
 	}
 	other := strings.Join(a.OtherOperations, ", ")
 	if r.cfg.Format == Log {
@@ -302,8 +368,15 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 	if v.Folder != nil {
 		m.id("folder_id", v.Folder.FolderID)
 	}
+	if v.Outcome == "confirmation_required" {
+		r.webWarning(m, v.AgentName)
+		return
+	}
 	if r.cfg.Format == Log {
 		extra := toolsFolderLog(v.Folder)
+		if v.Right == "web" {
+			extra = fmt.Sprintf(" site=%q all=%t suggested_site=%q all_public_held=%t sites_left=%d", v.Site, request.Web != nil && request.Web.All, v.SuggestedSite, v.AllPublicHeld, v.SitesLeft)
+		}
 		if v.FolderReason != "" {
 			extra += " reason=" + v.FolderReason
 		}
@@ -317,6 +390,13 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 	}
 	a := escape(v.AgentName)
 	right := toolRegion(v.Right, v.Project)
+	if v.Right == "web" && request.Web != nil {
+		if request.Web.All {
+			right = "web all"
+		} else {
+			right = "web " + escape(v.Site)
+		}
+	}
 	if strings.HasPrefix(v.Right, "folder_") {
 		var path string
 		if request.Folder != nil {
@@ -337,6 +417,9 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 	switch v.Outcome {
 	case "given":
 		text = "Given " + right + "."
+		if request.Web != nil && request.Web.All {
+			text = "Given web all: " + a + " may read all public websites. This computer and the local network still need their own listing."
+		}
 		if f := v.Folder; f != nil {
 			if v.Right == "folder_read" {
 				text += " " + a + " can list, search and read text files in it. "
@@ -349,8 +432,21 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 			text += "Agents see it as " + folderQuote(f.Name) + ", not where it is."
 		}
 		text += fmt.Sprintf(" It covers %s, and contexts created later. It is offered from the agent's next turn. Capacity and spending limits are unchanged.", contexts)
+		if v.Site != "" && v.AllPublicHeld {
+			text += " " + a + " may already read all public websites; this site stays listed if that is taken away."
+		}
 	case "taken":
 		text = fmt.Sprintf("Taken away %s from %s; contexts created later don't get it. The next call is refused, also in a running turn. What was already done stays done.", right, contexts)
+		if v.Site != "" && v.AllPublicHeld {
+			text += " All public websites are still allowed, so " + a + " can still read it, as a public website. To restrict " + a + " to listed sites: /tools take " + a + " web all"
+		}
+		if request.Web != nil && request.Web.All && v.SitesLeft > 0 {
+			if v.SitesLeft == 1 {
+				text += " 1 listed site stays. /tools take " + a + " web takes that too."
+			} else {
+				text += fmt.Sprintf(" %d listed sites stay. /tools take %s web takes those too.", v.SitesLeft, a)
+			}
+		}
 		if v.Right == "folder_change" {
 			text += " What was changed stays changed; /changes and /restore still work."
 		}
@@ -376,6 +472,11 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 		text = fmt.Sprintf("Doesn't hold %s. Nothing changed.", right)
 		if request.Folder != nil {
 			text += " /tools " + a + " shows each folder's path as recorded; use that spelling."
+		}
+	case "site_invalid":
+		text = "That isn't a site. A site is http:// or https://, a host name or address, and an optional port, for example https://example.org. Nothing changed."
+		if v.SuggestedSite != "" {
+			text = "A site is listed without a page address. Use: /tools give " + a + " web " + escape(v.SuggestedSite) + ". Nothing changed."
 		}
 	case "folder_path_invalid":
 		text = `That isn't the full path of an existing folder, for example C:\Work\Notes. Nothing changed.`
@@ -403,6 +504,9 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 		text = fmt.Sprintf("%s is held through too many grants to take away at once; nothing changed. Take it one project at a time.", v.Right)
 		if strings.HasPrefix(v.Right, "folder_") {
 			text = "Too many grants to take away at once; nothing changed. Take one folder at a time."
+		}
+		if v.Right == "web" {
+			text = "Too many grants to take away at once; nothing changed. Take one site at a time."
 		}
 	}
 	if v.ColonyUpgraded {

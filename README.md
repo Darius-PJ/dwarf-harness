@@ -44,9 +44,12 @@ DwarfHarness: Help
   /land [Agent/Title]    land a context's change if its required checks pass
   /land cancel [Agent/Title]   ask to cancel a running landing
   /tools [Agent]         list rights, or /tools give|take Agent RIGHT [in PROJECT]
-                         Rights: read, change, checks, tasks, finish.
+                         Rights: read, change, checks, tasks, finish, web.
   /tools give Agent read|change folder PATH   give access to an ordinary folder
   /tools take Agent read|change folder [PATH]   omit PATH to take it in every folder
+  /tools give Agent web SITE|all   list one site or ask for all public websites
+  /tools confirm | /tools cancel   answer the all-websites warning in this window
+  /tools take Agent web [SITE|all]   omit SITE or all to take every web right
   /changes [Agent] [before @N]   list the latest 20 folder changes
   /restore @N            put back what change @N replaced
   /changes clear         drop all kept copies without changing your files
@@ -155,6 +158,7 @@ with the host stopped for finer grants.
   tasks.
 - `finish` lets it mark its own submitted tasks as done. That is the agent's
   word, not a review; a review asked for first must still pass.
+- `web` lets it read pages from sites you list, as described below.
 
 Don't name a project for `tasks` or `finish`. With `finish`, Scout can
 close a task before anyone asks for a review. `/tools take Scout finish`
@@ -190,13 +194,93 @@ unless another grant allows them. A new `read` right doesn't give `checks`.
 can no longer open it. Listing rights doesn't upgrade it. The first time
 you give or take `finish`, versions that don't know `finish` can no longer
 open the colony either. If an earlier `/tools` or `/continue` change
-already upgraded the colony, there's no second warning.
+already upgraded the colony, there's no second warning for `finish`.
 
 If a reply is lost, type `/reconnect` in the same window. It checks what
 happened without sending the change again.
 
 **Until landing checks are sandboxed, code an agent writes in a Git
 project runs under your account at landing.**
+
+### Letting an agent read websites
+
+Start with one site. For example, `/tools give Scout web https://example.org`
+allows every page at that exact site, not `https://www.example.org`,
+`http://example.org` or `https://example.org:8443`. A site is `http://` or
+`https://`, a host name or address, and an optional port. You can end it
+with `/` but not a page name, query or fragment. The default ports are 80
+for HTTP and 443 for HTTPS. Don't add `in PROJECT`: the right covers all
+the agent's contexts, including future ones.
+
+```text
+/tools give Scout web https://example.org
+/tools give Scout web all
+/tools confirm
+/tools Scout
+/tools take Scout web https://example.org
+/tools take Scout web all
+/tools take Scout web
+```
+
+`web all` means **all public websites on any port**. The warning sends
+nothing. Type `/tools confirm` in that window to give the right once, or
+`/tools cancel` to leave things as they are. Another command, a message or
+a disconnect drops the request. `confirm` and `cancel` are command words.
+
+Listed sites and `all` are separate. Taking one site doesn't stop Scout
+reading it as a public website while `all` is held. Taking `all` leaves
+the listed sites. Taking `web` without a site or `all` takes every web
+right. Taking a right stops further requests under it and can keep a page
+from reaching the agent, but can't recall a request already sent.
+
+**The first web give upgrades the colony permanently.** Versions without
+web rights can no longer open it. You get this warning even if another
+tool right already upgraded the colony.
+
+**Local machines.** List an address, for example `http://192.168.1.5:8000`,
+or `http://localhost:8000` for this computer (`127.0.0.1`, without DNS).
+A private address may belong to someone else on another network. Every
+address returned for a host name must be public, even if you listed the
+name. The check excludes this computer and directly connected networks
+but can't identify your router's own public address or a NAT64 prefix
+chosen by your network. **Any readable site can redirect Scout to a
+listed local site at a path the first site chooses.**
+
+**What leaves the computer.** The model provider gets the list of sites
+in the tool description, including local addresses and ports (a long
+list may be cut short). It also gets the page addresses and returned text.
+DNS lookups disclose host names. Each site gets the requested path and
+query, without the fragment (`#…`). Over HTTP they also travel across the
+network unprotected. Each request is a GET without a body, cookies,
+login credentials or client certificate. It sends five headers: `Host`
+(the destination), `User-Agent: dwarf-harness/1`, `Accept: text/html,
+text/*;q=0.9, application/json;q=0.9, */*;q=0.1`, `Accept-Encoding: identity`
+and `Connection: close`.
+
+- A page can carry hostile instructions. Its text is marked as untrusted,
+  which lowers this risk and does not remove it.
+- Scout could send anything it can read to any site you allow, for
+  example inside an address. With `web all` that means any public site.
+- Until landing checks run in the sandbox, code a misled agent writes in a Git project runs under your own account when you land that change, with your files, stored keys and network in reach.
+
+**Limits.** This version reads plain text, Markdown, JSON and XML pages, not HTML yet.
+Pages must be uncompressed UTF-8 with a supported content type. Pages
+that need a login can't be read. Each address is at most 2,048 bytes.
+Each redirect needs permission too; Scout can follow up to five, never
+from HTTPS to HTTP. The whole read has 20 seconds or the rest of the
+turn, whichever is shorter. Each lookup, connection and TLS handshake
+has at most five seconds. Response headers are limited to 32 KiB and the
+body to 2 MiB. A larger page is refused, not cut down.
+
+A read counts as a tool call, not local units. If the text won't fit in
+one result (`max_result_bytes`), Scout can ask for another part. Each
+part is a new GET and another tool call; the page may have changed.
+A failed read isn't retried automatically.
+
+On Windows a site that sends an incomplete certificate chain is refused
+unless Windows already has the missing certificate. Windows may contact
+Microsoft for its own root list. This version can't read HTTPS pages on
+macOS or iOS yet.
 
 ### Giving an agent an ordinary folder
 

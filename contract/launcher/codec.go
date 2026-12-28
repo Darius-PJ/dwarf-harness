@@ -458,18 +458,24 @@ func validateValue(value any) error {
 		}
 	case ToolsRight:
 		if !toolRight(p.Right) || len(p.Operations) == 0 || isFolderRight(p.Right) != (p.Folder != nil) ||
-			p.Folder != nil && (p.Project != "" || p.WorkspaceID != (uuid.UUID{})) {
+			(p.Folder != nil || p.Right == "web") && (p.Project != "" || p.WorkspaceID != (uuid.UUID{})) ||
+			(p.Right == "web") != (p.Site != "" || p.AllPublic) || p.AllPublic && p.Site != "" {
 			return ErrProtocol
 		}
 	case ToolsChange:
 		if p.Agent == "" || p.Action != "give" && p.Action != "take" || !toolRight(p.Right) ||
-			p.Project != "" && (p.Right == "tasks" || p.Right == "finish" || isFolderRight(p.Right)) ||
+			p.Project != "" && (p.Right == "tasks" || p.Right == "finish" || p.Right == "web" || isFolderRight(p.Right)) ||
+			p.Web != nil && (p.Right != "web" || p.Web.All && p.Web.Site != "") ||
+			p.AllWebsitesConfirmed && (p.Action != "give" || p.Web == nil || !p.Web.All) ||
 			p.Folder != nil && (!isFolderRight(p.Right) || p.Folder.Path == "") ||
 			isFolderRight(p.Right) && p.Action == "give" && p.Folder == nil {
 			return ErrProtocol
 		}
 	case ToolsChangeResult:
-		if !toolRight(p.Right) || !slices.Contains([]string{"given", "taken", "already_held", "not_held", "agent_unknown", "project_required", "project_unknown", "grant_spans_projects", "grant_limit", "too_many_grants", "folder_path_invalid", "folder_not_allowed"}, p.Outcome) ||
+		if !toolRight(p.Right) || !slices.Contains([]string{"given", "taken", "already_held", "not_held", "agent_unknown", "project_required", "project_unknown", "grant_spans_projects", "grant_limit", "too_many_grants", "folder_path_invalid", "folder_not_allowed", "confirmation_required", "site_invalid"}, p.Outcome) ||
+			p.SitesLeft < 0 || p.SuggestedSite != "" && p.Outcome != "site_invalid" ||
+			p.Right != "web" && (p.Site != "" || p.AllPublicHeld || p.SitesLeft != 0 || p.Outcome == "site_invalid" || p.Outcome == "confirmation_required") ||
+			p.Right == "web" && (p.Project != "" || p.WorkspaceID != (uuid.UUID{})) ||
 			(p.Outcome == "folder_not_allowed") != (p.FolderReason != "") ||
 			!slices.Contains([]string{"", "protected", "unsupported"}, p.FolderReason) ||
 			!isFolderRight(p.Right) && (p.Folder != nil || strings.HasPrefix(p.Outcome, "folder_")) ||
@@ -510,6 +516,29 @@ func validateValue(value any) error {
 		}
 	case FolderForgetResult:
 		if p.Count < 0 || p.Bytes < 0 {
+			return ErrProtocol
+		}
+	case WebNotice:
+		c := p.Cause
+		if (c.Code == "web_http_status") != (c.HTTPStatus != nil) ||
+			c.HTTPStatus != nil && (*c.HTTPStatus < 0 || *c.HTTPStatus > 999) ||
+			(c.Site == "") != (c.Code == "web_right_taken" || c.Code == "web_stopped") {
+			return ErrProtocol
+		}
+		switch p.Outcome {
+		case "denied":
+			if !slices.Contains([]string{"web_site_unlisted", "web_redirect_unlisted", "web_address_local", "web_right_taken"}, c.Code) {
+				return ErrProtocol
+			}
+		case "unavailable":
+			if !slices.Contains([]string{"web_unreachable", "web_tls_failed", "web_http_status", "web_redirect_refused", "web_not_text", "web_stopped"}, c.Code) {
+				return ErrProtocol
+			}
+		case "too_large":
+			if c.Code != "web_too_large" {
+				return ErrProtocol
+			}
+		default:
 			return ErrProtocol
 		}
 	case FolderNotice:
@@ -634,7 +663,7 @@ func validateValue(value any) error {
 			return ErrIncompatible
 		}
 	case Event:
-		if p.Sequence <= 0 {
+		if p.Sequence <= 0 || p.WebSite != "" && p.Type != "tool.started" {
 			return ErrProtocol
 		}
 		typ, record := eventDataType(p.Type)
@@ -698,7 +727,7 @@ func validateValue(value any) error {
 // ToolRights returns the standalone right words, in display order.
 // The terminal spells folder rights as "read folder" and "change folder".
 func ToolRights() []string {
-	return []string{"read", "change", "checks", "tasks", "finish"}
+	return []string{"read", "change", "checks", "tasks", "finish", "web"}
 }
 
 func toolRight(right string) bool {
@@ -752,6 +781,8 @@ func eventDataType(kind string) (reflect.Type, string) {
 		return reflect.TypeFor[TaskListNotice](), ""
 	case "folder.finished":
 		return reflect.TypeFor[FolderNotice](), ""
+	case "web.refused":
+		return reflect.TypeFor[WebNotice](), ""
 	case "checks.check_finished", "checks.ended", "checks.refused":
 		return reflect.TypeFor[ChecksNotice](), ""
 	case "tool.output":

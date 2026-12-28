@@ -205,9 +205,15 @@
 // no receipt while the connection could still submit, not_applied otherwise.
 //
 // tools.change takes give or take and read, change, checks, tasks, finish,
-// folder_read or folder_change. Only the first three take a project. Folder
+// web, folder_read or folder_change. Only the first three take a project. Folder
 // rights take a path selector, omitted to take that right in every folder.
 // The recorded identity and name are owner data in tools.list and tools.change.
+// For web, Core parses the typed site. A selector of {all:true} means all
+// public sites; giving it requires all_websites_confirmed, otherwise the
+// outcome is confirmation_required. Omit the selector to take every web
+// right. site_invalid may suggest a canonical site, never the page address.
+// List rows give either site or all_public. Changes report sites_left and
+// all_public_held (on a site take, whether public access still covers it).
 // Only given and taken write receipts.
 // A replay identifies the original effect, not current coverage or a new
 // report of stopped checks. A lost reply is checked with tools.list.
@@ -218,6 +224,11 @@
 // resubmitting it. folder.restore names the original intent sequence and
 // uses the owner command ID for its own intent. folder.forget drops kept
 // copies, not history, and is never retried automatically.
+//
+// On web.read, tool.started may include web_site, the requested origin only.
+// web.refused replaces the generic result with a validated cause, an optional
+// site and an optional HTTP status. Timeline and cause rows may carry the
+// same notice. No page path, query or response text is projected here.
 //
 // folder.finished carries FolderNotice instead of the generic tool result
 // when its objects are readable. Timeline and cause rows may carry the same
@@ -316,13 +327,14 @@
 // and originating IDs; producers additionally apply current disclosure authority.
 //
 // Event is {sequence,type,agent_id?,session_id?,context_id?,turn_id?,
-// operation_id?,data}. Origin presence is kind-specific, not zero-filled:
+// operation_id?,web_site?,data}. Origin presence is kind-specific, not zero-filled:
 //
 //	event                         data                          origin
 //	turn.started                  runtime.turn_bound v1         full
 //	tool.started                  runtime.tool_started v1       full
 //	tool.finished                 runtime.tool_result v1        full
 //	folder.finished               FolderNotice                  full
+//	web.refused                   WebNotice                     full
 //	tool.output                   ObjectRef                     full
 //	usage                         runtime.paid_result v1        full
 //	turn.finished/cancelled/failed runtime.turn_result v1        full

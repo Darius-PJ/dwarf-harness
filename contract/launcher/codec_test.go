@@ -121,6 +121,7 @@ func TestRoundTrip(t *testing.T) {
 	changed := ServiceChanged{AgentID: testID(4), CauseID: testID(21), Version: 1, Generation: 1, Phase: "lost", FirstSource: source, OutageID: testID(22), Source: source}
 	notice := OutageNotice{testID(22), testID(21), "began", testID(23), 11}
 	payload := RecordPayload{"runtime.turn_result", 1, []byte(`{"turn_id":"01000000-0000-7000-8000-000000000008","bound_sequence":10,"outcome":"finished","reason":"natural_stop","model_calls":1,"tool_dispatches":0,"ending_sequence":11}`)}
+	httpStatus := 404
 	events := []Event{
 		{Sequence: 11, Type: "turn.finished", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), TurnID: testID(8), Data: payload},
 		{Sequence: 12, Type: "tool.output", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), Data: object},
@@ -132,6 +133,7 @@ func TestRoundTrip(t *testing.T) {
 		{Sequence: 17, Type: "validation.hook_refused", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), Data: ValidationHookRefusal{HookID: "after_turn", Reason: "validation_disabled"}},
 		{Sequence: 17, Type: "folder.finished", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), TurnID: testID(8), Data: FolderNotice{ToolID: testID(7), Operation: "folder.edit", Outcome: "ok", FolderID: testID(12), Folder: "Notes", FolderPath: `C:\Notes`, Path: "draft.txt", Change: 14, Native: "applied"}},
 		{Sequence: 17, Type: "checks.check_finished", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), TurnID: testID(8), Data: ChecksNotice{ToolID: testID(7), Outcome: "failed", ResourceState: "closed", Cause: ChecksCause{Code: "checks_failed", Reason: "required_failed", RunID: testID(9), CheckName: testID(10).String() + ":unit"}}},
+		{Sequence: 17, Type: "web.refused", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), TurnID: testID(8), Data: WebNotice{ToolID: testID(7), Outcome: "unavailable", Cause: WebCause{Code: "web_http_status", Site: "https://example.org", HTTPStatus: &httpStatus}}},
 	}
 	mutation := MutationResult{RequestID: testID(9), BindingSequence: 12, State: "resolved", Outcome: "applied", TurnID: testID(8)}
 	snapshot := SnapshotPart{ThroughSeq: 17, Contexts: []SnapshotContext{{
@@ -181,6 +183,24 @@ func TestRoundTrip(t *testing.T) {
 		{"tools.list", ToolsList{Limit: 1}, ToolsListResult{Agents: []ToolsAgent{{
 			AgentID: testID(4), AgentName: "Scout", OtherOperations: []string{}, ToolsCoverage: ToolsCoverage{Contexts: []ToolsContext{}},
 			Rights: []ToolsRight{{GrantID: testID(11), Folder: folder, Right: "folder_read", Operations: []string{"folder.read", "folder.search"}, AgentWide: true, ToolsCoverage: ToolsCoverage{Contexts: []ToolsContext{}}}},
+		}}, ThroughSeq: 17}, ""},
+		{"tools.change", ToolsChange{Agent: "Scout", Action: "give", Right: "web", Web: &WebSelector{All: true}}, ToolsChangeResult{
+			Outcome: "confirmation_required", AgentName: "Scout", Right: "web", Projects: []string{}, ToolsCoverage: ToolsCoverage{Contexts: []ToolsContext{}}, ChecksStopped: []ToolsChecksStopped{},
+		}, ""},
+		{"tools.change", ToolsChange{Agent: "Scout", Action: "give", Right: "web", Web: &WebSelector{All: true}, AllWebsitesConfirmed: true}, ToolsChangeResult{
+			Outcome: "given", AgentName: "Scout", AgentID: testID(4), Right: "web", AllPublicHeld: true, SitesLeft: 1,
+			Projects: []string{}, ToolsCoverage: ToolsCoverage{Contexts: []ToolsContext{{testID(6), "Work"}}}, ChecksStopped: []ToolsChecksStopped{},
+		}, ""},
+		{"tools.change", ToolsChange{Agent: "Scout", Action: "give", Right: "web", Web: &WebSelector{Site: "https://example.org/page"}}, ToolsChangeResult{
+			Outcome: "site_invalid", AgentName: "Scout", Right: "web", SuggestedSite: "https://example.org",
+			Projects: []string{}, ToolsCoverage: ToolsCoverage{Contexts: []ToolsContext{}}, ChecksStopped: []ToolsChecksStopped{},
+		}, ""},
+		{"tools.list", ToolsList{Limit: 1}, ToolsListResult{Agents: []ToolsAgent{{
+			AgentID: testID(4), AgentName: "Scout", OtherOperations: []string{}, ToolsCoverage: ToolsCoverage{Contexts: []ToolsContext{}},
+			Rights: []ToolsRight{
+				{GrantID: testID(11), Site: "https://example.org", Right: "web", Operations: []string{"web.read"}, AgentWide: true, ToolsCoverage: ToolsCoverage{Contexts: []ToolsContext{}}},
+				{GrantID: testID(12), AllPublic: true, Right: "web", Operations: []string{"web.read"}, AgentWide: true, ToolsCoverage: ToolsCoverage{Contexts: []ToolsContext{}}},
+			},
 		}}, ThroughSeq: 17}, ""},
 		{"folder.changes", FolderChanges{Agent: "Scout", BeforeSequence: 15, Limit: 20}, FolderChangesResult{Rows: []FolderChange{edit}, ThroughSeq: 17, KeptBytes: 7, LimitBytes: 64 << 20}, ""},
 		{"folder.changes", FolderChanges{Attempt: &ToolsAttempt{CommandID: testID(9), ConnectionID: testID(7)}}, FolderChangesResult{Rows: []FolderChange{}, ThroughSeq: 21, AttemptSequence: 19, AttemptOutcome: "applied"}, ""},

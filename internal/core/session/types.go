@@ -459,6 +459,7 @@ type Event struct {
 	ContextID          uuid.UUID `json:"context_id"`
 	TurnID             uuid.UUID `json:"turn_id"`
 	OperationID        uuid.UUID `json:"operation_id"`
+	WebSite            string    `json:"web_site,omitempty"` // Asked origin only, on web.read starts.
 	Data               any       `json:"data"`
 }
 type EventPage struct {

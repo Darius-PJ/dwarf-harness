@@ -204,13 +204,17 @@ func (r *runner) inspectionRow(row launcher.TimelineRow, page launcher.Inspectio
 			r.lastOutput = &copy
 		}
 	}
-	if row.Cause != nil {
+	if row.Cause != nil || row.Web != nil {
 		copy := row
 		r.lastRefusal = &copy
 	}
 	if r.cfg.Format == Log {
 		r.writeService(renderTimelineRow(row))
 		r.remember(m)
+		return
+	}
+	if row.Web != nil {
+		r.report(m, webText(r.agentName(row.AgentID), row.Web.Cause))
 		return
 	}
 	if row.Folder != nil {

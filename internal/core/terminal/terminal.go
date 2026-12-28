@@ -121,6 +121,7 @@ type runner struct {
 	cursors              map[cursorKey]eventCursor
 	promotions           map[uuid.UUID]*promotionTracking
 	unknownTools         *launcher.ToolsList
+	pendingWebAgent      string // Only this window can confirm its all-public warning.
 	unknownRestore       *launcher.ToolsAttempt
 	kept                 map[uuid.UUID]*keptMessage
 	listStarts           map[uuid.UUID]ledger.RuntimeTaskListChanged
@@ -338,6 +339,7 @@ func Run(ctx context.Context, cfg Config) error {
 		select {
 		case <-r.connectionDone:
 			r.connectionDone = nil
+			r.dropWeb()
 			var err error
 			if r.connection.Err != nil {
 				err = r.connection.Err()
@@ -569,6 +571,7 @@ func (r *runner) lost(err error) {
 	if r.disconnected {
 		return
 	}
+	r.dropWeb()
 	r.cause(lineIDs{}, "host_connection_lost", "")
 	r.flushLandingChecks()
 	for _, j := range r.pending {
@@ -937,6 +940,7 @@ func readLine(br *bufio.Reader) (string, error) {
 func (r *runner) input(in input) {
 	switch {
 	case in.tooLarge:
+		r.dropWeb()
 		if r.cfg.Format == Plain {
 			r.window("Input exceeds 2 MiB; nothing was sent. Send a shorter message.")
 			return
@@ -972,6 +976,9 @@ func (r *runner) line(line string) {
 		return
 	}
 	name, rest, _ := strings.Cut(line, " ")
+	if r.pendingWebAgent != "" && (name != "/tools" || strings.TrimSpace(rest) != "confirm" && strings.TrimSpace(rest) != "cancel") {
+		r.dropWeb()
+	}
 	if name == "/details" {
 		r.detailsLine(strings.TrimSpace(rest))
 		return
@@ -1509,6 +1516,7 @@ func (r *runner) reconnected(answer reconnectAnswer, err error) {
 		return
 	}
 	oldHost := r.connection.HostID
+	r.dropWeb()
 	r.leave()
 	r.finals = 0
 	r.install(answer.connection)
@@ -1992,6 +2000,7 @@ func (r *runner) activeSelected() bool {
 }
 
 func (r *runner) interrupt() {
+	r.dropWeb()
 	if r.disconnected {
 		if r.cfg.Format == Plain {
 			r.window("Leaving this disconnected view; no cancellation was sent.")
@@ -2133,6 +2142,8 @@ func (r *runner) event(e session.Event) {
 		r.listEvent(m, v)
 	case session.FolderNotice:
 		r.folderEvent(m, v)
+	case session.WebNotice:
+		r.webEvent(m, v)
 	case ledger.TaskBinding:
 		if r.cfg.Format == Plain {
 			r.report(m, r.agentName(ids.agent)+" marked "+r.title(ids)+" done. That is the agent's word, not a check result or a landing.")
@@ -2214,9 +2225,9 @@ func (r *runner) event(e session.Event) {
 				r.speak(t, true)
 				t.display.speech = 0
 				if t.display.tools == nil {
-					t.display.tools = make(map[uuid.UUID]ledger.RuntimeToolStarted)
+					t.display.tools = make(map[uuid.UUID]displayTool)
 				}
-				t.display.tools[v.ToolID] = v
+				t.display.tools[v.ToolID] = displayTool{start: v, webSite: e.WebSite}
 			}
 			return
 		}

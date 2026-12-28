@@ -180,6 +180,7 @@ type TimelineRow struct {
 	TailBytes       int64              `json:"tail_bytes,omitempty"`
 	Cause           *InspectionCause   `json:"cause,omitempty"`
 	Folder          *FolderNotice      `json:"folder,omitempty"`
+	Web             *WebNotice         `json:"web,omitempty"`
 	Spend           *InspectionSpend   `json:"spend,omitempty"`
 	Task            *InspectionTask    `json:"task,omitempty"`
 	Storage         *InspectionStorage `json:"storage,omitempty"`
@@ -299,7 +300,8 @@ func validateInspection(value any) error {
 			return ErrTooLarge
 		}
 	case TimelineRow:
-		if p.Folder != nil && (p.Folder.ToolID != p.ToolID || p.Folder.FolderPath != "") {
+		if p.Folder != nil && (p.Folder.ToolID != p.ToolID || p.Folder.FolderPath != "") ||
+			p.Web != nil && (p.Web.ToolID != p.ToolID || p.Folder != nil || p.Withheld != "" || p.Visibility == "sealed") {
 			return ErrProtocol
 		}
 		if (p.Kind == "spend") != (p.Spend != nil) || (p.Kind == "task") != (p.Task != nil) || (p.Kind == "storage") != (p.Storage != nil) {

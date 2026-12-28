@@ -524,6 +524,31 @@ func (v *loopSession) cancelTurn(ctx context.Context, reads *historyReadSet, ids
 	return session.CommandResult{CommandID: command, Outcome: outcome, TurnID: id, ReceiptSequence: receipt.Sequence, EffectSequence: receipt.EffectSequence, Data: receipt}, nil
 }
 
+// Only the asked origin belongs on a successful read's line. The request
+// object contains the path and query too; never forward those to the window.
+func (s *Service) webStartSite(ctx context.Context, event session.Event) string {
+	start := event.Data.(ledger.RuntimeToolStarted)
+	if start.Operation != "web.read" {
+		return ""
+	}
+	origin := ledger.Origin{AgentID: event.AgentID, SessionID: event.ExecutionSessionID, ContextID: event.ContextID}
+	raw, err := s.readLoopObject(ctx, origin, start.RequestObject)
+	var request struct {
+		Operation string `json:"operation"`
+		Arguments struct {
+			URL string `json:"url"`
+		} `json:"arguments"`
+	}
+	if err != nil || json.Unmarshal(raw, &request) != nil || request.Operation != start.Operation {
+		return ""
+	}
+	address, ok := webread.Parse(request.Arguments.URL)
+	if !ok {
+		return ""
+	}
+	return webread.SiteText(address.Site())
+}
+
 // Project only durable evidence. If an object is unavailable keep the generic
 // line; neither today's grants nor the contents of a site or folder tell us
 // what happened during the call.
@@ -924,6 +949,9 @@ func (v *loopSession) Since(ctx context.Context, cursor uint64, limit int) (sess
 			events, err := loopEvents(record)
 			if err != nil {
 				return err
+			}
+			if record.Type == ledger.TypeRuntimeToolStarted && firstWeb != 0 && record.Seq > firstWeb {
+				events[0].WebSite = s.webStartSite(ctx, events[0])
 			}
 			if record.Type == ledger.TypeRuntimeToolResult && (firstFolder != 0 && record.Seq > firstFolder || firstCommand != 0 && record.Seq > firstCommand ||
 				firstWeb != 0 && record.Seq > firstWeb && events[0].Data.(ledger.RuntimeToolResult).Outcome != "ok") {
