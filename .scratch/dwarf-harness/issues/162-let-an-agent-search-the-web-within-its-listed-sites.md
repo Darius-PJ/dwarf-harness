@@ -58,3 +58,5 @@ Canonical sections (resolved through the parent specification’s reading map):
 ## Comments
 
 2026-12-28 — Published by the owner's decision (D206), which gives agents this capability agent by agent and holds neither its building nor its use within a given right for his approval. It is tested and improved once it is in place. Release tier: Release 2. This freezes no contract and grants no containment, release or study approval.
+
+2026-12-28 — Ticket [160](160-give-each-agent-its-own-tools-by-name.md) is resolved; this ticket still waits for 161. A right or operation it adds joins F3-160 by addition and is frozen with this ticket under D207's conditions. Its first give closes the colony to builds without it, and the README must say so.
