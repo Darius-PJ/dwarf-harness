@@ -50,7 +50,7 @@ func validGrant(g grantRules) bool {
 		// The v2 decoder checks the vocabulary; replay checks the bundle.
 		// Its resources depend on the caller and need not exist yet.
 		return validID(g.id) && validID(g.grantee.AgentID) && g.parent == (uuid.UUID{}) &&
-			(g.region.Kind == "workspace" || g.region.Kind == "assigned_task" || g.region.Kind == "folder" || g.region.Kind == "web" || g.region.Kind == "search" || g.region.Kind == "command")
+			(g.region.Kind == "workspace" || g.region.Kind == "assigned_task" || g.region.Kind == "folder" || g.region.Kind == "web" || g.region.Kind == "search" || g.region.Kind == "command" || g.region.Kind == "service")
 	}
 	if !validID(g.id) || !validID(g.grantee.AgentID) || !validID(g.grantee.ContextID) ||
 		g.parent != (uuid.UUID{}) && !validID(g.parent) || g.depth < 0 || !nonnegativeCapacity(g.limits) ||

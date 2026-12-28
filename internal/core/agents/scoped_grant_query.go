@@ -54,6 +54,9 @@ func (s *Service) changeCoverage(g *toolRightsGroup) ToolRightsCoverage {
 func (s *Service) toolRightsResult(result *ToolRightsResult, g *toolRightsGroup) {
 	result.Receipt, result.Sequence = g.receipt, g.first+2
 	result.ColonyUpgraded = g.first == s.p.firstColonyUpgrade
+	if g.receipt.Submission.Service.ServiceID != (uuid.UUID{}) {
+		s.onlineRightsResult(result, g)
+	}
 	if g.receipt.Submission.Right == "commands" {
 		result.ColonyUpgraded = g.first == s.p.firstCommandUpgrade
 	}
@@ -210,7 +213,7 @@ func (s *Service) toolRightsAgent(ctx context.Context, reads *historyReadSet, id
 		}
 		leaf := chain[0]
 		other := heldBundle(chain, leaf.operations)
-		for _, right := range []string{"read", "change", "checks", "tasks", "finish", "folder_read", "folder_change", "web", "search", "commands"} {
+		for _, right := range []string{"read", "change", "checks", "tasks", "finish", "folder_read", "folder_change", "web", "search", "commands", "service_read", "service_change"} {
 			kind, bundle, _ := ledger.ToolRightsBundle(right)
 			if grant.agentGrant != nil && leaf.region.Kind != kind {
 				continue
@@ -230,6 +233,12 @@ func (s *Service) toolRightsAgent(ctx context.Context, reads *historyReadSet, id
 				if leaf.region.Kind == "search" {
 					p := s.p.paidRoutes[leaf.region.RouteID].Profile
 					row.Provider, row.Model = p.Provider, p.ModelID
+				}
+				if kind == "service" {
+					row.Service = s.p.online.selection(leaf.region.Service)
+					for _, pin := range row.Service.Actions {
+						row.ServiceStatus = append(row.ServiceStatus, s.p.online.status(pin))
+					}
 				}
 				row.Folder = leaf.region.Folder
 				row.FolderName = labels[row.Folder.FolderID]

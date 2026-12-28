@@ -161,7 +161,10 @@ func (s *Service) dispatchPaid(ctx context.Context, request PaidDispatch, observ
 	// Borrow before the final transition. Revocation removes authorization under
 	// mu, then releases the secret outside it, avoiding a lock-order inversion.
 	err = secret.WithBytes(func(key []byte) error {
-		gate := pinnedTextGate{value: key, observe: observe}
+		gate := pinnedTextGate{value: key, observe: observe, services: s}
+		if s.serviceEcho(p.body) {
+			return ErrInvalid
+		}
 		defer gate.close()
 		var present func(string) error
 		if observe != nil {

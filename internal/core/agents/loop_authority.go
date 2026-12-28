@@ -12,6 +12,16 @@ import (
 )
 
 func (s *Service) loopPassiveAuthority(ctx context.Context, reads *historyReadSet, origin ledger.Origin, start ledger.RuntimeToolStarted, through uint64) error {
+	if start.Operation == "service.inspect" {
+		sel, _, err := s.onlineInspectGrant(ctx, reads, origin, start.GrantID, through)
+		if err != nil {
+			return err
+		}
+		if len(s.p.online.current(sel)) == 0 {
+			return ErrDenied
+		}
+		return nil
+	}
 	if start.Operation == "web.read" {
 		return s.authorizeWeb(ctx, reads, origin, start.GrantID, nil, through)
 	}
@@ -108,6 +118,25 @@ func (s *Service) loopEffectReceipt(ctx context.Context, reads *historyReadSet, 
 	}
 	if result.EffectReceiptSequence == 0 {
 		if m.found || result.Outcome == "ok" || result.Outcome == "unknown_effect" {
+			return ErrInvalid
+		}
+		return nil
+	}
+	if onlineCall(start.Operation) {
+		if m.online == nil || m.online.typ != ledger.TypeRuntimeOnlineActionRequested || m.online.sub.Arguments.(ledger.OnlineCallArguments).ToolID != start.ToolID {
+			return ErrInvalid
+		}
+		g, err := s.onlineEnd(ctx, reads, m.online.sequence, through)
+		if err != nil {
+			return err
+		}
+		if g == nil || int64(g.sequence) != result.EffectReceiptSequence {
+			return ErrInvalid
+		}
+		end := g.end()
+		if (end.Outcome == "unknown") != (result.Outcome == "unknown_effect") ||
+			result.Outcome == "ok" && (end.Outcome != "returned" || end.RemoteError) ||
+			!slices.Contains([]string{"ok", "unavailable", "denied", "unknown_effect"}, result.Outcome) {
 			return ErrInvalid
 		}
 		return nil

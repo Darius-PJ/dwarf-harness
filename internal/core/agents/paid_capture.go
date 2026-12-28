@@ -322,13 +322,16 @@ func (s *Service) publishDispatchObservation(ctx context.Context, a paidAttempt,
 	}
 	o := paidObservation(a, evidence)
 	var answer *providers.SearchAnswer
-	if !paidCaptureAllowed(o, evidence.Stream.Blocks, key) || len(evidence.Stream.Replay) > maxObjectBytes || evidence.Stream.Replay != nil && len(key) > 0 && (bytes.Contains(evidence.Stream.Replay, key) || paidContainsSecret(evidence.Stream.Replay, key)) {
+	reflected := func(value []byte) bool {
+		return !paidCaptureAllowed(o, evidence.Stream.Blocks, value) || evidence.Stream.Replay != nil && len(value) > 0 && (bytes.Contains(evidence.Stream.Replay, value) || paidContainsSecret(evidence.Stream.Replay, value))
+	}
+	if len(evidence.Stream.Replay) > maxObjectBytes || reflected(key) || s.containsCredential(false, reflected) {
 		o, provenance = paidCaptureFailure(a, o.OutputStarted, "capture_refused"), ""
 	} else if searchProfile(a.profile) {
 		// No raw model output is published, even when billing is complete.
 		if !o.ContentError && o.StopReason == "completed" && derivePaidResult(a, o).Kind == "usage" {
 			answer = evidence.Stream.Search
-			if searchEcho(answer, key) {
+			if searchEcho(answer, key) || s.containsCredential(false, func(value []byte) bool { return searchEcho(answer, value) }) {
 				answer, o.ContentError = nil, true
 			}
 		}

@@ -523,6 +523,12 @@ func (s *Service) offerTools(ctx context.Context, ids submissionIDs, ws *workspa
 				if !chainHolds(chain, op) {
 					continue
 				}
+				if leaf.region.Kind == "service" {
+					if len(s.p.online.current(leaf.region.Service)) != 0 {
+						held["service.inspect"], held["service.call"] = true, true
+					}
+					continue
+				}
 				held[op] = true
 				if leaf.region.Kind == "web" {
 					if leaf.region.Access == "all_public" {

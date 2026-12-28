@@ -157,6 +157,8 @@ func (r *loopRuntime) manifest(t *loopTurn, outcome, reason string, final *ledge
 		var turn uuid.UUID
 		if m.folder != nil {
 			origin, turn = m.folder.sub.Origin, m.folder.sub.TurnID
+		} else if m.online != nil {
+			origin, turn = m.online.sub.Origin, m.online.sub.TurnID
 		} else {
 			origin, turn = m.sandbox.sub.Origin, m.sandbox.sub.TurnID
 		}
@@ -563,6 +565,11 @@ func (r *loopRuntime) endNativeLocked(t *loopTurn) (loopEnding, error) {
 		final = t.answer // recovery supplies only a validated, already-selected final
 		if !work.ended && reason == "" {
 			reason, final = "shutdown", nil
+			s.mu.Lock()
+			if s.p.online.unknown[t.id] {
+				reason = "unresolved_result"
+			}
+			s.mu.Unlock()
 		}
 	}
 	outcome, native := loopStopOutcome(reason)

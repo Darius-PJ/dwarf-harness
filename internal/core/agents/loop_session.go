@@ -563,7 +563,13 @@ func (s *Service) toolNotice(ctx context.Context, event *session.Event, through 
 		return nil
 	}
 	origin := ledger.Origin{AgentID: event.AgentID, SessionID: event.ExecutionSessionID, ContextID: event.ContextID}
-	if start.Operation == "command.run" {
+	if onlineCall(start.Operation) {
+		notice, err := s.onlineNotice(ctx, origin, start, result, through)
+		if err != nil {
+			return err
+		}
+		event.Type, event.Data = "service.finished", notice
+	} else if start.Operation == "command.run" {
 		notice, err := s.commandFinished(ctx, origin, start, result, through)
 		if errors.Is(err, ledger.ErrUnsupportedCommand) {
 			return err
@@ -982,6 +988,7 @@ func (v *loopSession) Since(ctx context.Context, cursor uint64, limit int) (sess
 	}
 	through, firstFolder, firstWeb := s.p.through, s.p.firstFolderUpgrade, s.p.firstWebUpgrade
 	firstCommand, firstSearch := s.p.firstCommandUpgrade, s.p.firstSearchUpgrade
+	firstOnline := s.p.online.firstGive
 	ids, err := s.bindingLocked(Binding{v.ids.agent, v.ids.context}, false)
 	s.mu.Unlock()
 	if err != nil || ids.session != v.ids.session {
@@ -1047,7 +1054,7 @@ func (v *loopSession) Since(ctx context.Context, cursor uint64, limit int) (sess
 				events[0].WebSite = s.webStartSite(ctx, events[0])
 			}
 			if record.Type == ledger.TypeRuntimeToolResult && (firstFolder != 0 && record.Seq > firstFolder || firstCommand != 0 && record.Seq > firstCommand ||
-				firstSearch != 0 && record.Seq > firstSearch || firstWeb != 0 && record.Seq > firstWeb && events[0].Data.(ledger.RuntimeToolResult).Outcome != "ok") {
+				firstOnline != 0 && record.Seq > firstOnline || firstSearch != 0 && record.Seq > firstSearch || firstWeb != 0 && record.Seq > firstWeb && events[0].Data.(ledger.RuntimeToolResult).Outcome != "ok") {
 				if err := s.toolNotice(ctx, &events[0], through); err != nil {
 					return err
 				}

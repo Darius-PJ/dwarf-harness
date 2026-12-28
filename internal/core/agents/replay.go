@@ -491,6 +491,10 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 		return commandMatch{}, nil, err
 	}
 	match := commandMatch{group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation, midturn: midturn, promotion: promotion, rights: rights}
+	match.online, err = decodeOnlineFamily(d, c.First)
+	if err != nil {
+		return commandMatch{}, nil, err
+	}
 	match.sandbox, err = decodeCommandFamily(d, c.First)
 	if err != nil {
 		return commandMatch{}, nil, err
@@ -504,6 +508,8 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 		return commandMatch{}, nil, err
 	}
 	switch {
+	case match.online != nil:
+		match.command, match.found = match.online.command, true
 	case match.sandbox != nil:
 		match.command, match.found = match.sandbox.command, true
 	case match.folder != nil:
@@ -572,6 +578,16 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 	if match.found {
 		if err := s.loopEffectAvailable(ctx, reads, match.command.CommandID, c.First-1); err != nil {
 			return commandMatch{}, nil, err
+		}
+	}
+	var onlineNext func()
+	if match.online != nil {
+		onlineNext, err = s.planOnline(ctx, reads, match.online)
+		if err != nil {
+			if isHistoryNeed(err) || errors.Is(err, ErrIntegrity) || ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+				return commandMatch{}, nil, err
+			}
+			return commandMatch{}, nil, inconsistent(c.First, "invalid online transition")
 		}
 	}
 	if match.sandbox != nil {
@@ -768,6 +784,9 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 		return commandMatch{}, nil, err
 	}
 	return match, func() {
+		if onlineNext != nil {
+			onlineNext()
+		}
 		maps.Copy(s.p.promotions, promotionNext)
 		for id, request := range promotionNext {
 			if request.receipt != nil {
@@ -884,6 +903,7 @@ type commandMatch struct {
 	rights       *toolRightsGroup
 	folder       *folderGroup
 	sandbox      *commandGroup
+	online       *onlineGroup
 }
 
 func (s *Service) findCommand(ctx context.Context, reads *historyReadSet, id uuid.UUID, after, through uint64) (commandMatch, error) {
@@ -1007,6 +1027,10 @@ func (s *Service) commandFromCommit(ctx context.Context, reads *historyReadSet, 
 			return commandMatch{}, err
 		}
 		match := commandMatch{found: true, command: cmd, group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation, midturn: midturn, promotion: promotion, rights: rights}
+		match.online, err = decodeOnlineFamily(draftsOf(c), c.First)
+		if err != nil {
+			return commandMatch{}, err
+		}
 		match.sandbox, err = decodeCommandFamily(draftsOf(c), c.First)
 		if err != nil {
 			return commandMatch{}, err

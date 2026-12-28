@@ -152,6 +152,10 @@ func TestContinuationCrashChild(t *testing.T) {
 		})
 		return
 	}
+	if boundary == "online_sent" {
+		onlineCrashChild(t, func(child *turnFixture, id uuid.UUID) { f, turn = child, id; barrier() })
+		return
+	}
 	if site, ok := strings.CutPrefix(boundary, "web_read:"); ok {
 		webCrashChild(t, site, func(child *turnFixture, id uuid.UUID) { f, turn = child, id; barrier() })
 		return

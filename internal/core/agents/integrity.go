@@ -21,7 +21,11 @@ func readObject(path privateScope, h Head) (data []byte, err error) {
 	if err := path.dirs.checkDirectories(append(path.components(), "core", "objects"), false); err != nil {
 		return nil, errors.Join(ErrIntegrity, err)
 	}
-	name := filepath.Join(path.objects(), h.SHA256.String())
+	return readBoundedObject(path.objects(), h)
+}
+
+func readBoundedObject(dir string, h Head) (data []byte, err error) {
+	name := filepath.Join(dir, h.SHA256.String())
 	info, err := regularEntry(name)
 	if err != nil {
 		return nil, errors.Join(ErrIntegrity, err)

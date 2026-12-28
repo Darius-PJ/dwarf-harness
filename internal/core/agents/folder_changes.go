@@ -175,7 +175,7 @@ func (s *Service) commitFolder(ctx context.Context, id uuid.UUID, sub ledger.Fol
 	return m.folder, prior, err
 }
 
-// F3-163 and F3-164 both use a single effect as the receipt. Only a
+// F3-163, F3-164 and F3-165 use a single effect as the receipt. Only a
 // pre-dispatch commit can give up on contention and ask the loop to retry.
 func (s *Service) commitFileEffect(ctx context.Context, drafts []ledger.Draft, final bool) (commandMatch, bool, error) {
 	want, err := ledger.DecodeCommand(drafts[0].Payload)
@@ -184,7 +184,8 @@ func (s *Service) commitFileEffect(ctx context.Context, drafts []ledger.Draft, f
 	}
 	id, typ := want.CommandID, drafts[1].Type
 	matches := func(m commandMatch) bool {
-		return m.command == want && (m.folder != nil && (typ == ledger.TypeRuntimeFolderChangeIntended || typ == ledger.TypeRuntimeFolderChangeResult) || m.sandbox != nil && typ == m.sandbox.typ)
+		return m.command == want && (m.folder != nil && (typ == ledger.TypeRuntimeFolderChangeIntended || typ == ledger.TypeRuntimeFolderChangeResult) ||
+			m.sandbox != nil && typ == m.sandbox.typ || m.online != nil && typ == m.online.typ)
 	}
 	if s.deps.beforeSubmit != nil {
 		drafts = s.deps.beforeSubmit(drafts)
@@ -213,19 +214,25 @@ func (s *Service) commitFileEffect(ctx context.Context, drafts []ledger.Draft, f
 			m = commandMatch{command: want}
 			if typ == ledger.TypeRuntimeFolderChangeIntended || typ == ledger.TypeRuntimeFolderChangeResult {
 				m.folder, err = decodeFolderFamily(drafts, s.p.through+1)
+			} else if onlineType(typ) {
+				m.online, err = decodeOnlineFamily(drafts, s.p.through+1)
 			} else {
 				m.sandbox, err = decodeCommandFamily(drafts, s.p.through+1)
 			}
 			if err != nil {
 				return err
 			}
-			if m.folder == nil && m.sandbox == nil || m.folder != nil && m.folder.command != want || m.sandbox != nil && m.sandbox.command != want {
+			if !matches(m) || m.folder != nil && m.folder.command != want || m.sandbox != nil && m.sandbox.command != want || m.online != nil && m.online.command != want {
 				return ErrInvalid
 			}
 			if err := s.guardLauncherMatch(ctx, reads, m, s.p.through); err != nil {
 				return err
 			}
 			if err := s.loopEffectAvailable(ctx, reads, id, s.p.through); err != nil {
+				return err
+			}
+			if m.online != nil {
+				_, err := s.planOnline(ctx, reads, m.online)
 				return err
 			}
 			if m.sandbox != nil {

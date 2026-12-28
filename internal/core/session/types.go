@@ -25,6 +25,26 @@ type CommandRecovery struct {
 	Applied, Unknown                   int
 }
 
+// OnlineNotice joins a single tool result to its durable service ending.
+// Action and target are untrusted labels, not instructions or resources.
+type OnlineNotice struct {
+	ToolID           uuid.UUID     `json:"tool_id"`
+	ServiceID        uuid.UUID     `json:"service_id"`
+	BindingID        uuid.UUID     `json:"binding_id,omitzero"`
+	Name             string        `json:"name"`
+	Action           string        `json:"action"`
+	Kind             string        `json:"kind"`
+	Revision         int64         `json:"revision"`
+	DescriptorSHA256 ledger.Digest `json:"descriptor_sha256"`
+	Target           string        `json:"target"`
+	RequestSequence  uint64        `json:"request_sequence,omitempty"`
+	EndSequence      uint64        `json:"end_sequence,omitempty"`
+	Outcome          string        `json:"outcome"`
+	Cause            string        `json:"cause,omitempty"`
+	RemoteError      bool          `json:"remote_error,omitempty"`
+	Withheld         bool          `json:"withheld,omitempty"`
+}
+
 // CommandNotice carries no stdout or stderr. Command is untrusted display
 // text: a renderer still needs to escape it, just like a folder name.
 type CommandNotice struct {

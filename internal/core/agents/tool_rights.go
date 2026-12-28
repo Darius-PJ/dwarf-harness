@@ -110,6 +110,11 @@ func (s *Service) planToolRights(ctx context.Context, reads *historyReadSet, g *
 		}
 	}
 	if g.issue != nil {
+		if g.issue.Region.Kind == "service" {
+			if _, err := s.p.online.connection(sub.Service.ServiceID, 0); err != nil || len(s.p.online.selection(sub.Service).Actions) == 0 {
+				return nil, ErrInvalid
+			}
+		}
 		if known, ok := s.p.folders[sub.Folder.FolderID]; ok && known != sub.Folder {
 			return nil, ErrInvalid
 		}
@@ -134,6 +139,9 @@ func (s *Service) planToolRights(ctx context.Context, reads *historyReadSet, g *
 		if err != nil {
 			return nil, err
 		}
+		if sub.Service.ServiceID != (uuid.UUID{}) && !s.p.online.matchesTake(chain[0].region.Service, sub.Service) {
+			return nil, ErrInvalid
+		}
 		for _, op := range mask.Operations {
 			if !chainHolds(chain, op) {
 				return nil, ErrInvalid
@@ -156,6 +164,12 @@ func (p *projection) installToolRights(g *toolRightsGroup, next []grantState) {
 	p.noteColonyUpgrade(g.first)
 	p.authority = g.receipt.AuthorityVersion
 	if g.issue != nil {
+		if g.issue.Region.Kind == "service" {
+			if p.online.firstGive == 0 {
+				p.online.firstGive = g.first
+			}
+			p.online.grants[g.issue.GrantID] = g.issue.Region.Service
+		}
 		if g.issue.Region.Kind == "command" && p.firstCommandUpgrade == 0 {
 			p.firstCommandUpgrade = g.first
 		}
@@ -233,7 +247,7 @@ func heldBundle(chain []grantRules, bundle []string) []string {
 }
 
 func toolRegion(kind string, sub ledger.ToolRightsSubmission) ledger.ToolRightsRegion {
-	return ledger.ToolRightsRegion{Kind: kind, WorkspaceID: sub.WorkspaceID, ToolRightsWeb: sub.Web, ToolRightsSearch: sub.Search, Folder: sub.Folder}
+	return ledger.ToolRightsRegion{Kind: kind, WorkspaceID: sub.WorkspaceID, ToolRightsWeb: sub.Web, ToolRightsSearch: sub.Search, Folder: sub.Folder, Service: sub.Service}
 }
 
 // toolRightsEffect selects the complete mask before building a single
@@ -266,6 +280,9 @@ func (s *Service) toolRightsEffect(ctx context.Context, reads *historyReadSet, o
 		// A replacement can have the very same path but a different ID.
 		// Mask every such grant, not just the selector's identity.
 		if sub.Folder.Path != "" && !strings.EqualFold(chain[0].region.Folder.Path, sub.Folder.Path) {
+			continue
+		}
+		if kind == "service" && !s.p.online.matchesTake(chain[0].region.Service, sub.Service) {
 			continue
 		}
 		matches, spans := toolProjectScope(chain[0], sub)
@@ -359,7 +376,10 @@ func (s *Service) ChangeToolRights(ctx context.Context, request ToolRightsChange
 				return nil
 			}
 			result.AgentID, result.AgentName = origin.AgentID, s.p.agents[origin.AgentID].directory
-			sub := ledger.ToolRightsSubmission{Schema: 15, Actor: "owner", AgentID: origin.AgentID, Action: request.Action, Right: request.Right, WorkspaceID: request.WorkspaceID}
+			sub := ledger.ToolRightsSubmission{Schema: 15, Actor: "owner", AgentID: origin.AgentID, Action: request.Action, Right: request.Right, WorkspaceID: request.WorkspaceID, Service: request.Service}
+			if request.ConfirmedService != nil && (sub.Action != "give" || sub.Right != "service_read" && sub.Right != "service_change") {
+				return ErrInvalid
+			}
 			if err := selectWeb(request, &sub, &result); err != nil || result.Outcome != "" {
 				if match.found {
 					return ErrCommandMismatch
@@ -389,6 +409,11 @@ func (s *Service) ChangeToolRights(ctx context.Context, request ToolRightsChange
 				return nil
 			}
 			kind, _, _ := ledger.ToolRightsBundle(sub.Right)
+			if kind == "service" {
+				if err := s.confirmOnline(sub, request.ConfirmedService, &result); err != nil || result.Outcome != "" {
+					return err
+				}
+			}
 			if kind == "folder" {
 				if sub.WorkspaceID != (uuid.UUID{}) || sub.Action != "give" && sub.Action != "take" {
 					return ErrInvalid

@@ -25,7 +25,7 @@ type loopToolEnvelope struct {
 }
 
 func loopNativeOperation(operation string) bool {
-	return isFolderChange(operation) || operation == "web.search" || operation == "command.run" || operation == "checks.run" || strings.HasPrefix(operation, "file.") || strings.HasPrefix(operation, "task.") && operation != "task.inspect" && operation != "task.list" || operation == "private.read" || operation == "private.write" || operation == "artifact.read"
+	return onlineCall(operation) || isFolderChange(operation) || operation == "web.search" || operation == "command.run" || operation == "checks.run" || strings.HasPrefix(operation, "file.") || strings.HasPrefix(operation, "task.") && operation != "task.inspect" && operation != "task.list" || operation == "private.read" || operation == "private.write" || operation == "artifact.read"
 }
 func (r *loopRuntime) passiveGrant(t *loopTurn, inv *loopInvocation) (uuid.UUID, error) {
 	s := r.service
@@ -54,6 +54,9 @@ func (r *loopRuntime) passiveGrant(t *loopTurn, inv *loopInvocation) (uuid.UUID,
 	return grant, err
 }
 func (r *loopRuntime) toolAuthority(t *loopTurn, inv *loopInvocation) error {
+	if onlineCall(inv.normalized.Operation) || inv.normalized.Operation == "service.inspect" {
+		return r.service.selectOnline(t, inv)
+	}
 	if inv.normalized.Operation == "web.search" {
 		return r.service.selectSearchGrant(t, inv)
 	}
@@ -185,7 +188,7 @@ func (r *loopRuntime) tool(t *loopTurn) error {
 		}
 		start := ledger.RuntimeToolStarted{ToolID: inv.id, ParentTurnID: t.id, AttemptID: inv.attempt, ProviderCallID: inv.callID, ToolName: name, ToolSchema: 1, RequestObject: ref, RequestSHA256: ref.SHA256, Operation: operation, Target: target, GrantID: grant, EffectCommandID: effect}
 		g, err := r.service.commitLoop(t.ctx, uuid.NewV7(), ledger.LoopSubmission{Schema: 6, Actor: "agent", Origin: t.origin, TurnID: t.id, Operation: "tool.begin", Arguments: ledger.LoopToolBeginArguments(start)}, nil)
-		if !denied && (inv.folder.FolderID != (uuid.UUID{}) || operation == "web.read") && errors.Is(err, ErrDenied) {
+		if !denied && (inv.folder.FolderID != (uuid.UUID{}) || operation == "web.read" || operation == "service.inspect") && errors.Is(err, ErrDenied) {
 			// The grant was taken between selection and the start's commit.
 			// Only the unrecognized form may now be recorded.
 			denied = true
@@ -229,7 +232,14 @@ func (r *loopRuntime) tool(t *loopTurn) error {
 			if err := r.eligibilityBoundary(t); err != nil {
 				return err
 			}
-			if inv.normalized.Operation == "command.run" {
+			if inv.normalized.Operation == "service.inspect" {
+				data, err = r.inspectOnline(t, inv)
+			} else if onlineCall(inv.normalized.Operation) {
+				data, receipt, correction, err = r.runOnline(t, inv)
+				if errors.Is(err, ErrRecoveryPending) {
+					return ErrRecoveryPending
+				}
+			} else if inv.normalized.Operation == "command.run" {
 				data, receipt, correction, err = r.runCommand(t, inv)
 				if errors.Is(err, ErrRecoveryPending) {
 					return ErrRecoveryPending
@@ -298,7 +308,7 @@ func (r *loopRuntime) tool(t *loopTurn) error {
 		data, receipt, outcome, correction = inv.executed.data, inv.executed.receipt, inv.executed.outcome, inv.executed.correction
 		// Native effects and reads already checked their own authority. This
 		// final gate also covers unlocked result formatting/catalogue disclosure.
-		if outcome == "ok" || correction != nil && (correction.Folder != nil || correction.Web != nil && inv.started.start.Operation != "web.search" || correction.Command != nil) {
+		if outcome == "ok" || inv.online != nil && data != nil || correction != nil && (correction.Folder != nil || correction.Web != nil && inv.started.start.Operation != "web.search" || correction.Command != nil) {
 			if e := r.recheckTool(t, inv); e != nil {
 				data = nil
 				outcome, correction = "denied", &modelToolCorrection{Code: "denied"}
@@ -378,6 +388,9 @@ func (r *loopRuntime) recheckTool(t *loopTurn, inv *loopInvocation) error {
 
 func (r *loopRuntime) toolResultAuthority(ctx context.Context, t *loopTurn, inv *loopInvocation) error {
 	s := r.service
+	if inv.online != nil {
+		return s.onlineBoundary(ctx, t, inv, nil)
+	}
 	if inv.normalized.Operation == "command.run" {
 		return s.commandBoundary(ctx, t, inv)
 	}
@@ -439,6 +452,9 @@ func (r *loopRuntime) recordToolResult(t *loopTurn, inv *loopInvocation, outcome
 	value := loopToolEnvelope{Schema: 1, ToolID: id, Status: "ok", Data: data}
 	if correction != nil {
 		value.Status, value.Data, value.Error = "error", nil, correction
+		if onlineCall(inv.started.start.Operation) {
+			value.Data = data
+		}
 	}
 	if correction != nil && correction.Allowed != "" && inv.normalized.Operation == "checks.run" {
 		if err := r.service.midTurnToolAuthority(t, inv); err != nil {
@@ -447,8 +463,19 @@ func (r *loopRuntime) recordToolResult(t *loopTurn, inv *loopInvocation, outcome
 		}
 	}
 	raw := modelJSON(value)
+	action := onlineCall(inv.started.start.Operation)
+	if reply, ok := value.Data.(onlineData); ok && action && int64(len(raw)) > t.policy.MaxResultBytes {
+		reply.Truncated, reply.Data = true, nil
+		value.Data = reply
+		raw = modelJSON(value)
+	}
 	if int64(len(raw)) > t.policy.MaxResultBytes {
-		if correction != nil && correction.Folder != nil {
+		if action {
+			if outcome != "unknown_effect" && outcome != "denied" {
+				outcome = "unavailable"
+			}
+			correction = &modelToolCorrection{Code: outcome}
+		} else if correction != nil && correction.Folder != nil {
 			// Even an escaped path alone may exceed the turn's bound.
 			correction = &modelToolCorrection{Code: outcome, Folder: &folderFailure{Cause: correction.Folder.Cause}}
 		} else {
@@ -470,7 +497,7 @@ func (r *loopRuntime) recordToolResult(t *loopTurn, inv *loopInvocation, outcome
 	if correction != nil {
 		fixed.Error.Code = correction.Code
 	}
-	if correction != nil && correction.Folder == nil && correction.Web == nil && correction.Command == nil && correction.Field == "" && correction.Allowed == "" && loopMetadata(fixed) {
+	if correction != nil && value.Data == nil && correction.OnlineCause == "" && correction.Folder == nil && correction.Web == nil && correction.Command == nil && correction.Field == "" && correction.Allowed == "" && loopMetadata(fixed) {
 		raw = modelJSON(fixed)
 		ref, err = r.service.publishLoopMetadata(context.Background(), t.origin, t.credential, fixed)
 	} else {
@@ -479,7 +506,7 @@ func (r *loopRuntime) recordToolResult(t *loopTurn, inv *loopInvocation, outcome
 	if err != nil {
 		// No content-bearing fallback: only this fixed refusal may survive a
 		// revoked borrow or a literal credential echo in tool/file output.
-		if outcome != "unknown_effect" || inv.started.start.Operation != "web.search" {
+		if outcome != "unknown_effect" || inv.started.start.Operation != "web.search" && !action {
 			outcome = "unavailable"
 		}
 		fixed := loopRefusal{Schema: 1, ToolID: id, Status: "error", Error: loopFixedError{Code: outcome}}
@@ -494,7 +521,7 @@ func (r *loopRuntime) recordToolResult(t *loopTurn, inv *loopInvocation, outcome
 	if err != nil {
 		return nil, err
 	}
-	if correction == nil && outcome == "ok" || correction != nil && (correction.Folder != nil || correction.Command != nil ||
+	if correction == nil && outcome == "ok" || action && value.Data != nil || correction != nil && (correction.Folder != nil || correction.Command != nil ||
 		correction.Web != nil && inv.started.start.Operation == "web.read" ||
 		correction.Allowed != "" && inv.normalized.Operation == "checks.run") {
 		if e := r.toolResultAuthority(context.Background(), t, inv); e != nil {
@@ -523,6 +550,22 @@ func (r *loopRuntime) recordToolResult(t *loopTurn, inv *loopInvocation, outcome
 func (r *loopRuntime) stopTool(t *loopTurn, inv *loopInvocation) error {
 	if inv.started == nil {
 		return nil
+	}
+	if onlineCall(inv.started.start.Operation) {
+		g, err := r.service.lookupOnline(context.Background(), inv.started.start)
+		if err != nil {
+			return err
+		}
+		var receipt uint64
+		outcome := "denied"
+		if g != nil {
+			receipt = g.sequence
+			if g.end().Outcome == "unknown" {
+				outcome = "unknown_effect"
+			}
+		}
+		_, err = r.recordToolResult(t, inv, outcome, nil, &modelToolCorrection{Code: outcome}, receipt)
+		return err
 	}
 	if inv.started.start.Operation == "web.search" {
 		end, err := r.service.endSearch(t, inv)

@@ -334,6 +334,7 @@ func (p *projection) installLoop(plan loopPlan) {
 	}
 	if plan.endTurn != (uuid.UUID{}) {
 		delete(p.loopTurns, plan.endTurn)
+		delete(p.online.unknown, plan.endTurn)
 	}
 	for k, st := range plan.private {
 		p.scopes[k] = st
@@ -342,6 +343,15 @@ func (p *projection) installLoop(plan loopPlan) {
 
 func loopSupportedTool(start ledger.RuntimeToolStarted) bool {
 	if start.ToolSchema != 1 {
+		return false
+	}
+	if onlineCall(start.Operation) {
+		return start.ToolName == "service_call_v1" && start.EffectCommandID != (uuid.UUID{}) && start.GrantID == (uuid.UUID{}) && start.Target == nil
+	}
+	if start.Operation == "service.inspect" {
+		return start.ToolName == "service_actions_v1" && start.GrantID != (uuid.UUID{}) && start.Target == nil && start.EffectCommandID == (uuid.UUID{})
+	}
+	if start.Operation == "service.call" {
 		return false
 	}
 	if start.Operation == "command.run" {

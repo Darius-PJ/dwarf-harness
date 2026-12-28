@@ -220,6 +220,8 @@ type TaskPage struct {
 // The host resolves project names. Core parses sites on give and take and
 // resolves a folder only on give. An omitted selector takes the whole right.
 type ToolRightsChange struct {
+	Service              ledger.ToolRightsService
+	ConfirmedService     *OnlinePreview
 	CommandID            uuid.UUID
 	Agent, Action, Right string
 	WorkspaceID          uuid.UUID
@@ -275,6 +277,8 @@ type ToolChecksStopped struct {
 }
 
 type ToolRightsResult struct {
+	Service               OnlineSelection
+	Collateral            []OnlineActionPin
 	Outcome               ToolRightsOutcome
 	AgentID, WorkspaceID  uuid.UUID
 	AgentName, Right      string
@@ -324,6 +328,8 @@ type ToolRightsAgent struct {
 // A row describes one grant region. AgentWide uses the agent's coverage,
 // including contexts created later. Other rows carry the named context.
 type ToolRightRow struct {
+	Service                                                  OnlineSelection
+	ServiceStatus                                            []string // one status for each selected action
 	Provider, Model                                          string
 	GrantID, WorkspaceID, TaskID, ContextID, TargetContextID uuid.UUID
 	Right, PathPrefix                                        string

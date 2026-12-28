@@ -197,7 +197,7 @@ func (s *Service) preparePaid(ctx context.Context, origin Binding, input Anthrop
 	}
 	if err == nil {
 		err = secret.WithBytes(func(key []byte) error {
-			if paidContainsSecret(raw, key) {
+			if paidContainsSecret(raw, key) || s.serviceEcho(raw) {
 				return ErrInvalid
 			}
 			return nil

@@ -39,6 +39,8 @@ type serviceDeps struct {
 	afterFolderIntent       func()
 	afterFolderApply        func()
 	runCommand              commandRunner
+	onlineList              onlineListFunc
+	onlineBind              onlineBindFunc
 	afterLoopPrepare        func(uuid.UUID)
 	afterStopSnapshot       func(ledger.RuntimeContinuationChanged)
 	afterReviewCommit       func(ReviewReceipt) error
@@ -100,6 +102,7 @@ type projection struct {
 	firstWebUpgrade      uint64
 	firstSearchUpgrade   uint64
 	firstCommandUpgrade  uint64
+	online               onlineProjection
 	folders              map[uuid.UUID]ledger.ToolRightsFolder // Lifetime identities, independent of live grants.
 	grants               map[uuid.UUID]grantState
 	tasks                map[uuid.UUID]scopedTaskState
@@ -162,6 +165,7 @@ func newProjection() projection {
 		paidHotLimit:     128,
 		paidCapabilities: map[string]ledger.Digest{}, paidTariffs: map[string]ledger.Digest{}, retiredProfiles: map[ledger.Digest]bool{},
 		service:    newServiceProjection(),
+		online:     newOnlineProjection(),
 		validation: newValidationProjection(),
 		midturn:    map[uuid.UUID]*midTurnRun{},
 		promotions: map[uuid.UUID]promotionRequestState{},
@@ -195,6 +199,7 @@ type Service struct {
 	openedThrough uint64
 	reviewSample  int64
 	paid          *paidRuntime
+	online        onlineRuntime
 	loop          *loopRuntime
 	loopClosing   bool
 	serviceTimer  *serviceTimer
@@ -241,6 +246,7 @@ func openServiceMode(ctx context.Context, store privateStore, colonyDir string, 
 	}
 	s := &Service{store: store, colony: colony, limits: limits, deps: deps, p: newProjection(), history: newHistoryIndex(), gates: map[scopeKey]*scopeGate{}, closeSignal: make(chan struct{}), promotion: newPromotionRuntime()}
 	s.folderGate = make(chan struct{}, 1)
+	s.online.init()
 	s.folderCopies.limit = folderCopyBytes
 	through := store.Durable()
 	var checkpoint *ledger.ReadCheckpoint
@@ -316,8 +322,15 @@ func (s *Service) Close() error {
 	s.active.Wait()
 	s.mu.Lock()
 	s.closePaidLocked()
+	bindings := s.online.bindings
+	s.online.bindings = nil
 	s.history.close()
 	s.mu.Unlock()
+	for _, b := range bindings {
+		if b.credential != nil {
+			b.credential.Release()
+		}
+	}
 	return errors.Join(validationErr, shutdownErr)
 }
 func (s *Service) enter(ctx context.Context) error {
@@ -435,6 +448,7 @@ func privateConsumption() ledger.Consumption {
 		ledger.TypeRuntimeToolStarted: {1}, ledger.TypeRuntimeToolResult: {1},
 		ledger.TypeRuntimeFolderChangeIntended: {1}, ledger.TypeRuntimeFolderChangeResult: {1},
 		ledger.TypeRuntimeCommandRequested: {1}, ledger.TypeRuntimeCommandReturning: {1}, ledger.TypeRuntimeCommandEnded: {1},
+		ledger.TypeRuntimeOnlineServiceChanged: {1}, ledger.TypeRuntimeOnlineActionRequested: {1}, ledger.TypeRuntimeOnlineActionEnded: {1},
 		ledger.TypeRuntimeTurnResult: {1}, ledger.TypeRuntimeLoopReceipt: {1},
 		ledger.TypeRuntimeContinuationChanged: {1}, ledger.TypeRuntimeContinuationReceipt: {1},
 		ledger.TypeRuntimeEligibilityChanged: {1}, ledger.TypeRuntimeEligibilityReceipt: {1},

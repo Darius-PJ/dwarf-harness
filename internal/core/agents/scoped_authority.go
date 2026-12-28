@@ -77,7 +77,7 @@ func (s *Service) authorize(ctx context.Context, reads *historyReadSet, origin l
 	if err != nil {
 		return nil, err
 	}
-	if len(targets) == 0 || chain[0].region.Kind == "folder" || chain[0].region.Kind == "web" || chain[0].region.Kind == "search" || chain[0].region.Kind == "command" {
+	if len(targets) == 0 || chain[0].region.Kind == "folder" || chain[0].region.Kind == "web" || chain[0].region.Kind == "search" || chain[0].region.Kind == "command" || chain[0].region.Kind == "service" {
 		return nil, ErrDenied
 	}
 	request := authorityRequest{grant: grant, origin: bindingOf(origin), operation: operation, dataClass: resourceClass(targets[0].Kind), targets: targets, recipients: recipients, bytes: size, task: chain[0].task}

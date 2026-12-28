@@ -9,7 +9,7 @@ import (
 )
 
 // The accepted effect binds both envelopes and the command's ID and digest
-// (decodeFolderFamily, decodeCommandFamily). Keep just that metadata, not
+// (folder, sandbox and online families). Keep just that metadata, not
 // either record or the file, manifest, request or output objects. The index
 // back into the selector gives a constant-time join even for a long-ago
 // restore. The directory owns these immutable bytes, not the Reader.
@@ -80,6 +80,13 @@ func (h *historyIndex) fileCommand(seq, through uint64) (commandMatch, bool) {
 	var command ledger.RuntimeCommandRequested
 	var err error
 	switch f.typ {
+	case ledger.TypeRuntimeOnlineServiceChanged, ledger.TypeRuntimeOnlineActionRequested, ledger.TypeRuntimeOnlineActionEnded:
+		v, err := decodeOnlineEffect(f.typ, f.payload)
+		if err != nil || v.CommandID != row.link {
+			return commandMatch{}, false
+		}
+		cmd := ledger.Command{CommandID: v.CommandID, SubmissionSHA256: v.SubmissionSHA256}
+		return commandMatch{found: true, command: cmd, online: &onlineGroup{seq, f.typ, cmd, v.Submission}}, true
 	case ledger.TypeRuntimeFolderChangeIntended:
 		folder, err = ledger.DecodeRuntimeFolderChangeIntended(f.payload)
 	case ledger.TypeRuntimeFolderChangeResult:
@@ -122,7 +129,8 @@ func (h *historyIndex) fileProgress(ctx context.Context, key directoryKey, after
 		m, ok := h.fileCommand(row.sequence, through)
 		if !ok || ctx.Err() != nil ||
 			key.kind == directoryFolderResult && (m.folder == nil || row.linkSequence != after) ||
-			key.kind == directoryCommandProgress && m.sandbox == nil {
+			key.kind == directoryCommandProgress && m.sandbox == nil ||
+			key.kind == directoryOnlineEnd && (m.online == nil || m.online.typ != ledger.TypeRuntimeOnlineActionEnded || m.online.end().RequestSequence != int64(after)) {
 			return nil, false
 		}
 		matches = append(matches, m)

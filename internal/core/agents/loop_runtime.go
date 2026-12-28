@@ -127,6 +127,9 @@ func (s *Service) EnableTurnLoop(ctx context.Context, ws *workspace.Service, opt
 	if err := s.refreshLocked(ctx, &historyReadSet{}, s.store.Durable()); err != nil {
 		return err
 	}
+	if s.loop == nil && !s.onlineStartupReady() {
+		return ErrRecoveryPending
+	}
 	copy := LoopOptions{Contexts: slices.Clone(options.Contexts)}
 	var settings map[Binding]LoopContextSettings
 	validate := func() error {

@@ -239,7 +239,7 @@ func (s *Service) withLoopContent(credential uuid.UUID, bodies []loopContent, pu
 			if body.text {
 				content = modelJSON(string(body.raw))
 			}
-			if len(key) != 0 && (bytes.Contains(body.raw, key) || paidContainsSecret(content, key)) {
+			if len(key) != 0 && (bytes.Contains(body.raw, key) || paidContainsSecret(content, key)) || s.serviceEcho(content) {
 				return ErrInvalid
 			}
 		}

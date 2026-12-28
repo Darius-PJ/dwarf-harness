@@ -239,6 +239,9 @@ func (c *Composition) RecoverLoops(ctx context.Context) *Failure {
 	if c.stage != 4 {
 		return c.failure("turn recovery", agents.ErrInvalid)
 	}
+	if err := c.Service.RecoverOnlineActions(ctx); err != nil {
+		return c.failure("online action recovery", err)
+	}
 	fmt.Fprintf(c.Output, "[terminal] colony opened: %d integrity issues, %d pending paid attempts, %d unresumable turns\n", len(c.Report.Issues), len(c.Report.PendingPaid), len(c.Report.PendingLoops))
 	for _, pending := range c.Report.PendingLoops {
 		if pending.ToolID != (uuid.UUID{}) {
@@ -364,6 +367,9 @@ func (c *Composition) BindCredentials(ctx context.Context) *Failure {
 			}
 		}
 		c.Bound = append(c.Bound, binding)
+	}
+	if err := c.Service.BindOnlineServices(ctx); err != nil {
+		return c.failure("online credential binding", err)
 	}
 	c.stage = 7
 	return nil

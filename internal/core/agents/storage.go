@@ -42,19 +42,23 @@ func (s privateScope) publishObject(data []byte) (digest ledger.Digest, err erro
 	if err := s.ensureObjects(); err != nil {
 		return ledger.Digest{}, err
 	}
-	temp, digest, err := writePrivateTemp(s.objects(), data)
+	return publishBoundedObject(s.objects(), data, maxObjectBytes)
+}
+
+func publishBoundedObject(dir string, data []byte, limit int64) (digest ledger.Digest, err error) {
+	temp, digest, err := writeBoundedTemp(dir, data, limit)
 	if err != nil {
 		return ledger.Digest{}, err
 	}
 	defer func() { err = errors.Join(err, removePrivateTemp(temp)) }()
-	target := filepath.Join(s.objects(), digest.String())
+	target := filepath.Join(dir, digest.String())
 	info, statErr := regularEntry(target)
 	switch {
 	case statErr == nil:
 		if info.Size() != int64(len(data)) {
 			return ledger.Digest{}, fmt.Errorf("%w: size at %s", ErrIntegrity, target)
 		}
-		actual, _, err := hashPrivateFile(target)
+		actual, _, err := hashBoundedFile(target, limit)
 		if err != nil {
 			return ledger.Digest{}, err
 		}
@@ -62,7 +66,7 @@ func (s privateScope) publishObject(data []byte) (digest ledger.Digest, err erro
 			return ledger.Digest{}, fmt.Errorf("%w: digest at %s", ErrIntegrity, target)
 		}
 		// A prior failed directory flush may have left this verified object.
-		return digest, durable.SyncDir(s.objects())
+		return digest, durable.SyncDir(dir)
 	case !errors.Is(statErr, os.ErrNotExist):
 		return ledger.Digest{}, statErr
 	default:
@@ -75,7 +79,11 @@ func (s privateScope) publishObject(data []byte) (digest ledger.Digest, err erro
 // writePrivateTemp hashes while writing, flushes data, then closes the file.
 // A successful return transfers cleanup of the temporary path to the caller.
 func writePrivateTemp(dir string, data []byte) (string, ledger.Digest, error) {
-	if len(data) > maxObjectBytes {
+	return writeBoundedTemp(dir, data, maxObjectBytes)
+}
+
+func writeBoundedTemp(dir string, data []byte, limit int64) (string, ledger.Digest, error) {
+	if int64(len(data)) > limit {
 		return "", ledger.Digest{}, ErrTooLarge
 	}
 	f, err := os.CreateTemp(dir, ".private-*")
@@ -107,14 +115,18 @@ func removePrivateTemp(path string) error {
 // hashPrivateFile bounds both work and allocation when an on-disk file has been
 // changed externally. Callers must first check its owned ancestors and entry.
 func hashPrivateFile(path string) (ledger.Digest, int64, error) {
+	return hashBoundedFile(path, maxObjectBytes)
+}
+
+func hashBoundedFile(path string, limit int64) (ledger.Digest, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return ledger.Digest{}, 0, err
 	}
 	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(f, maxObjectBytes+1))
+	n, err := io.Copy(h, io.LimitReader(f, limit+1))
 	err = errors.Join(err, f.Close())
-	if n > maxObjectBytes {
+	if n > limit {
 		err = errors.Join(err, ErrTooLarge)
 	}
 	if err != nil {

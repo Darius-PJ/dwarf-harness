@@ -16,10 +16,11 @@ var errTextCapture = errors.New("text capture refused")
 // prefix prevents a literal match split over any number of decoded callbacks
 // from reaching a view before its last byte makes the match detectable.
 type pinnedTextGate struct {
-	value   []byte
-	pending []byte
-	observe TextObserver
-	failed  bool
+	services *Service
+	value    []byte
+	pending  []byte
+	observe  TextObserver
+	failed   bool
 }
 
 func (g *pinnedTextGate) text(text string) error {
@@ -27,17 +28,25 @@ func (g *pinnedTextGate) text(text string) error {
 		return errTextCapture
 	}
 	g.pending = append(g.pending, text...)
-	if len(g.value) != 0 && bytes.Contains(g.pending, g.value) {
+	keep := 0
+	match := func(value []byte) bool {
+		if len(value) != 0 && bytes.Contains(g.pending, value) {
+			return true
+		}
+		n := min(len(g.pending), len(value)-1)
+		for n > keep && !bytes.Equal(g.pending[len(g.pending)-n:], value[:n]) {
+			n--
+		}
+		keep = max(n, keep)
+		return false
+	}
+	if match(g.value) || g.services != nil && g.services.containsCredential(false, match) {
 		g.failed = true
 		clear(g.pending)
 		g.pending = nil
 		return errTextCapture
 	}
-	keep := min(len(g.pending), len(g.value)-1)
-	for keep > 0 && !bytes.Equal(g.pending[len(g.pending)-keep:], g.value[:keep]) {
-		keep--
-	}
-	cut := len(g.pending) - max(keep, 0)
+	cut := len(g.pending) - keep
 	for cut > 0 && cut < len(g.pending) && !utf8.RuneStart(g.pending[cut]) {
 		cut--
 	}

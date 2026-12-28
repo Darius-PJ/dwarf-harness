@@ -24,13 +24,14 @@ import (
 // Web carries only a closed cause, canonical site and optional HTTP status.
 // Renderable distinguishes a schema error from arguments unsafe to replay.
 type modelToolCorrection struct {
-	Code       string          `json:"code"`
-	Field      string          `json:"field,omitempty"`
-	Allowed    string          `json:"allowed,omitempty"`
-	Folder     *folderFailure  `json:"folder,omitempty"`
-	Web        *webFailure     `json:"web,omitempty"`
-	Command    *commandFailure `json:"command,omitempty"`
-	Renderable bool            `json:"-"`
+	Code        string          `json:"code"`
+	Field       string          `json:"field,omitempty"`
+	Allowed     string          `json:"allowed,omitempty"`
+	Folder      *folderFailure  `json:"folder,omitempty"`
+	Web         *webFailure     `json:"web,omitempty"`
+	Command     *commandFailure `json:"command,omitempty"`
+	OnlineCause string          `json:"service_cause,omitempty"`
+	Renderable  bool            `json:"-"`
 }
 
 func (c *modelToolCorrection) JSON() json.RawMessage {
@@ -127,6 +128,15 @@ func normalizeModelTool(name string, raw []byte, origin ledger.Binding, maxArgum
 	}
 	out.Schema, out.ToolName, out.OperationSchema, out.Operation = 1, name, 1, leaf.operation
 	out.Target, out.Arguments = target, modelCanonical(schema, args)
+	if leaf.operation == "service.call" || leaf.operation == "service.inspect" {
+		a, correction := normalizeOnline(out.Arguments, leaf.operation == "service.call")
+		if correction != nil {
+			return modelToolInvocation{}, correction
+		}
+		if leaf.operation == "service.call" {
+			out.Operation = "service." + a.Kind
+		}
+	}
 	// Resource.MarshalJSON checks the frozen target grammar before hashing.
 	if target != nil {
 		if _, err := target.MarshalJSON(); err != nil {

@@ -17,7 +17,6 @@ import (
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
-	"github.com/Darius-PJ/dwarf-harness/internal/core/credentials"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/inspection"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/validation"
@@ -29,7 +28,7 @@ import (
 // Secret borrow. Revoked/released versions and never-held secrets are not known.
 func (s *Service) InspectionVeto(class inspection.ContentClass, body []byte) inspection.VetoResult {
 	s.mu.Lock()
-	var secrets []*credentials.Secret
+	secrets := s.serviceSecretsLocked()
 	if s.paid != nil {
 		for _, secret := range s.paid.secrets {
 			secrets = append(secrets, secret)
@@ -163,7 +162,7 @@ func (s *Service) InspectionToolNotice(ctx context.Context, sequence, through in
 	case session.FolderNotice:
 		v.FolderPath = "" // Historical label only, never the root path.
 		notice = v
-	case session.WebNotice, session.WebSearched, session.CommandNotice:
+	case session.WebNotice, session.WebSearched, session.CommandNotice, session.OnlineNotice:
 	default:
 		return nil
 	}
@@ -186,6 +185,29 @@ func (s *Service) ReadInspectionObject(ctx context.Context, source ledger.Record
 	}
 	var ref ledger.ObjectRef
 	switch source.Type {
+	case ledger.TypeRuntimeOnlineActionEnded:
+		// Unlike per-context tool objects this namespace also holds private
+		// catalogues. Accept only the response selected by this exact receipt.
+		actual, found, err := s.sourceRecord(ctx, nil, int64(source.Seq), s.store.Durable())
+		if err != nil {
+			return nil, err
+		}
+		if !found || actual.Type != source.Type || !bytes.Equal(actual.Payload, source.Payload) {
+			return nil, ErrInvalid
+		}
+		p, err := ledger.DecodeRuntimeOnlineActionEnded(source.Payload)
+		if err != nil || artifact != "result" || p.Submission.Origin != (ledger.Origin{AgentID: source.AgentID, SessionID: source.ExecutionSessionID, ContextID: source.ContextID}) || p.Submission.TurnID != source.TurnID {
+			return nil, ErrInvalid
+		}
+		end := p.Submission.Arguments.(ledger.OnlineEndArguments)
+		if end.ResponseObject == nil {
+			return nil, ErrUnavailable
+		}
+		raw, err := s.readOnline(*end.ResponseObject)
+		if err == nil && s.InspectionVeto(inspection.JSON, raw) != inspection.Clean {
+			return nil, ErrDenied
+		}
+		return raw, err
 	case ledger.TypeRuntimeToolStarted:
 		p, err := ledger.DecodeRuntimeToolStarted(source.Payload)
 		if err != nil {

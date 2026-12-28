@@ -69,6 +69,7 @@ type loopInvocation struct {
 	search           *loopWebSearch
 	searchCounted    bool
 	command          ledger.CommandRunArguments
+	online           *onlineInvocation
 	correction       *modelToolCorrection
 	rawSHA256        ledger.Digest
 	started          *loopGroup
