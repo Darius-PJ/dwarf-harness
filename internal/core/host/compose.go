@@ -329,6 +329,13 @@ func (c *Composition) BindCredentials(ctx context.Context) *Failure {
 	}
 	for _, b := range c.Settings.CredentialBindings {
 		var origin agents.Binding
+		// A managed search-only account may have no model context. Use the
+		// lowest context ID (LoadConfiguration order) as the owner command's
+		// origin in that case, not as a source of credential authority.
+		if c.managed && len(c.Settings.Contexts) > 0 {
+			first := c.Settings.Contexts[0]
+			origin = agents.Binding{AgentID: first.AgentID, ContextID: first.ContextID}
+		}
 		for _, setting := range c.Settings.Contexts {
 			if setting.CredentialScopeID == b.ScopeID {
 				origin = agents.Binding{AgentID: setting.AgentID, ContextID: setting.ContextID}

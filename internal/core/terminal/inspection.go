@@ -523,6 +523,9 @@ func renderTimelineRow(row launcher.TimelineRow) string {
 	if row.Web != nil {
 		line = strings.TrimSuffix(line, "\n") + " web.refused " + toolsLogList(row.Web) + "\n"
 	}
+	if row.Searched != nil {
+		line = strings.TrimSuffix(line, "\n") + " web.searched " + toolsLogList(row.Searched) + "\n"
+	}
 	return line
 }
 
@@ -568,7 +571,11 @@ func timelineFields(row launcher.TimelineRow, format Format, advice func(string)
 	if p := row.Spend; p != nil {
 		text := fmt.Sprintf("kind=%s currency=USD settled_micros=%s held_micros=%s attempts=%d", p.Kind, p.SettledMicros, p.HeldMicros, p.Attempts)
 		if p.Kind != "total" {
-			text += fmt.Sprintf(" agent=%s provider=%s admission_day=%s", row.AgentID, p.Provider, p.Day)
+			provider := p.Provider
+			if p.Purpose == "search" {
+				provider += " (search)"
+			}
+			text += fmt.Sprintf(" agent=%s provider=%s admission_day=%s", row.AgentID, provider, p.Day)
 		}
 		if p.Kind == "hold" || p.Kind == "unresolved" {
 			text += fmt.Sprintf(" attempt=%s state=%s admission_utc_ns=%d", row.AttemptID, row.Status, p.AdmissionUTCNS)
@@ -582,6 +589,10 @@ func timelineFields(row launcher.TimelineRow, format Format, advice func(string)
 		return render("", "tasks", fmt.Sprintf("task=%s version=%d state=%s readiness=%s reason=%s assignment=%s generation=%d agent=%s context=%s sequence=%d", p.TaskID, p.Version, row.Status, p.Readiness, row.Reason, p.AssignmentID, p.Generation, row.AgentID, row.ContextID, row.Sequence))
 	}
 	if row.Cause != nil {
+		if row.Searched != nil || row.Web != nil && strings.HasPrefix(row.Web.Cause.Code, "search_") ||
+			row.Operation == "web.search" && row.Cause.Code == "busy" {
+			return render("", "cause", causeFields(row))
+		}
 		return renderInspectionCause(row, "unavailable")
 	}
 	id := func(value uuid.UUID) string {
@@ -676,7 +687,7 @@ func (r *runner) inspectHelp() {
 		cause = "/cause repeats the last refusal this view printed; " + cause
 	}
 	help(cause)
-	help(`/spend [{"agent_id":"UUID|all","from":"TIME","until":"TIME"}] defaults to every agent and the whole history; USD microdollars group by origin agent, sealed provider and UTC admission day; later results through the fixed height update that admission bucket; holds are listed apart`)
+	help(`/spend [{"agent_id":"UUID|all","from":"TIME","until":"TIME"}] defaults to every agent and the whole history; USD microdollars group by origin agent, sealed provider, purpose and UTC admission day; later results through the fixed height update that admission bucket; holds are listed apart`)
 	help("spend follows Core exactly: unresolved held attempts keep their full maximum; an unsupported correction preserves established cost and the existing hold state; unknown attempts are shown even without a hold; at most 8192 selected attempts, otherwise shorten the range; totals appear only after the scan finishes")
 	help(`/tasks [{"agent_id":"UUID"}] uses the selected agent and the unchanged owner evaluator; /more stays at the same head; task_facts_stale means run /tasks again; /service and /outages keep their meanings`)
 	help("/storage is a live read-only inventory: depth 12, 4096 entries, no links followed, no live run opened; incomplete bytes are a lower bound; paths require diagnostic mode; fallback counts are host-local, not durable")

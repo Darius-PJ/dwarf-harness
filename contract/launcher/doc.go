@@ -205,7 +205,7 @@
 // no receipt while the connection could still submit, not_applied otherwise.
 //
 // tools.change takes give or take and read, change, checks, tasks, finish,
-// web, commands, folder_read or folder_change. Only the first three take a project. Folder
+// web, search, commands, folder_read or folder_change. Only the first three take a project. Folder
 // rights take a path selector, omitted to take that right in every folder.
 // The recorded identity and name are owner data in tools.list and tools.change.
 // For web, Core parses the typed site. A selector of {all:true} means all
@@ -214,6 +214,10 @@
 // right. site_invalid may suggest a canonical site, never the page address.
 // List rows give either site or all_public. Changes report sites_left and
 // all_public_held (on a site take, whether public access still covers it).
+// A search give may select a model; Core chooses the route. It returns
+// provider, model, hold_micros, fee_micros and web coverage on a new give.
+// search_route_missing, search_route_choice (with candidate models) and
+// search_route_held change nothing. List rows name the provider and model.
 // Only given and taken write receipts.
 // A replay identifies the original effect, not current coverage or a new
 // report of stopped checks. A lost reply is checked with tools.list.
@@ -232,6 +236,10 @@
 // web.refused replaces the generic result with a validated cause, an optional
 // site and an optional HTTP status. Timeline and cause rows may carry the
 // same notice. No page path, query or response text is projected here.
+// On web.search, web.searched gives counts and up to three withheld origins;
+// web.refused distinguishes unsent, charged and unresolved searches with
+// sent, refusal and needed_micros. Inspection carries the same notices.
+// Search groups and individual holds in inspect.spend have purpose search.
 //
 // folder.finished carries FolderNotice instead of the generic tool result
 // when its objects are readable. Timeline and cause rows may carry the same
@@ -344,6 +352,7 @@
 //	command.started               CommandNotice                 full
 //	command.finished              CommandNotice                 full
 //	web.refused                   WebNotice                     full
+//	web.searched                  WebSearched                   full
 //	tool.output                   ObjectRef                     full
 //	usage                         runtime.paid_result v1        full
 //	turn.finished/cancelled/failed runtime.turn_result v1        full

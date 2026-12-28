@@ -885,7 +885,7 @@ func wireResult(v any) (any, error) {
 }
 
 func wireWebNotice(v session.WebNotice) launcher.WebNotice {
-	return launcher.WebNotice{ToolID: v.ToolID, Outcome: v.Outcome, Cause: launcher.WebCause{Code: v.Cause.Code, Site: v.Cause.Site, HTTPStatus: v.Cause.HTTPStatus}}
+	return launcher.WebNotice{ToolID: v.ToolID, Outcome: v.Outcome, Cause: launcher.WebCause(v.Cause)}
 }
 
 func wireEvent(e session.Event) (any, error) {
@@ -910,6 +910,8 @@ func wireEvent(e session.Event) (any, error) {
 		return wireFolderNotice(v), nil
 	case session.WebNotice:
 		return wireWebNotice(v), nil
+	case session.WebSearched:
+		return launcher.WebSearched(v), nil
 	case session.ChecksNotice:
 		return launcher.ChecksNotice{ToolID: v.ToolID, Outcome: v.Outcome, ResourceState: v.ResourceState, Cause: launcher.ChecksCause(v.Cause)}, nil
 	case session.ValidationView:

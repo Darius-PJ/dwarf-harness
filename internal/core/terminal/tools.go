@@ -22,7 +22,7 @@ type ToolOwner interface {
 }
 
 var toolsRightsLine = "Rights: " + strings.Join(launcher.ToolRights(), ", ") + "."
-var toolsUsage = "Use /tools, /tools Agent, /tools give Agent RIGHT [in PROJECT] or /tools take Agent RIGHT [in PROJECT]. " + toolsRightsLine + " Nothing was sent. For a folder: /tools give Agent read folder PATH, or change folder PATH. For web: /tools give Agent web SITE, or web all."
+var toolsUsage = "Use /tools, /tools Agent, /tools give Agent RIGHT [in PROJECT] or /tools take Agent RIGHT [in PROJECT]. " + toolsRightsLine + " Nothing was sent. For a folder: /tools give Agent read folder PATH, or change folder PATH. For web: /tools give Agent web SITE, or web all. For search: /tools give Agent search [using MODEL] or /tools take Agent search."
 
 func parseToolsChange(rest string, fields []string) (launcher.ToolsChange, bool) {
 	var a launcher.ToolsChange
@@ -45,6 +45,13 @@ func parseToolsChange(rest string, fields []string) (launcher.ToolsChange, bool)
 		return a, true
 	}
 	if len(fields) == 3 {
+		return a, true
+	}
+	if a.Right == "search" {
+		if a.Action != "give" || len(fields) != 5 || fields[3] != "using" {
+			return a, false
+		}
+		a.Search = &launcher.SearchSelector{Model: fields[4]}
 		return a, true
 	}
 	if fields[3] == "folder" && (a.Right == "read" || a.Right == "change") {
@@ -320,6 +327,9 @@ func (r *runner) showTools(a launcher.ToolsAgent) {
 			if row.Right == "web" {
 				extra = fmt.Sprintf(" site=%q all_public=%t", row.Site, row.AllPublic)
 			}
+			if row.Right == "search" {
+				extra = fmt.Sprintf(" provider=%q model=%q", row.Provider, row.Model)
+			}
 			r.logMessage(m, lineIDs{}, "tools", fmt.Sprintf("agent=%q agent_id=%s right=%s project=%q workspace_id=%s grant_id=%s context_id=%s target_context_id=%s task_id=%s prefix=%q operations=%q agent_wide=%t derived=%t contexts=%q more_contexts=%d",
 				a.AgentName, a.AgentID, row.Right, row.Project, row.WorkspaceID, row.GrantID, row.ContextID, row.TargetContextID, row.TaskID, row.PathPrefix, strings.Join(row.Operations, ","), row.AgentWide, row.Derived, toolsLogList(row.Contexts), row.MoreContexts)+extra)
 			continue
@@ -347,6 +357,8 @@ func (r *runner) showTools(a launcher.ToolsAgent) {
 				site = "all public websites"
 			}
 			fmt.Fprintf(&block, "\nweb   %s   %s", site, coverage)
+		} else if row.Right == "search" {
+			fmt.Fprintf(&block, "\nsearch   %s / %s   %s", escape(row.Provider), escape(row.Model), coverage)
 		} else if row.Right == "commands" {
 			fmt.Fprintf(&block, "\ncommands   sandboxed, no network   %s", coverage)
 		} else {
@@ -365,6 +377,15 @@ func (r *runner) showTools(a launcher.ToolsAgent) {
 		other = "none"
 	}
 	r.report(m, block.String()+"\nset up separately: "+escape(other))
+}
+
+func searchWarning(a string, v launcher.ToolsChangeResult) string {
+	text := fmt.Sprintf("Each search sends the provider the query %[1]s writes and the names of %[1]s's listed public sites; a query can carry anything %[1]s can read. Result addresses are kept to %[1]s's sites. Summaries are written by the provider's model, and Core cannot check which pages they draw on. A search holds up to %[2]s while it runs and costs %[3]s plus the model's tokens, inside the limits already set.",
+		a, money(fmt.Sprint(v.HoldMicros)), money(fmt.Sprint(v.FeeMicros)))
+	if v.SitesLeft == 0 && !v.AllPublicHeld {
+		text += "\n" + a + " has no listed website yet, so a search finds nothing: /tools give " + a + " web SITE"
+	}
+	return text
 }
 
 func commandGrant(a string) string {
@@ -395,6 +416,12 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 		}
 		if v.Right == "web" {
 			extra = fmt.Sprintf(" site=%q all=%t suggested_site=%q all_public_held=%t sites_left=%d", v.Site, request.Web != nil && request.Web.All, v.SuggestedSite, v.AllPublicHeld, v.SitesLeft)
+		}
+		if v.Right == "search" {
+			extra = fmt.Sprintf(" provider=%q model=%q candidates=%q hold_micros=%d fee_micros=%d", v.Provider, v.Model, toolsLogList(v.Candidates), v.HoldMicros, v.FeeMicros)
+			if v.Outcome == "given" && !v.Replayed {
+				extra += " " + searchWarning(escape(v.AgentName), v)
+			}
 		}
 		if v.FolderReason != "" {
 			extra += " reason=" + v.FolderReason
@@ -436,6 +463,9 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 	switch v.Outcome {
 	case "given":
 		text = "Given " + right + "."
+		if v.Right == "search" {
+			text = "Given search through " + escape(v.Provider) + " / " + escape(v.Model) + "."
+		}
 		if v.Right == "commands" {
 			text = commandGrant(a)
 		}
@@ -459,6 +489,9 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 			text += " "
 		}
 		text += fmt.Sprintf("It covers %s, and contexts created later. It is offered from the agent's next turn. Capacity and spending limits are unchanged.", contexts)
+		if v.Right == "search" {
+			text += "\n" + searchWarning(a, v)
+		}
 		if v.Site != "" && v.AllPublicHeld {
 			text += " " + a + " may already read all public websites; this site stays listed if that is taken away."
 		}
@@ -503,6 +536,15 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 		if request.Folder != nil {
 			text += " /tools " + a + " shows each folder's path as recorded; use that spelling."
 		}
+	case "search_route_missing":
+		r.report(m, "No search profile is installed, so nothing changed. Search runs on your OpenAI account through a route of its own. Stop the host, then: dwarf-harness --colony-dir C route set --context AGENT/CONTEXT --input search-route.json --review-out search-route.review.json, with a context that uses that account. The README's search section describes the file.")
+		return
+	case "search_route_choice":
+		r.report(m, "Several search profiles are installed: "+escape(strings.Join(v.Candidates, ", "))+". Choose one: /tools give "+a+" search using MODEL. Nothing changed.")
+		return
+	case "search_route_held":
+		r.report(m, a+" already searches through "+escape(v.Provider)+" / "+escape(v.Model)+". To change it: /tools take "+a+" search, then give again. Nothing changed.")
+		return
 	case "site_invalid":
 		text = "That isn't a site. A site is http:// or https://, a host name or address, and an optional port, for example https://example.org. Nothing changed."
 		if v.SuggestedSite != "" {
@@ -540,7 +582,12 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 		}
 	}
 	if v.ColonyUpgraded {
-		text += " This change upgraded the colony: older versions of dwarf-harness will no longer open it, but nothing in the colony is lost."
+		if v.Right == "search" {
+			text += "\n"
+		} else {
+			text += " "
+		}
+		text += "This change upgraded the colony: older versions of dwarf-harness will no longer open it, but nothing in the colony is lost."
 	}
 	r.report(m, a+": "+text)
 }

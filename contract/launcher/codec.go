@@ -458,13 +458,15 @@ func validateValue(value any) error {
 		}
 	case ToolsRight:
 		if !toolRight(p.Right) || len(p.Operations) == 0 || isFolderRight(p.Right) != (p.Folder != nil) ||
-			(p.Folder != nil || p.Right == "web" || p.Right == "commands") && (p.Project != "" || p.WorkspaceID != (uuid.UUID{})) ||
+			(p.Folder != nil || p.Right == "web" || p.Right == "commands" || p.Right == "search") && (p.Project != "" || p.WorkspaceID != (uuid.UUID{})) ||
+			(p.Right == "search") != (p.Provider != "") || (p.Provider == "") != (p.Model == "") ||
 			(p.Right == "web") != (p.Site != "" || p.AllPublic) || p.AllPublic && p.Site != "" {
 			return ErrProtocol
 		}
 	case ToolsChange:
 		if p.Agent == "" || p.Action != "give" && p.Action != "take" || !toolRight(p.Right) ||
-			p.Project != "" && (p.Right == "tasks" || p.Right == "finish" || p.Right == "web" || p.Right == "commands" || isFolderRight(p.Right)) ||
+			p.Project != "" && (p.Right == "tasks" || p.Right == "finish" || p.Right == "web" || p.Right == "commands" || p.Right == "search" || isFolderRight(p.Right)) ||
+			p.Search != nil && (p.Right != "search" || p.Action != "give") ||
 			p.Web != nil && (p.Right != "web" || p.Web.All && p.Web.Site != "") ||
 			p.AllWebsitesConfirmed && (p.Action != "give" || p.Web == nil || !p.Web.All) ||
 			p.Folder != nil && (!isFolderRight(p.Right) || p.Folder.Path == "") ||
@@ -472,10 +474,15 @@ func validateValue(value any) error {
 			return ErrProtocol
 		}
 	case ToolsChangeResult:
-		if !toolRight(p.Right) || !slices.Contains([]string{"given", "taken", "already_held", "not_held", "agent_unknown", "project_required", "project_unknown", "grant_spans_projects", "grant_limit", "too_many_grants", "folder_path_invalid", "folder_not_allowed", "confirmation_required", "site_invalid"}, p.Outcome) ||
+		if !toolRight(p.Right) || !slices.Contains([]string{"given", "taken", "already_held", "not_held", "agent_unknown", "project_required", "project_unknown", "grant_spans_projects", "grant_limit", "too_many_grants", "folder_path_invalid", "folder_not_allowed", "confirmation_required", "site_invalid", "search_route_missing", "search_route_choice", "search_route_held"}, p.Outcome) ||
 			p.SitesLeft < 0 || p.SuggestedSite != "" && p.Outcome != "site_invalid" ||
-			p.Right != "web" && (p.Site != "" || p.AllPublicHeld || p.SitesLeft != 0 || p.Outcome == "site_invalid" || p.Outcome == "confirmation_required") ||
-			(p.Right == "web" || p.Right == "commands") && (p.Project != "" || p.WorkspaceID != (uuid.UUID{})) ||
+			p.Right != "web" && (p.Site != "" || p.Outcome == "site_invalid" || p.Outcome == "confirmation_required") ||
+			p.Right != "search" && p.Right != "web" && (p.AllPublicHeld || p.SitesLeft != 0) ||
+			(p.Right == "web" || p.Right == "commands" || p.Right == "search") && (p.Project != "" || p.WorkspaceID != (uuid.UUID{})) ||
+			p.Right != "search" && (strings.HasPrefix(p.Outcome, "search_") || p.Provider != "" || p.Model != "" || p.HoldMicros != 0 || p.FeeMicros != 0) ||
+			(p.Outcome == "search_route_choice") != (len(p.Candidates) > 0) || slices.Contains(p.Candidates, "") ||
+			(p.Provider == "") != (p.Model == "") || p.FeeMicros < 0 || p.HoldMicros < p.FeeMicros ||
+			p.Right == "search" && (p.Outcome == "given" && !p.Replayed || p.Outcome == "search_route_held") && p.Model == "" ||
 			p.CommandStopped && (p.Outcome != "taken" || p.Replayed) ||
 			(p.Outcome == "folder_not_allowed") != (p.FolderReason != "") ||
 			!slices.Contains([]string{"", "protected", "unsupported"}, p.FolderReason) ||
@@ -552,9 +559,21 @@ func validateValue(value any) error {
 			!slices.Contains([]string{"removed", "pending", "retained"}, p.Cleanup) {
 			return ErrProtocol
 		}
+	case WebSearched:
+		if p.Results < 0 || p.Results > 5 || p.Withheld < 0 || p.Withheld > 5-p.Results ||
+			len(p.WithheldSites) > 3 || len(p.WithheldSites) > p.Withheld || slices.Contains(p.WithheldSites, "") {
+			return ErrProtocol
+		}
 	case WebNotice:
 		c := p.Cause
-		if (c.Code == "web_http_status") != (c.HTTPStatus != nil) ||
+		if strings.HasPrefix(c.Code, "search_") {
+			if !validSearchRefusal(p) {
+				return ErrProtocol
+			}
+			break
+		}
+		if c.Sent || c.Refusal != "" || c.NeededMicros != nil ||
+			(c.Code == "web_http_status") != (c.HTTPStatus != nil) ||
 			c.HTTPStatus != nil && (*c.HTTPStatus < 0 || *c.HTTPStatus > 999) ||
 			(c.Site == "") != (c.Code == "web_right_taken" || c.Code == "web_stopped") {
 			return ErrProtocol
@@ -762,10 +781,36 @@ func validateValue(value any) error {
 	return nil
 }
 
+func validSearchRefusal(p WebNotice) bool {
+	c := p.Cause
+	if c.Site != "" || c.HTTPStatus != nil || c.NeededMicros != nil && *c.NeededMicros < 0 ||
+		(c.Code == "search_money" || c.Code == "search_unresolved") != (c.NeededMicros != nil) ||
+		c.Code != "search_money" && c.Refusal != "" {
+		return false
+	}
+	switch c.Code {
+	case "search_no_sites", "search_site_limit":
+		return !c.Sent && p.Outcome == "denied"
+	case "search_route_unavailable":
+		return !c.Sent && p.Outcome == "unavailable"
+	case "search_money":
+		return !c.Sent && p.Outcome == "denied" && slices.Contains([]string{"budget_exposure", "spend_ceiling_missing", "spend_disabled", "paid_violation", "limit_used"}, c.Refusal)
+	case "search_answer_invalid":
+		return c.Sent && p.Outcome == "unavailable"
+	case "search_unresolved":
+		return c.Sent && p.Outcome == "unknown_effect"
+	case "search_right_taken":
+		return p.Outcome == "denied"
+	case "search_stopped":
+		return p.Outcome == "unavailable"
+	}
+	return false
+}
+
 // ToolRights returns the standalone right words, in display order.
 // The terminal spells folder rights as "read folder" and "change folder".
 func ToolRights() []string {
-	return []string{"read", "change", "checks", "tasks", "finish", "web", "commands"}
+	return []string{"read", "change", "checks", "tasks", "finish", "web", "search", "commands"}
 }
 
 func toolRight(right string) bool {
@@ -823,6 +868,8 @@ func eventDataType(kind string) (reflect.Type, string) {
 		return reflect.TypeFor[FolderNotice](), ""
 	case "web.refused":
 		return reflect.TypeFor[WebNotice](), ""
+	case "web.searched":
+		return reflect.TypeFor[WebSearched](), ""
 	case "checks.check_finished", "checks.ended", "checks.refused":
 		return reflect.TypeFor[ChecksNotice](), ""
 	case "tool.output":

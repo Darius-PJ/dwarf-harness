@@ -40,6 +40,30 @@ func commandRefusalText(agent, reason, dir string) string {
 func webText(agent string, c launcher.WebCause) string {
 	site := escape(c.Site)
 	switch c.Code {
+	case "search_no_sites":
+		return agent + " has no public website to search; nothing was sent. This computer and sites listed by address can't be searched. To list a site: /tools give " + agent + " web SITE"
+	case "search_site_limit":
+		return agent + " has more than 100 listed sites and a search covers at most 100; nothing was sent. Take some away, or allow all public websites: /tools give " + agent + " web all"
+	case "search_route_unavailable":
+		return agent + "'s search profile can't be used now: it is switched off or expired, or its key isn't loaded. Nothing was sent. dwarf-harness doctor names the cause; route set refreshes the profile."
+	case "search_money":
+		reason := plainCause(c.Refusal, "", 0, false)
+		if c.Refusal == "limit_used" {
+			reason = "the money limit you set with /continue has too little left."
+		}
+		return agent + "'s search wasn't sent: " + reason + " It needs " + money(fmt.Sprint(*c.NeededMicros)) + " available."
+	case "search_answer_invalid":
+		return "The search provider's answer wasn't in the agreed form, so no result reached " + agent + ". The search was charged; /spend shows it. It wasn't tried again."
+	case "search_unresolved":
+		return agent + "'s search was sent, but its outcome and cost are unknown. " + money(fmt.Sprint(*c.NeededMicros)) + " stays held and " + agent + "'s turn has stopped. /spend shows the hold; /cause shows what is known."
+	case "search_right_taken":
+		text := agent + "'s right to search, or to a site, was taken away during the search, so no result reached " + agent + ". "
+		if c.Sent {
+			return text + "The search had been sent; /spend shows its charge."
+		}
+		return text + "Nothing was sent."
+	case "search_stopped":
+		return agent + "'s search was cut off and won't be restarted. Check /spend for a charge or a hold."
 	case "web_site_unlisted":
 		return agent + " may not read " + site + "; nothing was sent. To allow it: /tools give " + agent + " web " + site
 	case "web_redirect_unlisted":

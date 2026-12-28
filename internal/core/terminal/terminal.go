@@ -2149,6 +2149,13 @@ func (r *runner) event(e session.Event) {
 		r.folderEvent(m, v)
 	case session.WebNotice:
 		r.webEvent(m, v)
+	case session.WebSearched:
+		m = toolMessage(m, r.finishTool(ids, v.ToolID).start, v.ToolID)
+		if r.cfg.Format == Log {
+			r.logMessage(m, ids, "event", "web.searched "+toolsLogList(v))
+		} else {
+			r.report(m, searchText(r.agentName(ids.agent), launcher.WebSearched(v)))
+		}
 	case ledger.TaskBinding:
 		if r.cfg.Format == Plain {
 			r.report(m, r.agentName(ids.agent)+" marked "+r.title(ids)+" done. That is the agent's word, not a check result or a landing.")

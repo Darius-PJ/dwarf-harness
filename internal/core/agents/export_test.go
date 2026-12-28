@@ -36,7 +36,11 @@ type TerminalHostFixture struct {
 
 func NewTerminalHostFixture(t *testing.T, handler http.HandlerFunc, maxLive int64) TerminalHostFixture {
 	t.Helper()
-	f := newTurnFixture(t, "anthropic", handler, nil)
+	return terminalHostFixture(t, newTurnFixture(t, "anthropic", handler, nil), maxLive)
+}
+
+func terminalHostFixture(t *testing.T, f *turnFixture, maxLive int64) TerminalHostFixture {
+	t.Helper()
 	second := f.workSetting(t, 231000, "Catch-up work")
 	f.raiseDispatchBound(t, &f.setting, &second)
 	out := TerminalHostFixture{Root: f.root, ColonyID: f.store.Colony(), Authority: f.service.deps.paidTestAuthority}
@@ -64,6 +68,32 @@ func NewTerminalHostFixture(t *testing.T, handler http.HandlerFunc, maxLive int6
 	if err := f.store.Close(); err != nil {
 		t.Fatal(err)
 	}
+	return out
+}
+
+// NewSearchTerminalFixture leaves all rights to the owner. Each installed
+// search profile uses a separate account from the Anthropic conversation.
+func NewSearchTerminalFixture(t *testing.T, accounts int) TerminalHostFixture {
+	t.Helper()
+	var first sync.Once
+	f := newTurnFixture(t, "anthropic", func(w http.ResponseWriter, r *http.Request) {
+		model, _ := turnRequest(t, r)
+		if r.URL.Path == "/v1/responses" {
+			searchResponse(w, listedAnswer)
+			return
+		}
+		var calls []struct{ ID, Name, Arguments string }
+		first.Do(func() { calls = turnCalls("web_search_v1", searchArgs) })
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, turnAnthropic(model, calls, "search work done"))
+	}, nil)
+	var bindings []terminal.CredentialBinding
+	for range accounts {
+		b := installSearchAccount(t, f)
+		bindings = append(bindings, terminal.CredentialBinding{ScopeID: b.ScopeID, Provider: b.Provider, SourceKind: b.SourceKind, SourceLocator: b.SourceLocator, RevokePreviousVersion: b.CredentialVersion})
+	}
+	out := terminalHostFixture(t, f, 4<<20)
+	out.Settings.CredentialBindings = append(out.Settings.CredentialBindings, bindings...)
 	return out
 }
 

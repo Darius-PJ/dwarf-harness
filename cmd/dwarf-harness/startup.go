@@ -64,22 +64,19 @@ func managedCredentialBindings(ctx context.Context, service *agents.Service, set
 	}
 	used := map[uuid.UUID]bool{}
 	for _, c := range settings.Contexts {
-		if used[c.CredentialScopeID] {
-			continue
-		}
 		used[c.CredentialScopeID] = true
-		latest := -1
-		for i, credential := range snapshot.Credentials {
-			if credential.ScopeID == c.CredentialScopeID && (latest < 0 || credential.Version > snapshot.Credentials[latest].Version) {
-				latest = i
-			}
+	}
+	for _, route := range snapshot.Routes {
+		if route.Enabled && route.Profile.UsageSchema == providers.OpenAISearchSchema {
+			used[route.CredentialScopeID] = true
 		}
-		// An unconfigured scope is a turn refusal, not a reason to fabricate a
-		// binding or prevent the owner from opening the terminal.
-		if latest < 0 {
+	}
+	// The snapshot orders active credentials by scope, then version. Bind
+	// only the latest per used scope; a missing one is a turn refusal.
+	for i, credential := range snapshot.Credentials {
+		if !used[credential.ScopeID] || i+1 < len(snapshot.Credentials) && snapshot.Credentials[i+1].ScopeID == credential.ScopeID {
 			continue
 		}
-		credential := snapshot.Credentials[latest]
 		settings.CredentialBindings = append(settings.CredentialBindings, terminal.CredentialBinding{ScopeID: credential.ScopeID, Provider: credential.Provider, SourceKind: credential.SourceKind, SourceLocator: credential.SourceLocator, RevokePreviousVersion: credential.CredentialVersion})
 	}
 	return settings, nil

@@ -199,6 +199,8 @@ type ToolsCoverage struct {
 	MoreContexts int            `json:"more_contexts"`
 }
 type ToolsRight struct {
+	Provider        string       `json:"provider,omitempty"`
+	Model           string       `json:"model,omitempty"`
 	Folder          *ToolsFolder `json:"folder,omitempty"`
 	Site            string       `json:"site,omitempty"`
 	AllPublic       bool         `json:"all_public,omitempty"`
@@ -219,9 +221,13 @@ type WebSelector struct {
 	Site string `json:"site,omitempty"`
 	All  bool   `json:"all,omitempty"`
 }
+type SearchSelector struct {
+	Model string `json:"model,omitempty"`
+}
 type ToolsChange struct {
 	Folder               *FolderSelector `json:"folder,omitempty"`
 	Web                  *WebSelector    `json:"web,omitempty"`
+	Search               *SearchSelector `json:"search,omitempty"`
 	AllWebsitesConfirmed bool            `json:"all_websites_confirmed,omitempty"`
 	Agent                string          `json:"agent"`
 	Action               string          `json:"action"`
@@ -235,6 +241,11 @@ type ToolsChecksStopped struct {
 	Title       string    `json:"title"`
 }
 type ToolsChangeResult struct {
+	Provider       string               `json:"provider,omitempty"`
+	Model          string               `json:"model,omitempty"`
+	Candidates     []string             `json:"candidates,omitempty"`
+	HoldMicros     int64                `json:"hold_micros,omitempty"`
+	FeeMicros      int64                `json:"fee_micros,omitempty"`
 	Folder         *ToolsFolder         `json:"folder,omitempty"`
 	FolderReason   string               `json:"folder_reason,omitempty"`
 	Site           string               `json:"site,omitempty"`
@@ -656,10 +667,19 @@ type WebNotice struct {
 	Outcome string    `json:"outcome"`
 	Cause   WebCause  `json:"cause"`
 }
+type WebSearched struct {
+	ToolID        uuid.UUID `json:"tool_id"`
+	Results       int       `json:"results"`
+	Withheld      int       `json:"withheld"`
+	WithheldSites []string  `json:"withheld_sites,omitempty"`
+}
 type WebCause struct {
-	Code       string `json:"code"`
-	Site       string `json:"site,omitempty"`
-	HTTPStatus *int   `json:"http_status,omitempty"`
+	Refusal      string `json:"refusal,omitempty"`
+	NeededMicros *int64 `json:"needed_micros,omitempty"`
+	Sent         bool   `json:"sent,omitempty"`
+	Code         string `json:"code"`
+	Site         string `json:"site,omitempty"`
+	HTTPStatus   *int   `json:"http_status,omitempty"`
 }
 type EventPage struct {
 	Events     []Event   `json:"events"`

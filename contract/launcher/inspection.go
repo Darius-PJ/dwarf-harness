@@ -3,6 +3,7 @@ package launcher
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"uuid"
 )
 
@@ -79,6 +80,7 @@ type InspectionTaskCounts struct {
 }
 
 type InspectionSpend struct {
+	Purpose        string `json:"purpose,omitempty"`
 	Kind           string `json:"kind"`
 	Provider       string `json:"provider,omitempty"`
 	Day            string `json:"day,omitempty"`
@@ -181,6 +183,7 @@ type TimelineRow struct {
 	Cause           *InspectionCause   `json:"cause,omitempty"`
 	Folder          *FolderNotice      `json:"folder,omitempty"`
 	Web             *WebNotice         `json:"web,omitempty"`
+	Searched        *WebSearched       `json:"searched,omitempty"`
 	Command         *CommandNotice     `json:"command,omitempty"`
 	Spend           *InspectionSpend   `json:"spend,omitempty"`
 	Task            *InspectionTask    `json:"task,omitempty"`
@@ -241,7 +244,8 @@ func validateInspection(value any) error {
 			return ErrProtocol
 		}
 	case InspectionSpend:
-		if !slices.Contains([]string{"group", "hold", "unresolved", "total"}, p.Kind) || p.Attempts < 0 || p.AdmissionUTCNS < 0 {
+		if !slices.Contains([]string{"group", "hold", "unresolved", "total"}, p.Kind) || p.Attempts < 0 || p.AdmissionUTCNS < 0 ||
+			p.Purpose != "" && (p.Purpose != "search" || p.Kind == "total" || p.Provider != "openai") {
 			return ErrProtocol
 		}
 		for _, amount := range []string{p.SettledMicros, p.HeldMicros} {
@@ -307,8 +311,14 @@ func validateInspection(value any) error {
 			return ErrTooLarge
 		}
 	case TimelineRow:
+		if p.Web != nil && (strings.HasPrefix(p.Web.Cause.Code, "search_") != (p.Operation == "web.search") ||
+			p.Operation == "web.search" && p.Status != p.Web.Outcome) {
+			return ErrProtocol
+		}
 		if p.Folder != nil && (p.Folder.ToolID != p.ToolID || p.Folder.FolderPath != "") ||
 			p.Web != nil && (p.Web.ToolID != p.ToolID || p.Folder != nil || p.Withheld != "" || p.Visibility == "sealed") ||
+			p.Searched != nil && (p.Searched.ToolID != p.ToolID || p.Operation != "web.search" || p.Status != "ok" ||
+				p.Folder != nil || p.Web != nil || p.Command != nil || p.Withheld != "" || p.Visibility == "sealed") ||
 			p.Command != nil && (p.Command.ToolID != p.ToolID || p.Folder != nil || p.Web != nil || p.Withheld != "" || p.Visibility == "sealed") {
 			return ErrProtocol
 		}

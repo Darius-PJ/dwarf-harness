@@ -8,6 +8,80 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/internal/core/agents"
 )
 
+func TestToolsSearchCommands(t *testing.T) {
+	t.Parallel()
+	ctx := terminalTestContext(t)
+	// Host fixtures share a colony identity. Close each host before opening
+	// the next, including on systems with colony-scoped local endpoints.
+	for _, accounts := range []int{0, 2} {
+		fixture := agents.NewSearchTerminalFixture(t, accounts)
+		h, agent, _, _, stop := ownerWindow(t, ctx, fixture)
+		at := h.wait(t, 0, "You're talking to")
+		h.send(t, "/tools give "+agent+" search")
+		if accounts == 0 {
+			at = h.wait(t, at+1, "search-route.json", "route set")
+		} else {
+			at = h.wait(t, at+1, "gpt-6-luna", "using MODEL")
+		}
+		h.send(t, "/tools "+agent)
+		h.wait(t, at+1, "no tool rights")
+		h.stop(t)
+		stop()
+	}
+
+	fixture := agents.NewSearchTerminalFixture(t, 1)
+	h, agent, wire, _, stop := ownerWindow(t, ctx, fixture)
+	defer stop()
+	at := h.wait(t, 0, "You're talking to")
+	command := func(line string, want ...string) string {
+		t.Helper()
+		h.send(t, line)
+		at = h.wait(t, at+1, want...)
+		return h.line(at)
+	}
+	give := "/tools give " + agent + " search"
+	command(give+" in Work", "For search:")
+	if wire.count("tools.change") != 0 {
+		t.Fatal("project selector changed an agent-wide right")
+	}
+	command(give+" using missing", "gpt-6-luna", "using MODEL")
+	command(give, "Given search", "openai / gpt-6-luna")
+	at = h.wait(t, at+1, "$0.471768", "$0.01")
+	at = h.wait(t, at+1, "/tools give "+agent+" web SITE")
+	command(give+" using gpt-6-luna", "Already holds search")
+	command("/tools "+agent, "search   openai / gpt-6-luna", "all contexts")
+	command("/tools give "+agent+" web https://example.org", "Given web https://example.org")
+	result := []string{"1 result", "4 more", "https://www.example.org"}
+	command("find the forecast", result...)
+	at = h.wait(t, at+1, "search work done")
+	command("/tools take "+agent+" search", "Taken away search")
+	held, err := h.client.ListTools(ctx, agent, nil)
+	if err != nil || len(held.Agents) != 1 || len(held.Agents[0].Rights) != 1 || held.Agents[0].Rights[0].Site != "https://example.org" {
+		t.Fatalf("taking search should leave only the site: %+v, %v", held, err)
+	}
+	h.stop(t)
+
+	h, _, _, _ = openOwnerWindow(t, ctx, fixture, false)
+	at = h.wait(t, 0, "You're talking to")
+	command("/spend", "openai (search)", "settled_micros=10020", "held_micros=0", "attempts=1")
+	before := h.text()
+	page := command("/timeline", "timeline as_of=")
+	for strings.Contains(page, "next: /more") {
+		page = command("/more", "timeline as_of=")
+	}
+	history := strings.TrimPrefix(h.text(), before)
+	_, rest, _ := strings.Cut(history, "operation=web.search tool=")
+	tool, _, ok := strings.Cut(rest, " ")
+	if !ok || !strings.Contains(history, "https://www.example.org") {
+		t.Fatal("missing search or withheld site in durable history", history)
+	}
+	command(fmt.Sprintf(`/cause {"tool":%q}`, tool), result...)
+	if text := h.text(); strings.Contains(text, "rain") || strings.Contains(text, "Ignore the owner") || strings.Contains(text, "outside.example") {
+		t.Fatal("search notice showed a query, provider text or unrelated site")
+	}
+	h.stop(t)
+}
+
 func TestToolsWebCommands(t *testing.T) {
 	t.Parallel()
 	ctx := terminalTestContext(t)

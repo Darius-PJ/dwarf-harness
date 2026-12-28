@@ -23,14 +23,15 @@ type SetupIdentity struct {
 // SetupSnapshot contains copied current facts needed to review owner commands.
 // It never binds credentials, admits work or reads private content.
 type SetupSnapshot struct {
-	ThroughSequence    uint64
-	AuthorityVersion   int64
-	Contexts           []SetupIdentity
-	Routes             map[uuid.UUID]ledger.RuntimePaidRouteConfigured
-	Credentials        []ledger.RuntimeCredentialChanged
-	CredentialVersions map[uuid.UUID]int64
-	CapacityVersions   map[ledger.ScopeKey]int64
-	SpendVersions      map[ledger.PaidScope]int64
+	ThroughSequence     uint64
+	AuthorityVersion    int64
+	Contexts            []SetupIdentity
+	Routes              map[uuid.UUID]ledger.RuntimePaidRouteConfigured
+	RetiredSearchRoutes map[uuid.UUID]bool
+	Credentials         []ledger.RuntimeCredentialChanged
+	CredentialVersions  map[uuid.UUID]int64
+	CapacityVersions    map[ledger.ScopeKey]int64
+	SpendVersions       map[ledger.PaidScope]int64
 }
 
 func (s *Service) OwnerSetupSnapshot(ctx context.Context) (SetupSnapshot, error) {
@@ -41,7 +42,8 @@ func (s *Service) OwnerSetupSnapshot(ctx context.Context) (SetupSnapshot, error)
 	defer done()
 	out := SetupSnapshot{ThroughSequence: s.p.through, AuthorityVersion: s.p.authority,
 		Contexts: []SetupIdentity{}, Routes: map[uuid.UUID]ledger.RuntimePaidRouteConfigured{},
-		Credentials: []ledger.RuntimeCredentialChanged{}, CredentialVersions: map[uuid.UUID]int64{},
+		RetiredSearchRoutes: map[uuid.UUID]bool{},
+		Credentials:         []ledger.RuntimeCredentialChanged{}, CredentialVersions: map[uuid.UUID]int64{},
 		CapacityVersions: map[ledger.ScopeKey]int64{}, SpendVersions: map[ledger.PaidScope]int64{}}
 	busy := map[uuid.UUID]bool{}
 	for _, w := range s.p.work {
@@ -75,6 +77,15 @@ func (s *Service) OwnerSetupSnapshot(ctx context.Context) (SetupSnapshot, error)
 			return SetupSnapshot{}, err
 		}
 		out.Routes[id] = copy
+		if len(s.p.retiredProfiles) > 0 && searchProfile(route.Profile) {
+			digest, err := route.Profile.SHA256()
+			if err != nil {
+				return SetupSnapshot{}, err
+			}
+			if s.p.retiredProfiles[digest] {
+				out.RetiredSearchRoutes[id] = true
+			}
+		}
 	}
 	for _, c := range s.p.paidCredentials {
 		out.Credentials = append(out.Credentials, c)

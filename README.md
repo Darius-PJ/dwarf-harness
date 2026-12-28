@@ -55,6 +55,8 @@ DwarfHarness: Help
   /tools give Agent read|change folder PATH   give access to an ordinary folder
   /tools take Agent read|change folder [PATH]   omit PATH to take it in every folder
   /tools give Agent web SITE|all   list one site or ask for all public websites
+  /tools give Agent search [using MODEL]   search the agent's listed sites
+  /tools take Agent search         stop the agent searching the web
   /tools confirm | /tools cancel   answer the all-websites warning in this window
   /tools take Agent web [SITE|all]   omit SITE or all to take every web right
   /tools give|take Agent commands   run programs in a sandbox, without network
@@ -169,6 +171,7 @@ with the host stopped for finer grants.
 - `finish` lets it mark its own submitted tasks as done. That is the agent's
   word, not a review; a review asked for first must still pass.
 - `web` lets it read pages from sites you list, as described below.
+- `search` lets it ask OpenAI to search those sites. It doesn't list any sites.
 - `commands` lets it run programs without network access on a private copy
   of a directory it may read. Don't name a project for this right.
 
@@ -293,6 +296,101 @@ On Windows a site that sends an incomplete certificate chain is refused
 unless Windows already has the missing certificate. Windows may contact
 Microsoft for its own root list. This version can't read HTTPS pages on
 macOS or iOS yet.
+
+### Letting an agent search the web
+
+Search is a separate paid request to OpenAI, even if the agent normally
+uses Anthropic. It needs an OpenAI account, a search profile and permission
+to read the sites to search. Giving `web` alone doesn't turn on search.
+
+**Install the search profile.** Stop the host. Choose a context that uses
+the OpenAI account you want billed. If necessary, use `credential bind`
+to set up that account first. In your private review directory, put the
+dated search profile beside a new file named `search-route.json`. Put
+this in `search-route.json`, replacing `search-profile.json` with the
+profile's filename, not a credential:
+
+```json
+{"enabled":true,"profile_file":"search-profile.json"}
+```
+
+Replace `C` with the colony directory and `Scout/General work` with the
+chosen context. Run the first command, check the account, model, prices,
+sources and expiry in the review, then use the printed review digest in
+place of `REVIEW_SHA256` in the second command:
+
+```text
+dwarf-harness --colony-dir C route set --context "Scout/General work" --input search-route.json --review-out search-route.review.json
+dwarf-harness --colony-dir C route set --apply search-route.review.json --approve REVIEW_SHA256
+dwarf-harness --colony-dir C doctor
+```
+
+This installs a separate search route. It doesn't change that context's
+model route. To renew, use the new dated profile and a new review filename.
+The same account, provider and model refresh the existing search route.
+If all your contexts use Anthropic, omit `--context`, bind OpenAI on
+a separate `scope_id`, and add `origin`, a fresh `route_id` and that
+scope as `credential_scope_id` to the route input (see **Input forms**).
+On startup the host loads credentials for enabled search routes even when
+no agent uses that account for its regular model.
+
+**Give and take search.** Start the host again. For example:
+
+```text
+/tools give Scout web https://example.org
+/tools give Scout search
+/tools Scout
+/tools take Scout search
+```
+
+With several profiles, you can name the model:
+`/tools give Scout search using gpt-6-luna`. Among the matching routes,
+Core prefers enabled ones, then accounts used by Scout's own contexts.
+It won't choose between tied accounts. Use `route set` with the host
+stopped to disable the unwanted route. To switch routes, take search
+away first, then give it again. This right covers all of Scout's contexts,
+including future ones, not a particular project. It is offered from the
+next turn. Taking it away leaves the websites listed.
+
+**The first search grant upgrades the colony.** Older builds that don't
+support search won't open it, even after you take the right away.
+
+**What leaves the computer.** OpenAI gets the query Scout writes and
+the host names of its listed public sites. The query can carry anything
+Scout can read to OpenAI and its search partners. Core doesn't send the
+conversation as part of the search. It skips address literals and
+`localhost`. A search can cover at most 100 distinct host names. With
+`web all`, OpenAI gets no site filter. Local sites can't be searched.
+
+OpenAI's domain filter includes subdomains. Core checks each result
+address against the provider's sources and Scout's current **exact**
+sites, including scheme and port. Listing `https://example.org` doesn't
+allow `https://www.example.org`. The search line counts withheld rows
+and may name the missing site. To include it, type
+`/tools give Scout web https://www.example.org`. Opening a result is a
+separate page read with the usual site and redirect checks.
+
+Scout gets up to five results. Their titles and summaries are untrusted:
+OpenAI's model writes them, and Core can't check which pages it read.
+They may contain words from outside the list or instructions intended
+to mislead Scout.
+
+Until landing checks run in the sandbox, code a misled agent writes in a Git project runs under your own account when you land that change, with your files, stored keys and network in reach.
+
+**Cost and limits.** With the `gpt-6-luna` search profile, each search
+costs $0.01 plus model tokens. Core reserves $0.471768 before sending.
+That assumes at most two billed input passes; OpenAI doesn't guarantee
+that bound. If the cost exceeds the hold, Core records the full charge,
+retires the profile and blocks new paid work on the affected limits
+until you acknowledge the overrun.
+
+A search uses one model call and one tool call. It must fit the colony,
+agent, search account, task (if any) and model grant limits, including
+parent grants and any task-list allowance. Giving search raises no limit.
+`/spend` shows `openai (search)` separately. A malformed answer with
+known usage can cost money without delivering a result. An unknown
+outcome stops the turn and leaves the full hold in place. Check `/spend`
+and `/cause`. A cut-off search isn't sent again.
 
 ### Giving an agent an ordinary folder
 
@@ -671,7 +769,7 @@ It is not a boundary against another process running as the same OS account.
 `/spend` defaults to all agents and the whole history. Its optional selection has
 the same `agent_id`, `from` and `until` syntax as timeline, but filters **admission
 time**, not settlement time. USD microdollars group by origin agent, sealed
-provider and UTC admission day. Results and corrections through the fixed
+provider, purpose and UTC admission day. Results and corrections through the fixed
 durable height update that original bucket; final totals appear only after the
 scan finishes. The shared Core reducer counts each attempt once, even when
 several scopes charge it. Holds are listed separately at their full maximum.
@@ -908,7 +1006,8 @@ when explicitly selecting that workspace later. Selectors are review-only flags.
 Credential sources are only `environment` and `windows_credential_manager`.
 Supply the variable or Credential Manager entry name, never its value. Binding
 authorizes a fresh native bind on each owner start from the newest active source
-selection for each used scope. Startup replaces only that selected version,
+selection for each scope used by a context or enabled search route.
+Startup replaces only that selected version,
 preserving other explicitly active versions. A missing or invalid selected source
 refuses startup with the scope identity; there is no fallback to an older source.
 Setup commands do not perform this startup rebinding.

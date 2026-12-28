@@ -497,7 +497,9 @@ func nativeEvent(event launcher.Event) (any, error) {
 	case launcher.CommandNotice:
 		return session.CommandNotice(p), nil
 	case launcher.WebNotice:
-		return session.WebNotice{ToolID: p.ToolID, Outcome: p.Outcome, Cause: session.WebCause{Code: p.Cause.Code, Site: p.Cause.Site, HTTPStatus: p.Cause.HTTPStatus}}, nil
+		return session.WebNotice{ToolID: p.ToolID, Outcome: p.Outcome, Cause: session.WebCause(p.Cause)}, nil
+	case launcher.WebSearched:
+		return session.WebSearched(p), nil
 	case launcher.FolderNotice:
 		return session.FolderNotice{
 			ToolID: p.ToolID, Operation: p.Operation, Outcome: p.Outcome, FolderID: p.FolderID,

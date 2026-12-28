@@ -25,6 +25,18 @@ import (
 func searchFixture(t *testing.T, handler http.HandlerFunc, configure func(*serviceDeps)) *turnFixture {
 	t.Helper()
 	f := newTurnFixture(t, "anthropic", handler, configure)
+	installSearchAccount(t, f)
+	agent := f.service.p.agents[f.origin.AgentID].directory
+	webChange(t, f.service, agent, "give", &ToolWebSelector{Site: "https://example.org"}, ToolsGiven)
+	given, err := f.service.ChangeToolRights(t.Context(), ToolRightsChange{CommandID: uuid.NewV7(), Agent: agent, Right: "search", Action: "give"})
+	if err != nil || given.Outcome != ToolsGiven || given.HoldMicros != 471768 || given.FeeMicros != 10000 {
+		t.Fatalf("search grant: %+v, %v", given, err)
+	}
+	return f
+}
+
+func installSearchAccount(t *testing.T, f *turnFixture) CredentialBinding {
+	t.Helper()
 	binding := bindingOf(f.origin)
 	b := CredentialBinding{CommandID: uuid.NewV7(), ScopeID: uuid.NewV7(), Provider: "openai", CredentialVersion: uuid.NewV7(), SourceKind: "environment", SourceLocator: paidTestEnvironment}
 	if _, err := f.service.BindCredential(t.Context(), binding, b); err != nil {
@@ -45,13 +57,7 @@ func searchFixture(t *testing.T, handler http.HandlerFunc, configure func(*servi
 		t.Fatal(err)
 	}
 	f.liveSpend(t, ledger.PaidScope{Kind: "credential", ID: b.ScopeID}, SpendTermsInput{Enabled: true, Mode: "finite", USD: "100", PeriodKind: "utc_day"})
-	agent := f.service.p.agents[f.origin.AgentID].directory
-	webChange(t, f.service, agent, "give", &ToolWebSelector{Site: "https://example.org"}, ToolsGiven)
-	given, err := f.service.ChangeToolRights(t.Context(), ToolRightsChange{CommandID: uuid.NewV7(), Agent: agent, Right: "search", Action: "give"})
-	if err != nil || given.Outcome != ToolsGiven || given.HoldMicros != 471768 || given.FeeMicros != 10000 {
-		t.Fatalf("search grant: %+v, %v", given, err)
-	}
-	return f
+	return b
 }
 
 const searchArgs = `{"schema":1,"query":"  rain  "}`

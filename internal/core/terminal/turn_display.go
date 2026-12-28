@@ -440,6 +440,8 @@ func toolWords(v ledger.RuntimeToolStarted) (past, action string) {
 	switch v.Operation {
 	case "web.read":
 		return "read a web page", "read a web page"
+	case "web.search":
+		return "searched the web", "search the web"
 	case "file.read":
 		return "read " + path, "read " + path
 	case "file.search":
@@ -652,9 +654,34 @@ func commandText(v launcher.CommandNotice) string {
 	return text
 }
 
+const searchBusy = "couldn't search the web: something else was using it. Nothing was sent."
+
+func searchText(agent string, v launcher.WebSearched) string {
+	text := agent + " searched the web: "
+	if v.Results == 0 {
+		text += "nothing matched on its listed sites."
+	} else if v.Results == 1 {
+		text += "1 result."
+	} else {
+		text += fmt.Sprintf("%d results.", v.Results)
+	}
+	if v.Withheld > 0 {
+		if v.Withheld == 1 {
+			text += " 1 more was withheld because it is not on " + agent + "'s listed sites"
+		} else {
+			text += fmt.Sprintf(" %d more were withheld because they are not on %s's listed sites", v.Withheld, agent)
+		}
+		if len(v.WithheldSites) > 0 {
+			text += ": " + escape(strings.Join(v.WithheldSites, ", "))
+		}
+		text += ". To include a site: /tools give " + agent + " web SITE"
+	}
+	return text
+}
+
 func (r *runner) webEvent(m message, v session.WebNotice) {
 	m = toolMessage(m, r.finishTool(m.ids, v.ToolID).start, v.ToolID)
-	notice := launcher.WebNotice{ToolID: v.ToolID, Outcome: v.Outcome, Cause: launcher.WebCause{Code: v.Cause.Code, Site: v.Cause.Site, HTTPStatus: v.Cause.HTTPStatus}}
+	notice := launcher.WebNotice{ToolID: v.ToolID, Outcome: v.Outcome, Cause: launcher.WebCause(v.Cause)}
 	r.lastRefusal = &launcher.TimelineRow{
 		Kind: "cause", Sequence: int64(m.record), AgentID: m.ids.agent, ContextID: m.ids.context,
 		TurnID: m.ids.turn, ToolID: v.ToolID, Web: &notice,
@@ -852,7 +879,11 @@ func (r *runner) toolResult(m message, v ledger.RuntimeToolResult) {
 	case "invalid_argument":
 		text += ": the agent's request wasn't valid; nothing was done."
 	case "busy":
-		text += ": something else was using it."
+		if start.Operation == "web.search" {
+			text = searchBusy
+		} else {
+			text += ": something else was using it."
+		}
 	case "conflict":
 		text += ": it conflicted with the current state."
 	case "too_large":

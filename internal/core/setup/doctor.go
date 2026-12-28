@@ -554,6 +554,9 @@ func doctorRoutes(ctx context.Context, report *DoctorReport, state State, snapsh
 			}
 			report.add(5, "route", id, code, "error", "profile", "route set")
 		}
+		if snapshot.RetiredSearchRoutes[id] {
+			report.add(5, "route", id, "profile_retired", "error", "profile", "route set")
+		}
 		if !route.Enabled {
 			report.add(5, "route", id, "route_disabled", "error", "enabled", "route set")
 		}
@@ -571,7 +574,7 @@ func doctorRoutes(ctx context.Context, report *DoctorReport, state State, snapsh
 		if route.Version != c.Settings.ExpectedRouteVersion {
 			report.add(5, "context", c.ContextID, "route_revision", "error", "expected_route_version", "context configure")
 		}
-		if route.CredentialScopeID != c.Settings.CredentialScopeID || c.Settings.MaxOutputTokens > route.Profile.OutputMax {
+		if route.Profile.UsageSchema == providers.OpenAISearchSchema || route.CredentialScopeID != c.Settings.CredentialScopeID || c.Settings.MaxOutputTokens > route.Profile.OutputMax {
 			report.add(5, "context", c.ContextID, "route_invalid", "error", "route_id", "context configure")
 		}
 	}

@@ -360,6 +360,85 @@ func setupProfile(t *testing.T) []byte {
 	return raw
 }
 
+func TestRouteSetSearchProfile(t *testing.T) {
+	// The managed start below binds a synthetic environment source.
+	h := newSetupCLI(t)
+	origin, settings := h.agent(t, "Scout")
+	const selector = "Scout/General work"
+	now := time.Now().Add(-time.Minute).UnixNano()
+	p := providers.Profile{
+		Schema: 1, CapabilityVersion: "test-text", TariffVersion: "test-text", Provider: "openai", Authority: "api.openai.com",
+		Method: "POST", Path: "/v1/responses", APIVersion: "v1", ModelID: "gpt-6-luna", Region: "global", RequestedTier: "default",
+		AllowedServedTiers: []string{"default"}, Speed: "standard", ContextMax: 1050000, InputMax: 922000, OutputMax: 128000,
+		UsageSchema: "openai-responses-text-30m-kguard/v1", CacheClasses: []string{"input.cached.long", "input.cached.short", "input.write.long", "input.write.short"},
+		ToolChoices: []string{"auto", "none"}, NoChargeRules: []string{}, Tariff: providers.Tariff{Currency: "USD"},
+		VerifiedUTCNS: now, ExpiresUTCNS: now + int64(24*time.Hour),
+	}
+	for _, class := range []string{"input.cached.long", "input.cached.short", "input.uncached.long", "input.uncached.short", "input.write.long", "input.write.short", "output.generated.long", "output.generated.short"} {
+		p.Tariff.Rates = append(p.Tariff.Rates, providers.Rate{Class: class, Numerator: "1", Denominator: "1"})
+	}
+	for _, topic := range []string{"endpoint_api_version", "inclusive_usage", "lifecycle", "local_tool_billing", "model_limits", "no_charge_billing", "search_billing", "search_lifecycle", "search_limits", "search_tool", "tariff", "tier_region_speed"} {
+		p.Sources = append(p.Sources, providers.SourceQuote{Topic: topic, URL: "https://developers.openai.com/synthetic/" + topic, RetrievedUTCNS: now, Quote: "Synthetic test facts, not provider evidence."})
+	}
+	input := map[string]any{"enabled": true, "profile_file": "profile.json"}
+	install := func() uuid.UUID {
+		t.Helper()
+		setupWrite(t, filepath.Join(h.root, "profile.json"), setupJSON(t, p))
+		before := h.output.Len()
+		review := h.review(t, "route set", input, "--context", selector)
+		for line := range strings.Lines(h.output.String()[before:]) {
+			if strings.Contains(line, "search through") {
+				t.Log(strings.TrimSpace(line))
+			}
+		}
+		return h.apply(t, review).Steps[0].Target.ID
+	}
+
+	// Even the same provider, model and account must not select the text route.
+	model := install()
+	_, before := h.snapshot(t)
+	p.CapabilityVersion, p.TariffVersion = "test-search", "test-search"
+	p.UsageSchema, p.ToolChoices = providers.OpenAISearchSchema, []string{"required"}
+	p.Tariff.Rates = append(p.Tariff.Rates, providers.Rate{Class: "search.requests", Numerator: "10000", Denominator: "1"})
+	search := install()
+	// A stale route_id carried over from a model setup must not override
+	// the selection or silently disappear from the owner's review.
+	conflict := filepath.Join(h.root, "conflict.json")
+	setupWrite(t, conflict, setupJSON(t, map[string]any{"route_id": model, "profile_file": "profile.json", "enabled": true}))
+	code, output := h.command(t, "route", "set", "--context", selector, "--input", conflict, "--review-out", filepath.Join(h.root, "conflict.review"))
+	if code == 0 || !strings.Contains(output, "review_invalid") || !strings.Contains(output, model.String()) || !strings.Contains(output, "member=route_id") {
+		t.Fatalf("conflicting route was not identified: %d %s", code, output)
+	}
+	t.Log(strings.TrimSpace(output))
+	p.CapabilityVersion = "test-search-renewed"
+	if renewed := install(); renewed != search {
+		t.Fatalf("refresh created route %s instead of reusing %s", renewed, search)
+	}
+	state, after := h.snapshot(t)
+	if model != settings.RouteID || state.Contexts[0].Settings.RouteID != model || !bytes.Equal(setupJSON(t, before.Routes[model]), setupJSON(t, after.Routes[model])) {
+		t.Fatal("search changed the model route")
+	}
+	if route := after.Routes[search]; len(after.Routes) != 2 || !route.Enabled || route.Version != 2 || route.CredentialScopeID != settings.CredentialScopeID || route.Profile.CapabilityVersion != p.CapabilityVersion {
+		t.Fatalf("wrong search installation: %+v", route)
+	}
+
+	// An explicit route can use an account with no model context. A managed
+	// start must still rotate its credential without sending a turn.
+	scope := uuid.NewV7()
+	name := "DWARF_SEARCH_SOURCE_" + strings.ReplaceAll(scope.String(), "-", "_")
+	t.Setenv(name, "synthetic-"+uuid.NewV7().String())
+	h.apply(t, h.review(t, "credential bind", setup.CredentialInput{Origin: origin, ScopeID: scope, Provider: "openai", SourceKind: "environment", SourceLocator: name}))
+	input["origin"], input["route_id"], input["credential_scope_id"] = origin, uuid.NewV7(), scope
+	h.apply(t, h.review(t, "route set", input))
+	if code, output := h.start(t); code != 0 {
+		t.Fatalf("managed start: exit=%d %s", code, output)
+	}
+	_, started := h.snapshot(t)
+	if started.CredentialVersions[scope] != 2 {
+		t.Fatal("startup skipped or repeatedly bound the search-only scope")
+	}
+}
+
 func TestSetupCredentialSources(t *testing.T) {
 	h := newSetupCLI(t)
 	origin, settings := h.agent(t, "Scout")

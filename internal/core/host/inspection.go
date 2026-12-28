@@ -156,7 +156,7 @@ func (c *connection) dispatchInspection(r launcher.Request) {
 					continue
 				}
 				switch row.Operation {
-				case "folder.read", "folder.search", "folder.write", "folder.edit", "folder.rename", "folder.delete", "command.run":
+				case "folder.read", "folder.search", "folder.write", "folder.edit", "folder.rename", "folder.delete", "command.run", "web.search":
 				case "web.read", "unrecognized":
 					if row.Status == "ok" {
 						continue
@@ -164,6 +164,7 @@ func (c *connection) dispatchInspection(r launcher.Request) {
 				default:
 					continue
 				}
+				cause := row.Cause
 				switch v := owner.InspectionToolNotice(c.ctx, row.Sequence, page.ThroughSequence).(type) {
 				case session.CommandNotice:
 					if v.ToolID != row.ToolID {
@@ -183,12 +184,24 @@ func (c *connection) dispatchInspection(r launcher.Request) {
 					}
 					wire := wireWebNotice(v)
 					row.Web = &wire
+					if cause != nil && row.Operation == "web.search" {
+						detail := *cause
+						detail.Code, detail.Evidence = wire.Cause.Code, "recorded"
+						row.Cause = &detail
+					}
+				case session.WebSearched:
+					if v.ToolID != row.ToolID {
+						continue
+					}
+					wire := launcher.WebSearched(v)
+					row.Searched = &wire
 				default:
 					continue
 				}
 				// Keep the original page and cursor even if this optional detail cannot fit.
 				if raw, err := json.Marshal(page); err != nil || len(raw) > launcher.MaxInspectionBytes {
-					row.Folder, row.Web, row.Command = nil, nil, nil
+					row.Folder, row.Web, row.Searched, row.Command = nil, nil, nil, nil
+					row.Cause = cause
 				}
 			}
 		}

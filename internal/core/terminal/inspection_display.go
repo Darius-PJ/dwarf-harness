@@ -219,7 +219,7 @@ func (r *runner) inspectionRow(row launcher.TimelineRow, page launcher.Inspectio
 			return
 		}
 	}
-	if row.Cause != nil || row.Web != nil {
+	if row.Web != nil || row.Cause != nil && row.Cause.Class != "search" {
 		copy := row
 		r.lastRefusal = &copy
 	}
@@ -230,6 +230,14 @@ func (r *runner) inspectionRow(row launcher.TimelineRow, page launcher.Inspectio
 	}
 	if row.Web != nil {
 		r.report(m, webText(r.agentName(row.AgentID), row.Web.Cause))
+		return
+	}
+	if row.Searched != nil {
+		r.report(m, searchText(r.agentName(row.AgentID), *row.Searched))
+		return
+	}
+	if row.Operation == "web.search" && row.Status == "busy" && row.Visibility != "sealed" && row.Withheld == "" {
+		r.report(m, searchBusy)
 		return
 	}
 	if row.Folder != nil {

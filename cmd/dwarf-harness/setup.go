@@ -15,6 +15,7 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/agents"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/ledgerstore"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/providers"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/setup"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/terminal"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/workspace"
@@ -169,7 +170,7 @@ func runSetup(directory string, externalSettings bool, args []string, out io.Wri
 				Targets      []setup.Target `json:"targets"`
 			}{"reviewed", doc.ColonyID, doc.ReviewSHA256, targets})
 		} else {
-			err = writeExactReview(out, doc)
+			err = writeExactReview(out, doc, *selector != "")
 		}
 	}
 	if err != nil {
@@ -503,7 +504,7 @@ func resolveSetupContext(ctx context.Context, services setup.Services, selector 
 	return result, nil
 }
 
-func writeExactReview(out io.Writer, doc setup.ReviewDocument) error {
+func writeExactReview(out io.Writer, doc setup.ReviewDocument, selectedContext bool) error {
 	raw, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return err
@@ -513,6 +514,33 @@ func writeExactReview(out io.Writer, doc setup.ReviewDocument) error {
 	}
 	if doc.Operation == "checks set" {
 		return writeChecksReview(out, doc)
+	}
+	if doc.Operation == "route set" {
+		profile, err := providers.ParseProfile(doc.Artifacts[0].Data)
+		if err != nil {
+			return err
+		}
+		if profile.UsageSchema == providers.OpenAISearchSchema {
+			step := doc.Steps[0]
+			var route struct {
+				Enabled bool      `json:"enabled"`
+				Scope   uuid.UUID `json:"credential_scope_id"`
+			}
+			if err := json.Unmarshal(step.Arguments, &route); err != nil {
+				return err
+			}
+			action := "Install"
+			if step.ExpectedRevision > 0 {
+				action = "Refresh"
+			}
+			note := ""
+			if selectedContext {
+				note = " The selected context's model route will not change."
+			}
+			if _, err := fmt.Fprintf(out, "%s search through %s / %s on credential scope %s (route %s, enabled=%t).%s\n", action, profile.Provider, profile.ModelID, route.Scope, step.Target.ID, route.Enabled, note); err != nil {
+				return err
+			}
+		}
 	}
 	for _, artifact := range doc.Artifacts {
 		if _, err := fmt.Fprintf(out, "artifact %s bytes=%d exact text=%q\n", artifact.SHA256, artifact.Bytes, artifact.Data); err != nil {

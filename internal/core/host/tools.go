@@ -30,7 +30,7 @@ func (c *connection) dispatchTools(r launcher.Request) {
 		projects := projectNames{names: []string{}}
 		list, listing := r.Arguments.(launcher.ToolsList)
 		change, changing := r.Arguments.(launcher.ToolsChange)
-		if listing && list.Attempt == nil || changing && change.Right != "folder_read" && change.Right != "folder_change" && change.Right != "web" && change.Right != "commands" {
+		if listing && list.Attempt == nil || changing && change.Right != "folder_read" && change.Right != "folder_change" && change.Right != "web" && change.Right != "search" && change.Right != "commands" {
 			registered, err := h.composition.Workspace.ListWorkspaces()
 			if err != nil {
 				c.respondError(r, refusalCode(err), nil, err)
@@ -194,6 +194,7 @@ func (c *connection) listTools(a launcher.ToolsList, projects projectNames) (lau
 			view.Rights = append(view.Rights, launcher.ToolsRight{
 				GrantID: row.GrantID, WorkspaceID: row.WorkspaceID, Project: projects.labels[row.WorkspaceID],
 				Folder: toolsFolder(row.Folder, row.FolderName), Site: row.Site, AllPublic: row.AllPublic,
+				Provider: row.Provider, Model: row.Model,
 				ContextID: row.ContextID, TargetContextID: row.TargetContextID, TaskID: row.TaskID,
 				Right: row.Right, PathPrefix: row.PathPrefix, Operations: row.Operations,
 				AgentWide: row.AgentWide, Derived: row.Derived, ToolsCoverage: toolCoverage(row.ToolRightsCoverage),
@@ -239,12 +240,17 @@ func (c *connection) changeTools(id uuid.UUID, a launcher.ToolsChange, projects 
 		change.Web = &agents.ToolWebSelector{Site: a.Web.Site, All: a.Web.All}
 		change.AllWebsitesConfirmed = a.AllWebsitesConfirmed
 	}
+	if a.Search != nil {
+		change.Search = &agents.ToolSearchSelector{Model: a.Search.Model}
+	}
 	result, err := c.host.composition.Service.ChangeToolRights(context.Background(), change)
 	if err != nil {
 		return launcher.ToolsChangeResult{}, err
 	}
 	out.Outcome, out.AgentID = string(result.Outcome), result.AgentID
 	out.Site, out.SuggestedSite = result.Site, result.SuggestedSite
+	out.Provider, out.Model, out.Candidates = result.Provider, result.Model, result.Candidates
+	out.HoldMicros, out.FeeMicros = result.HoldMicros, result.FeeMicros
 	out.AllPublicHeld, out.SitesLeft = result.PublicAccessRemains(), result.SitesLeft
 	out.Folder, out.FolderReason = toolsFolder(result.Folder, result.FolderName), result.FolderReason
 	if result.AgentName != "" {

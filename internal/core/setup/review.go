@@ -118,6 +118,46 @@ type routeArguments struct {
 	CredentialScopeID uuid.UUID        `json:"credential_scope_id"`
 	Profile           ledger.ObjectRef `json:"profile"`
 }
+
+// A context selects an account, never the model route, for a search profile.
+// Returning a zero ID asks Review to allocate a new route once, before apply.
+func searchRoute(input RouteInput, profile providers.Profile, c Context, boundProvider string, routes map[uuid.UUID]ledger.RuntimePaidRouteConfigured, contexts []Context) (uuid.UUID, error) {
+	scope := c.Settings.CredentialScopeID
+	conflict := func(target Target, member, fix string) (uuid.UUID, error) {
+		return uuid.UUID{}, &Failure{Code: "review_invalid", Operation: "route set", Target: target, Path: member, FixCommand: fix}
+	}
+	if input.RouteID != (uuid.UUID{}) {
+		return conflict(Target{Kind: "route", ID: input.RouteID}, "route_id", "remove route_id from the input; --context selects the search route")
+	}
+	if input.CredentialScopeID != (uuid.UUID{}) && input.CredentialScopeID != scope {
+		return conflict(Target{Kind: "credential", ID: scope}, "credential_scope_id", "remove credential_scope_id from the input to use this context's credential scope")
+	}
+	if input.Origin != (ledger.Binding{}) && input.Origin != (ledger.Binding{AgentID: c.AgentID, ContextID: c.ContextID}) {
+		return conflict(Target{Kind: "context", ID: c.ContextID}, "origin", "remove origin from the input to use the selected context")
+	}
+	model, configured := routes[c.Settings.RouteID]
+	if boundProvider != "" && boundProvider != profile.Provider || configured && model.CredentialScopeID == scope && model.Profile.Provider != profile.Provider {
+		return conflict(Target{Kind: "credential", ID: scope}, "credential_scope_id", "this scope uses another provider; choose a context using the OpenAI account, or omit --context and supply origin, route_id and a separate OpenAI credential_scope_id")
+	}
+	var selected uuid.UUID
+	for id, route := range routes {
+		p := route.Profile
+		if route.CredentialScopeID != scope || p.UsageSchema != providers.OpenAISearchSchema || p.Provider != profile.Provider || p.ModelID != profile.ModelID {
+			continue
+		}
+		if selected != (uuid.UUID{}) {
+			return conflict(Target{Kind: "credential", ID: scope}, "route_id", "several search routes match this scope and model; omit --context and supply origin, route_id and credential_scope_id")
+		}
+		selected = id
+	}
+	for _, other := range contexts {
+		if other.Settings.RouteID == selected {
+			return conflict(Target{Kind: "route", ID: selected}, "route_id", "a context uses this search route as its model route; use context configure to select a text route first")
+		}
+	}
+	return selected, nil
+}
+
 type credentialArguments struct {
 	CredentialVersion      uuid.UUID `json:"credential_version"`
 	Provider               string    `json:"provider"`
@@ -402,13 +442,36 @@ func Review(ctx context.Context, services Services, directory, operation string,
 		if err = decode(raw, &input); err != nil {
 			break
 		}
+		var profile providers.Profile
+		profile, err = providers.ParseProfile(input.Profile)
+		if err == nil && input.Enabled {
+			err = profile.Current(time.Now().UTC().UnixNano())
+		}
+		if err != nil {
+			break
+		}
 		if input.ContextID != (uuid.UUID{}) {
 			c, exists := state.contexts[input.ContextID]
-			if !exists || input.RouteID != (uuid.UUID{}) {
+			if !exists {
 				err = fail("review_invalid", operation, Target{}, nil)
 				break
 			}
-			input.RouteID = c.Settings.RouteID
+			if profile.UsageSchema == providers.OpenAISearchSchema {
+				var account agents.CredentialScopeView
+				account, err = services.Agents.CredentialScopeStatus(ctx, agents.CredentialScopeLookup{ScopeID: c.Settings.CredentialScopeID})
+				if err != nil {
+					break
+				}
+				input.RouteID, err = searchRoute(input, profile, c, account.Provider, snapshot.Routes, state.Contexts)
+				if err != nil {
+					break
+				}
+			} else if input.RouteID != (uuid.UUID{}) {
+				err = fail("review_invalid", operation, Target{}, nil)
+				break
+			} else {
+				input.RouteID = c.Settings.RouteID
+			}
 			if input.CredentialScopeID == (uuid.UUID{}) {
 				input.CredentialScopeID = c.Settings.CredentialScopeID
 			}
@@ -422,14 +485,7 @@ func Review(ctx context.Context, services Services, directory, operation string,
 		if input.CredentialScopeID == (uuid.UUID{}) {
 			input.CredentialScopeID = uuid.NewV7()
 		}
-		var profile providers.Profile
-		profile, err = providers.ParseProfile(input.Profile)
-		if err == nil && input.Enabled {
-			err = profile.Current(time.Now().UTC().UnixNano())
-		}
-		if err == nil {
-			add("route.set", Target{Kind: "route", ID: input.RouteID}, snapshot.Routes[input.RouteID].Version, &input.Origin, routeArguments{input.Enabled, input.CredentialScopeID, artifact(input.Profile)})
-		}
+		add("route.set", Target{Kind: "route", ID: input.RouteID}, snapshot.Routes[input.RouteID].Version, &input.Origin, routeArguments{input.Enabled, input.CredentialScopeID, artifact(input.Profile)})
 	case "credential bind":
 		var input CredentialInput
 		if err = decode(raw, &input); err != nil {

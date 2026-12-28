@@ -104,7 +104,10 @@ func (q *Query) spendPage(ctx context.Context, page launcher.InspectionPage) (la
 	size := 512
 	for len(s.rows) > 0 && len(page.Rows) < q.limits.rows {
 		r := s.rows[0]
-		row := launcher.TimelineRow{Kind: "spend", AgentID: r.AgentID, AttemptID: r.AttemptID, Status: r.State, Spend: &launcher.InspectionSpend{Kind: r.Kind, Provider: r.Provider, Day: r.Day, AdmissionUTCNS: r.AdmissionUTCNS, SettledMicros: r.SettledMicros, HeldMicros: r.HeldMicros, Attempts: r.Attempts}}
+		row := launcher.TimelineRow{Kind: "spend", AgentID: r.AgentID, AttemptID: r.AttemptID, Status: r.State, Spend: &launcher.InspectionSpend{
+			Kind: r.Kind, Provider: r.Provider, Purpose: r.Purpose, Day: r.Day, AdmissionUTCNS: r.AdmissionUTCNS,
+			SettledMicros: r.SettledMicros, HeldMicros: r.HeldMicros, Attempts: r.Attempts,
+		}}
 		raw, err := json.Marshal(row)
 		if err != nil || len(raw)+512 > launcher.MaxInspectionBytes {
 			return page, fail("inspection_row_too_large")

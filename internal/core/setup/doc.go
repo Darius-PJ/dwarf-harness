@@ -6,6 +6,9 @@
 // native facts, allocates immutable command/object identities and expands the
 // finite context policy. A context selector on route set, credential bind,
 // task create or task start resolves the configured references into the review.
+// For a search profile the context selects only the credential scope. Review
+// refreshes a unique search route for that scope, provider and model, or
+// allocates a new route. The context's own model route is not changed.
 // Task start reviews one native owner task.start, comparing the waiting task's
 // version and assignment. Apply requires the assignee's current turn.start
 // grant, admits no turn, and writes no F3-150 setup record.

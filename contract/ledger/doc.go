@@ -3017,9 +3017,10 @@
 // command.
 //
 // Current tool-result writer outcomes: ok, invalid_argument, denied, busy,
-// conflict, too_large, unavailable, unknown_effect. busy describes only
-// workspace-reported context_busy/merge_back_pending/scratch-busy facts.
-// Admission/dispatch resource busy is waiting_resource in the scheduler,
+// conflict, too_large, unavailable, unknown_effect. busy describes workspace
+// context_busy/merge_back_pending/scratch-busy facts and, for web.search,
+// resource busy at preparation, admission or dispatch (release an admitted
+// attempt first). Otherwise admission/dispatch resource busy is waiting_resource,
 // producing NO tool_result or model-visible error and consuming no counter;
 // the pending tool retains its tool ID and fixed effect command ID.
 //

@@ -166,6 +166,8 @@ func (r *runner) help() {
   /tools give Agent web SITE|all   list one site or ask for all public websites
   /tools confirm | /tools cancel   answer the all-websites warning in this window
   /tools take Agent web [SITE|all]   omit SITE or all to take every web right
+  /tools give Agent search [using MODEL]   search the agent's sites
+  /tools take Agent search   take away search, not the sites
   /tools give|take Agent commands   run programs in a sandbox, without network
   /changes [Agent] [before @N]   list the latest 20 folder changes
   /changes @N [before @M]   files changed by command @N
