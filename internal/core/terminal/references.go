@@ -209,8 +209,8 @@ func (r *runner) inspectReference(name string, fields []string) {
 		if n := changeSequence(fields[0]); n > 0 {
 			// A command number survives closing the window. Capture a possible
 			// check/landing reference now, before the message ring can change.
-			m, _ := r.messages.resolve(fields[0])
-			q := &inspectionCommand{kind: name, commandSequence: n, localCauses: r.localCauses}
+			m, problem := r.messages.resolve(fields[0])
+			q := &inspectionCommand{kind: name, commandSequence: n, referenceProblem: problem, localCauses: r.localCauses}
 			if m.canReadOutput() {
 				q.origin, q.output = m, m.output
 				if m.output.Artifact == "service" {

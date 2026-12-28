@@ -522,9 +522,15 @@ func validateValue(value any) error {
 			return ErrProtocol
 		}
 	case ToolsChangeResult:
+		shown := len(p.Collateral)
+		if p.Service != nil {
+			shown += len(p.Service.Actions)
+		}
 		if !toolRight(p.Right) || !slices.Contains([]string{"given", "taken", "already_held", "not_held", "agent_unknown", "project_required", "project_unknown", "grant_spans_projects", "grant_limit", "too_many_grants", "folder_path_invalid", "folder_not_allowed", "confirmation_required", "site_invalid", "search_route_missing", "search_route_choice", "search_route_held", "service_refused"}, p.Outcome) ||
 			(p.ServiceCause != "") != (p.Outcome == "service_refused") || p.ServiceCause != "" && !refusalToken(p.ServiceCause) ||
-			!serviceRight(p.Right) && (p.Service != nil || p.ServiceCause != "" || len(p.Collateral) != 0) ||
+			!serviceRight(p.Right) && (p.Service != nil || p.ServiceCause != "") ||
+			(len(p.Collateral) != 0 || p.MoreServiceActions != 0) && (p.Outcome != "taken" || p.Service == nil) ||
+			shown > 512 || p.MoreServiceActions < 0 || p.MoreServiceActions != 0 && shown != 512 ||
 			serviceRight(p.Right) && (p.Project != "" || p.WorkspaceID != (uuid.UUID{}) || (p.Outcome == "given" || p.Outcome == "taken") && !p.Replayed && p.Service == nil) ||
 			p.SitesLeft < 0 || p.SuggestedSite != "" && p.Outcome != "site_invalid" ||
 			p.Right != "web" && (p.Site != "" || p.Outcome == "site_invalid" || p.Outcome == "confirmation_required") ||

@@ -128,7 +128,7 @@ func (r *runner) toolsLine(rest string, fields []string) {
 		return
 	case "confirm":
 		if r.pendingGive == nil {
-			r.toolsNotice(message{}, "outcome=no_confirmation", "Nothing is waiting for confirmation. To allow all websites: /tools give AGENT web all. Nothing was sent.")
+			r.toolsNotice(message{}, "outcome=no_confirmation", "Nothing is waiting for confirmation, and nothing was given. Run the /tools give command again first.")
 			return
 		}
 		a, r.pendingGive = *r.pendingGive, nil
@@ -210,6 +210,10 @@ func (r *runner) lostTools(j job) {
 		"No reply was received, so it is unknown whether "+escape(agent)+"'s rights changed. Type /reconnect to find out; this window won't send the command again.")
 }
 
+func toolsApplied(agent string) string {
+	return "The earlier /tools command was applied. /tools " + quoteValue(agent) + " shows what is left."
+}
+
 func (r *runner) toolsLookupFailed(a *launcher.ToolsAttempt, code launcher.Code, advice string) {
 	if advice != "" {
 		advice += " "
@@ -259,7 +263,7 @@ func (r *runner) toolsResult(j job, result session.CommandResult, err error) {
 		var text string
 		switch page.AttemptState {
 		case "applied":
-			text = "The earlier /tools command was applied."
+			text = toolsApplied(q.Agent)
 			r.unknownTools = nil
 		case "not_applied":
 			text = "The earlier /tools command wasn't applied; nothing changed. Repeat it if you still want it."
@@ -465,7 +469,7 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 		return
 	}
 	if v.Replayed {
-		r.report(m, "The earlier /tools command was applied. /tools lists the current rights.")
+		r.report(m, toolsApplied(request.Agent))
 		return
 	}
 	a := escape(v.AgentName)

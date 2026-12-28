@@ -127,23 +127,41 @@ func (s *Service) onlineRightsResult(result *ToolRightsResult, g *toolRightsGrou
 	sel := g.receipt.Submission.Service
 	result.ColonyUpgraded = g.first == p.firstGive
 	result.Service = p.selection(sel)
-	if g.take == nil {
-		return
+	if g.take != nil {
+		p.reportTaken(result, g.take.Grants)
 	}
-	seen := map[OnlineActionPin]bool{}
-	for _, mask := range g.take.Grants {
+}
+
+// Bound only the report, never the committed masks. Grant order and each
+// catalogue's order are stable. Reserve space for the requested action first,
+// even when a later grant contributes another revision of it.
+func (p *onlineProjection) reportTaken(result *ToolRightsResult, masks []ledger.ToolRightsMask) {
+	const limit = 512
+	type version struct {
+		name     string
+		revision int64
+	}
+	seen := make(map[version]bool)
+	action := result.Service.Selector.Action
+	for _, mask := range masks {
 		for _, pin := range p.selection(p.grants[mask.GrantID]).Actions {
-			if seen[pin] {
+			v := version{pin.Action, pin.Revision}
+			if seen[v] {
 				continue
 			}
-			seen[pin] = true
-			if sel.Action != "" && pin.Action != sel.Action {
-				result.Collateral = append(result.Collateral, pin)
-			} else {
-				result.Service.Actions = append(result.Service.Actions, pin)
+			seen[v] = true
+			list := &result.Service.Actions
+			if action != "" && pin.Action != action {
+				list = &result.Collateral
+			}
+			if len(*list) < limit {
+				*list = append(*list, pin)
 			}
 		}
 	}
+	n := len(result.Service.Actions)
+	result.Collateral = result.Collateral[:min(len(result.Collateral), limit-n)]
+	result.MoreServiceActions = len(seen) - n - len(result.Collateral)
 }
 func (s *Service) onlineGrant(ctx context.Context, reads *historyReadSet, origin ledger.Origin, id uuid.UUID, kind string, through uint64) (ledger.ToolRightsService, error) {
 	chain, err := s.currentChain(ctx, reads, origin, id, through)

@@ -243,31 +243,32 @@ type ToolsChecksStopped struct {
 	Title       string    `json:"title"`
 }
 type ToolsChangeResult struct {
-	Service        *ToolsService        `json:"service,omitempty"`
-	ServiceCause   string               `json:"service_cause,omitempty"`
-	Collateral     []ServiceAction      `json:"collateral,omitempty"`
-	Provider       string               `json:"provider,omitempty"`
-	Model          string               `json:"model,omitempty"`
-	Candidates     []string             `json:"candidates,omitempty"`
-	HoldMicros     int64                `json:"hold_micros,omitempty"`
-	FeeMicros      int64                `json:"fee_micros,omitempty"`
-	Folder         *ToolsFolder         `json:"folder,omitempty"`
-	FolderReason   string               `json:"folder_reason,omitempty"`
-	Site           string               `json:"site,omitempty"`
-	SuggestedSite  string               `json:"suggested_site,omitempty"`
-	AllPublicHeld  bool                 `json:"all_public_held,omitempty"` // On a site take, only if public access still covers it.
-	SitesLeft      int                  `json:"sites_left,omitempty"`
-	Outcome        string               `json:"outcome"`
-	AgentID        uuid.UUID            `json:"agent_id,omitzero"`
-	AgentName      string               `json:"agent_name"`
-	Right          string               `json:"right"`
-	WorkspaceID    uuid.UUID            `json:"workspace_id,omitzero"`
-	Project        string               `json:"project,omitempty"`
-	ChecksStopped  []ToolsChecksStopped `json:"checks_stopped"`
-	CommandStopped bool                 `json:"command_stopped,omitempty"`
-	ColonyUpgraded bool                 `json:"colony_upgraded"`
-	Projects       []string             `json:"projects"`
-	Replayed       bool                 `json:"replayed"`
+	Service            *ToolsService        `json:"service,omitempty"`
+	ServiceCause       string               `json:"service_cause,omitempty"`
+	Collateral         []ServiceAction      `json:"collateral,omitempty"`
+	MoreServiceActions int                  `json:"more_service_actions,omitempty"` // taken: distinct versions beyond the combined 512
+	Provider           string               `json:"provider,omitempty"`
+	Model              string               `json:"model,omitempty"`
+	Candidates         []string             `json:"candidates,omitempty"`
+	HoldMicros         int64                `json:"hold_micros,omitempty"`
+	FeeMicros          int64                `json:"fee_micros,omitempty"`
+	Folder             *ToolsFolder         `json:"folder,omitempty"`
+	FolderReason       string               `json:"folder_reason,omitempty"`
+	Site               string               `json:"site,omitempty"`
+	SuggestedSite      string               `json:"suggested_site,omitempty"`
+	AllPublicHeld      bool                 `json:"all_public_held,omitempty"` // On a site take, only if public access still covers it.
+	SitesLeft          int                  `json:"sites_left,omitempty"`
+	Outcome            string               `json:"outcome"`
+	AgentID            uuid.UUID            `json:"agent_id,omitzero"`
+	AgentName          string               `json:"agent_name"`
+	Right              string               `json:"right"`
+	WorkspaceID        uuid.UUID            `json:"workspace_id,omitzero"`
+	Project            string               `json:"project,omitempty"`
+	ChecksStopped      []ToolsChecksStopped `json:"checks_stopped"`
+	CommandStopped     bool                 `json:"command_stopped,omitempty"`
+	ColonyUpgraded     bool                 `json:"colony_upgraded"`
+	Projects           []string             `json:"projects"`
+	Replayed           bool                 `json:"replayed"`
 	ToolsCoverage
 }
 type SessionSnapshot struct{}

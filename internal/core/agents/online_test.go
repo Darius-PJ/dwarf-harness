@@ -208,6 +208,38 @@ func TestOnlineRightsPins(t *testing.T) {
 		t.Fatalf("missing bundle collateral: %+v", taken)
 	}
 }
+
+func TestOnlineTakeReport(t *testing.T) {
+	t.Parallel()
+	p := newOnlineProjection()
+	id, first, second := uuid.NewV7(), uuid.NewV7(), uuid.NewV7()
+	a, b := ledger.Digest{1}, ledger.Digest{2}
+	p.grants[first] = ledger.ToolRightsService{ServiceID: id, Action: "*", CatalogueSHA256: a}
+	p.grants[second] = ledger.ToolRightsService{ServiceID: id, Action: "*", CatalogueSHA256: b}
+	pin := func(name string, revision int64) OnlineActionPin {
+		return OnlineActionPin{ServiceID: id, Action: name, Revision: revision, ReadOnlyHint: true}
+	}
+	for i := range 511 {
+		p.pins[a] = append(p.pins[a], pin(fmt.Sprintf("a%0127d", i), 1))
+	}
+	p.pins[a] = append(p.pins[a], pin("target", 1))
+	// One duplicate, two new collateral revisions and a later target version.
+	p.pins[b] = []OnlineActionPin{p.pins[a][0], pin(p.pins[a][1].Action, 2), pin(p.pins[a][2].Action, 2), pin("target", 2)}
+	var result ToolRightsResult
+	result.Service.Selector.Action = "target"
+	p.reportTaken(&result, []ledger.ToolRightsMask{{GrantID: first}, {GrantID: second}})
+	got := result.Service.Actions
+	if len(got) != 2 || got[0] != pin("target", 1) || got[1] != pin("target", 2) ||
+		len(result.Collateral) != 510 || result.MoreServiceActions != 3 {
+		t.Fatalf("take reported %v; collateral %d, omitted %d", got, len(result.Collateral), result.MoreServiceActions)
+	}
+	for i, got := range result.Collateral {
+		if got != p.pins[a][i] {
+			t.Fatalf("collateral out of order at %d: %v", i, got)
+		}
+	}
+}
+
 func TestOnlineLifecycle(t *testing.T) {
 	t.Parallel()
 	tail := &tailBarrier{effect: ledger.TypeRuntimeToolResult, fires: 1}

@@ -137,11 +137,9 @@ func (r *runner) showOnline(m message, v launcher.OnlineNotice, output bool, bod
 	if !output && v.Outcome == "returned" {
 		text += fmt.Sprintf("\nStored answer: /output @%d.", n)
 	}
-	label := r.agentName(m.ids.agent) + "/" + r.title(m.ids) + ": "
 	if r.cfg.Format == Log {
-		r.logMessage(m, m.ids, "service.finished", fmt.Sprintf("sequence=%d remote_error=%t withheld=%t%s ", m.record, v.RemoteError, v.Withheld, m.extra)+label+text)
+		r.logMessage(m, m.ids, "service.finished", fmt.Sprintf("sequence=%d remote_error=%t withheld=%t%s ", m.record, v.RemoteError, v.Withheld, m.extra)+r.label(m.ids)+": "+text)
 	} else {
-		r.writeService(label + strings.ReplaceAll(text, "\n", "\n"+label+"  ") + "\n")
-		r.remember(m)
+		r.report(m, text)
 	}
 }

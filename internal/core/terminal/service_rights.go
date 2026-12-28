@@ -63,6 +63,7 @@ func (r *runner) servicePreview(m message, q launcher.ToolsPreview, v launcher.T
 	m.extra += " catalogue_sha256=" + string(s.Catalogue)
 	a, name, kind := escape(give.Agent), escape(s.Name), serviceKind(give.Right)
 	var b strings.Builder
+	fmt.Fprintf(&b, "%s's actions %s would get:\n", name, a)
 	for _, pin := range s.Actions {
 		fmt.Fprintf(&b, "untrusted | %s %s revision %d\n", kind, serviceQuote(pin.Name, 128), pin.Revision)
 	}
@@ -106,9 +107,18 @@ func (r *runner) serviceRightsChanged(m message, q launcher.ToolsChange, v launc
 			text += "\n" + colonyUpgrade
 		}
 	case v.Outcome == "taken":
-		text = fmt.Sprintf("%s: Taken away %s access to %s: %s. Later calls are refused. Actions already in flight may still happen; nothing is undone.", a, kind, name, serviceSelection(s.Actions))
-		if len(v.Collateral) != 0 {
-			text += "\nThis action was part of a bundled reading grant, so these actions were also taken away: " + serviceSelection(v.Collateral) + ". Give back the ones you still want."
+		removed, collateral := serviceSelection(s.Actions), serviceSelection(v.Collateral)
+		if v.MoreServiceActions > 0 {
+			more := fmt.Sprintf(", and %d more exact versions of these or other actions. /tools %s shows what is left", v.MoreServiceActions, quoteValue(v.AgentName))
+			if collateral != "" {
+				collateral += more
+			} else {
+				removed += more
+			}
+		}
+		text = fmt.Sprintf("%s: Taken away %s access to %s: %s. Later calls are refused. Actions already in flight may still happen; nothing is undone.", a, kind, name, removed)
+		if collateral != "" {
+			text += "\nThis action was part of a bundled reading grant, so these actions were also taken away: " + collateral + ". Give back the ones you still want."
 		}
 	default:
 		return false // shared already-held, not-held, agent and grant limit outcomes

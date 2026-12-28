@@ -268,6 +268,7 @@ func (c *connection) changeTools(id uuid.UUID, a launcher.ToolsChange, projects 
 			return out, err
 		}
 		out.Service = wireSelection(result.Service, nil)
+		out.MoreServiceActions = result.MoreServiceActions
 		for _, pin := range result.Collateral {
 			out.Collateral = append(out.Collateral, wirePin(pin))
 		}

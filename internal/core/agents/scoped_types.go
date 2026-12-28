@@ -279,6 +279,7 @@ type ToolChecksStopped struct {
 type ToolRightsResult struct {
 	Service               OnlineSelection
 	Collateral            []OnlineActionPin
+	MoreServiceActions    int // distinct removed versions omitted from the combined report
 	Outcome               ToolRightsOutcome
 	AgentID, WorkspaceID  uuid.UUID
 	AgentName, Right      string

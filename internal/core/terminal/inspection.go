@@ -27,16 +27,17 @@ type Inspector interface {
 }
 
 type inspectionCommand struct {
-	commandSequence int64
-	origin          message
-	localCauses     uint64
-	kind            string
-	selection       launcher.InspectTimeline
-	output          launcher.InspectOutput
-	cause           launcher.InspectCause
-	enabled         *bool
-	export          launcher.InspectExport
-	destination     string
+	commandSequence  int64
+	referenceProblem string // captured before the durable command lookup
+	origin           message
+	localCauses      uint64
+	kind             string
+	selection        launcher.InspectTimeline
+	output           launcher.InspectOutput
+	cause            launcher.InspectCause
+	enabled          *bool
+	export           launcher.InspectExport
+	destination      string
 }
 type inspectionFailure string
 
@@ -347,7 +348,14 @@ func (r *runner) inspect(j *job) (inspectionReply, error) {
 			reply.origin = message{}
 			page, err = inspector.Output(ctx, launcher.InspectOutput{Sequence: q.commandSequence, Artifact: "command"}, progress)
 			var cause interface{ InspectionCause() string }
-			if !errors.As(err, &cause) || cause.InspectionCause() != "inspection_output_unsupported" || !q.origin.canReadOutput() {
+			if !errors.As(err, &cause) || cause.InspectionCause() != "inspection_output_unsupported" {
+				break
+			}
+			if q.referenceProblem != "" {
+				reply.data = q.referenceProblem
+				return reply, nil
+			}
+			if !q.origin.canReadOutput() {
 				break
 			}
 			reply.origin = q.origin
@@ -462,6 +470,8 @@ func (r *runner) inspectionResult(reply inspectionReply, err error) {
 		return
 	}
 	switch p := reply.data.(type) {
+	case string:
+		r.window(p)
 	case lookupPending:
 		m.id("query_id", p.id)
 		m.sequence("as_of", uint64(p.through))

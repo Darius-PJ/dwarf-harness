@@ -48,7 +48,7 @@ func TestServicesOwnerCommands(t *testing.T) {
 		t.Fatal("the bulk preview didn't show exactly the reading selection", proposal)
 	}
 	command("/tools "+agent, "no tool rights")
-	command("/tools confirm", "Nothing is waiting")
+	command("/tools confirm", "Nothing is waiting", "nothing was given")
 	preview(read)
 	other, _, _, _ := openOwnerWindow(t, ctx, fixture, false)
 	other.wait(t, 0, "You're talking to")
@@ -58,7 +58,7 @@ func TestServicesOwnerCommands(t *testing.T) {
 	command("/tools", "no tool rights")
 	preview(read)
 	command("/tools confirm", "Given reading", `"A"`, `"B"`)
-	command("/tools confirm", "Nothing is waiting")
+	command("/tools confirm", "Nothing is waiting", "nothing was given")
 	command("/tools take "+agent+" read service Inbox A", "also taken away", `"B"`)
 	command("/tools "+agent, "no tool rights")
 	preview(read)
@@ -88,7 +88,7 @@ func TestServicesOwnerCommands(t *testing.T) {
 		}
 		for line := range strings.SplitSeq(text, "\n") {
 			if strings.Contains(line, "owner-only answer") || strings.Contains(line, "arguments_sha256=") ||
-				strings.HasPrefix(line, agent+"/") && strings.Contains(line, page.Agents[0].AgentID.String()) {
+				strings.HasPrefix(line, agent+", ") && !strings.Contains(line, "[timeline]") && strings.Contains(line, page.Agents[0].AgentID.String()) {
 				t.Fatal("plain outcome disclosed private body or technical identifiers", line)
 			}
 		}
