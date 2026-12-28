@@ -4,24 +4,42 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
 )
 
 // WriteFolderRecovery reports the on-disk decision, not the stopped tool's
 // later unavailable result. No absolute location or tool ID is printed.
 func WriteFolderRecovery(w io.Writer, r session.FolderRecovery) error {
-	who := r.Agent + "'s change"
+	_, err := fmt.Fprintln(w, folderRecoveryText(r))
+	return err
+}
+
+func (r *runner) folderRecovery(reports []launcher.FolderRecovery) {
+	for _, v := range reports {
+		m := message{}
+		m.sequence("change", uint64(v.Change))
+		r.folderMessage(m, "recovery="+toolsLogList(v), folderRecoveryText(session.FolderRecovery{
+			Agent: v.Agent, Folder: v.Folder, Path: v.Path, NewPath: v.NewPath,
+			Change: uint64(v.Change), RestoreOf: uint64(v.RestoreOf), Outcome: v.Outcome, Reason: v.Reason,
+			Created: v.Created, Deleted: v.Deleted, EarlierContent: v.EarlierContent, Kept: v.Kept,
+		}))
+	}
+}
+
+func folderRecoveryText(r session.FolderRecovery) string {
+	who := escape(r.Agent) + "'s change"
 	if r.RestoreOf != 0 {
 		who = fmt.Sprintf("Your restore of @%d", r.RestoreOf)
 	}
-	line := fmt.Sprintf("%s to %q in %s was cut off when the host stopped. ", who, r.Path, r.Folder)
+	line := fmt.Sprintf("%s to %s in %s was cut off when the host stopped. ", who, folderQuote(r.Path), escape(r.Folder))
 	switch r.Outcome {
 	case "applied":
 		state := "The new file is in place"
 		if r.Deleted {
 			state = "The file is gone"
 		} else if r.NewPath != "" {
-			state = fmt.Sprintf("The file is now at %q", r.NewPath)
+			state = "The file is now at " + folderQuote(r.NewPath)
 		}
 		line += fmt.Sprintf("%s (change @%d).", state, r.Change)
 	case "not_applied":
@@ -34,9 +52,9 @@ func WriteFolderRecovery(w io.Writer, r session.FolderRecovery) error {
 		if r.RestoreOf != 0 {
 			who = fmt.Sprintf("your restore of @%d", r.RestoreOf)
 		}
-		line = fmt.Sprintf("It is unknown whether %s to %q in %s went in: the file now holds something else, or couldn't be checked. Look at the file.", who, r.Path, r.Folder)
+		line = fmt.Sprintf("It is unknown whether %s to %s in %s went in: the file now holds something else, or couldn't be checked. Look at the file.", who, folderQuote(r.Path), escape(r.Folder))
 		if r.Kept {
-			condition := "if the file is exactly what " + r.Agent + " wrote, or after you move the file away"
+			condition := "if the file is exactly what " + escape(r.Agent) + " wrote, or after you move the file away"
 			if r.Deleted {
 				condition = "if the name is free"
 			} else if r.RestoreOf != 0 {
@@ -45,10 +63,11 @@ func WriteFolderRecovery(w io.Writer, r session.FolderRecovery) error {
 			line += fmt.Sprintf(" The earlier content is kept: /restore @%d puts it back %s.", r.Change, condition)
 		} else if r.EarlierContent {
 			line += " The earlier content is no longer kept."
+		} else {
+			line += fmt.Sprintf(" See change @%d in /changes.", r.Change)
 		}
 	}
-	_, err := fmt.Fprintln(w, line)
-	return err
+	return line
 }
 
 // HostCause is fixed public text. Callers supply codes, never native errors,

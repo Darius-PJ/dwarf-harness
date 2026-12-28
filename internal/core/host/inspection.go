@@ -2,12 +2,14 @@ package host
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
+	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/inspection"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/setup"
 )
@@ -95,6 +97,25 @@ func (c *connection) dispatchInspection(r launcher.Request) {
 		if err != nil {
 			c.inspectionError(r, err)
 			return
+		}
+		if page, ok := result.(launcher.InspectionPage); ok && owner != nil && (page.Kind == "" || page.Kind == "timeline" || page.Kind == "cause") {
+			for i := range page.Rows {
+				row := &page.Rows[i]
+				if row.Kind != ledger.TypeRuntimeToolResult && row.Kind != "cause" || row.ToolID == (uuid.UUID{}) || row.Withheld != "" || row.Visibility == "sealed" {
+					continue
+				}
+				switch row.Operation {
+				case "folder.read", "folder.search", "folder.write", "folder.edit", "folder.rename", "folder.delete":
+					if v := owner.InspectionFolderNotice(c.ctx, row.Sequence, page.ThroughSequence); v != nil && v.ToolID == row.ToolID {
+						wire := wireFolderNotice(*v)
+						row.Folder = &wire
+						// Keep the original page and cursor even if this optional detail cannot fit.
+						if raw, err := json.Marshal(page); err != nil || len(raw) > launcher.MaxInspectionBytes {
+							row.Folder = nil
+						}
+					}
+				}
+			}
 		}
 		c.respond(r, launcher.OK, result)
 	}()

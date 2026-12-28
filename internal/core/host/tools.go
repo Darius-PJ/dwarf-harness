@@ -27,8 +27,10 @@ func (c *connection) dispatchTools(r launcher.Request) {
 		h.mu.Unlock()
 		defer h.submissions.Done()
 
-		var projects projectNames
-		if list, ok := r.Arguments.(launcher.ToolsList); !ok || list.Attempt == nil {
+		projects := projectNames{names: []string{}}
+		list, listing := r.Arguments.(launcher.ToolsList)
+		change, changing := r.Arguments.(launcher.ToolsChange)
+		if listing && list.Attempt == nil || changing && change.Right != "folder_read" && change.Right != "folder_change" {
 			registered, err := h.composition.Workspace.ListWorkspaces()
 			if err != nil {
 				c.respondError(r, refusalCode(err), nil, err)
@@ -41,12 +43,20 @@ func (c *connection) dispatchTools(r launcher.Request) {
 		switch a := r.Arguments.(type) {
 		case launcher.ToolsList:
 			result, err = c.listTools(a, projects)
-			if errors.Is(err, agents.ErrRevision) {
-				c.respond(r, launcher.StalePage, nil)
-				return
-			}
 		case launcher.ToolsChange:
 			result, err = c.changeTools(r.CommandID, a, projects)
+		case launcher.FolderChanges:
+			result, err = c.folderChanges(a)
+		case launcher.FolderRestore:
+			result, err = c.folderRestore(r.CommandID, a)
+		case launcher.FolderForget:
+			var out launcher.FolderForgetResult
+			out.Count, out.Bytes, err = h.composition.Service.ClearFolderCopies(context.Background())
+			result = out
+		}
+		if errors.Is(err, agents.ErrRevision) {
+			c.respond(r, launcher.StalePage, nil)
+			return
 		}
 		if err != nil {
 			c.respondError(r, refusalCode(err), nil, err)
@@ -130,6 +140,13 @@ func toolProjects(registered []workspace.Workspace) projectNames {
 	return p
 }
 
+func toolsFolder(f ledger.ToolRightsFolder, name string) *launcher.ToolsFolder {
+	if f.FolderID == (uuid.UUID{}) {
+		return nil
+	}
+	return &launcher.ToolsFolder{FolderID: f.FolderID, Name: name, Platform: f.Platform, Path: f.Path, Volume: f.Volume, File: f.File}
+}
+
 func toolCoverage(src agents.ToolRightsCoverage) launcher.ToolsCoverage {
 	out := launcher.ToolsCoverage{Contexts: make([]launcher.ToolsContext, len(src.Contexts)), MoreContexts: src.MoreContexts}
 	for i, ctx := range src.Contexts {
@@ -176,6 +193,7 @@ func (c *connection) listTools(a launcher.ToolsList, projects projectNames) (lau
 		for _, row := range agent.Rights {
 			view.Rights = append(view.Rights, launcher.ToolsRight{
 				GrantID: row.GrantID, WorkspaceID: row.WorkspaceID, Project: projects.labels[row.WorkspaceID],
+				Folder:    toolsFolder(row.Folder, row.FolderName),
 				ContextID: row.ContextID, TargetContextID: row.TargetContextID, TaskID: row.TaskID,
 				Right: row.Right, PathPrefix: row.PathPrefix, Operations: row.Operations,
 				AgentWide: row.AgentWide, Derived: row.Derived, ToolsCoverage: toolCoverage(row.ToolRightsCoverage),
@@ -211,13 +229,18 @@ func (c *connection) changeTools(id uuid.UUID, a launcher.ToolsChange, projects 
 		out.WorkspaceID = projects.ids[projects.names[0]]
 	}
 	out.Project = projects.labels[out.WorkspaceID]
-	result, err := c.host.composition.Service.ChangeToolRights(context.Background(), agents.ToolRightsChange{
+	change := agents.ToolRightsChange{
 		CommandID: id, Agent: a.Agent, Action: a.Action, Right: a.Right, WorkspaceID: out.WorkspaceID,
-	})
+	}
+	if a.Folder != nil {
+		change.FolderPath = a.Folder.Path
+	}
+	result, err := c.host.composition.Service.ChangeToolRights(context.Background(), change)
 	if err != nil {
 		return launcher.ToolsChangeResult{}, err
 	}
 	out.Outcome, out.AgentID = string(result.Outcome), result.AgentID
+	out.Folder, out.FolderReason = toolsFolder(result.Folder, result.FolderName), result.FolderReason
 	if result.AgentName != "" {
 		out.AgentName = result.AgentName
 	}

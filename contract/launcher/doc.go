@@ -103,6 +103,9 @@
 //	session.list       host     no      absent         none
 //	tools.list         owner    no      absent         none
 //	tools.change       owner    yes     absent         native receipt
+//	folder.changes     owner    no      absent         none
+//	folder.restore     owner    yes     absent         native receipt
+//	folder.forget      owner    no      absent         none
 //	task_list.set      owner    yes     absent         native receipt
 //	task_list.status   owner    no      absent         none
 //	message.send       session  yes     context        F7
@@ -163,6 +166,9 @@
 //	session.list       SessionList        SessionListResult
 //	tools.list         ToolsList          ToolsListResult
 //	tools.change       ToolsChange        ToolsChangeResult
+//	folder.changes     FolderChanges      FolderChangesResult
+//	folder.restore     FolderRestore      FolderRestoreResult
+//	folder.forget      FolderForget       FolderForgetResult
 //	task_list.set      TaskListSet        TaskListResult
 //	task_list.status   TaskListStatus     TaskListResult
 //	message.send       MessageSend        MutationResult or held:HeldResult
@@ -197,10 +203,25 @@
 // attempt_state: applied for a recorded change, deciding for
 // no receipt while the connection could still submit, not_applied otherwise.
 //
-// tools.change takes give or take and read, change, checks, tasks or finish.
-// Only the first three take a project. Only given and taken write receipts.
+// tools.change takes give or take and read, change, checks, tasks, finish,
+// folder_read or folder_change. Only the first three take a project. Folder
+// rights take a path selector, omitted to take that right in every folder.
+// The recorded identity and name are owner data in tools.list and tools.change.
+// Only given and taken write receipts.
 // A replay identifies the original effect, not current coverage or a new
 // report of stopped checks. A lost reply is checked with tools.list.
+//
+// folder.changes lists up to 20 changes newest first. before_sequence is
+// exclusive and through_seq pins the history. An attempt instead checks a
+// lost folder.restore reply by original command and connection without
+// resubmitting it. folder.restore names the original intent sequence and
+// uses the owner command ID for its own intent. folder.forget drops kept
+// copies, not history, and is never retried automatically.
+//
+// folder.finished carries FolderNotice instead of the generic tool result
+// when its objects are readable. Timeline and cause rows may carry the same
+// facts without the root path. The last session.list page with window=true
+// claims any startup folder decisions once; probes leave them for a window.
 //
 // task_list.set takes on (positive turns, duration in ns and allowance in
 // micros), off, stop or resume. The native command receipt, not a launcher
@@ -300,6 +321,7 @@
 //	turn.started                  runtime.turn_bound v1         full
 //	tool.started                  runtime.tool_started v1       full
 //	tool.finished                 runtime.tool_result v1        full
+//	folder.finished               FolderNotice                  full
 //	tool.output                   ObjectRef                     full
 //	usage                         runtime.paid_result v1        full
 //	turn.finished/cancelled/failed runtime.turn_result v1        full

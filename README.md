@@ -45,6 +45,11 @@ DwarfHarness: Help
   /land cancel [Agent/Title]   ask to cancel a running landing
   /tools [Agent]         list rights, or /tools give|take Agent RIGHT [in PROJECT]
                          Rights: read, change, checks, tasks, finish.
+  /tools give Agent read|change folder PATH   give access to an ordinary folder
+  /tools take Agent read|change folder [PATH]   omit PATH to take it in every folder
+  /changes [Agent] [before @N]   list the latest 20 folder changes
+  /restore @N            put back what change @N replaced
+  /changes clear         drop all kept copies without changing your files
   /continue on Agent 8 30m $2.50   work through assigned tasks within all three limits
   /continue off Agent    finish this turn only; /continue stop Agent cancels it
   /continue resume Agent   go on with what is left
@@ -192,6 +197,98 @@ happened without sending the change again.
 
 **Until landing checks are sandboxed, code an agent writes in a Git
 project runs under your account at landing.**
+
+### Giving an agent an ordinary folder
+
+On Windows you can give an agent a folder on a local NTFS drive. It
+doesn't need to be a Git project. For example:
+
+```text
+/tools give Scout read folder "C:\Work\Field notes"
+/tools give Scout change folder C:\Work\Field notes
+/tools Scout
+/tools take Scout change folder C:\Work\Field notes
+/tools take Scout read folder
+```
+
+Use `/tools give Agent read folder PATH` or `/tools give Agent change
+folder PATH`. Use the full path of an existing folder. Double quotes are
+optional, even with spaces. The two rights are separate. `read` lets the
+agent list, search and read files. The agent gets the folder's name and
+ID, not its full path. File names and contents it reads go to the model
+provider. If names coincide, agents see a number such as `Notes (2)`;
+the number can change when you give an older folder again. `/tools`
+shows both the recorded path and the current name.
+
+**`change` lets the agent create, rewrite, edit, rename and delete files
+directly, without checks, landing or your approval.** It doesn't give
+read access or let the agent run checks or commands.
+
+Files such as a shell profile, startup script or editor configuration may run code when another program reads them. Giving change rights to their folder can therefore run an agent's code under your account outside its tool rights.
+
+Until landing checks run in the sandbox, code an agent writes in a Git project also runs under your account when you land it.
+
+**The first folder give upgrades the colony.** Older versions that don't
+know folder rights can no longer open it. The agent gets the right in
+every context, including future ones, from its next turn. To remove it,
+use `/tools take Agent read folder [PATH]` or `/tools take Agent change
+folder [PATH]`. Omit the path to take that right in **every** ordinary
+folder. Without `folder`, `read` and `change` still refer to projects.
+A take uses the recorded path, ignoring case, slash direction and a final
+slash. It works even if the folder is gone. A moved or replaced folder
+must be given again. Taking the right doesn't undo earlier changes.
+
+Don't give a drive's top folder, your colony, any of the Windows AppData
+folders, their parents or anything inside them. You can't give the
+running program's folder or a parent of it, Git data, a path through a
+link or junction, or an online-only folder. **Never give another colony's
+folder or a folder containing it:** dwarf-harness doesn't recognise
+other colonies. Online-only files are refused, never downloaded. Make
+them available on this device first. Real OneDrive files haven't been
+tested.
+
+The tools handle ordinary UTF-8 text without NUL bytes, not UTF-16.
+A read must fit whole within both the requested byte limit and the
+turn's result limit. A file too large for the agent to read can't be
+changed by the agent. Both the earlier and new content of a change must
+fit in 1 MiB each. Paths inside the folder and the recorded folder path
+are limited to 1,024 bytes each. A search examines at most 4,096 entries
+and 4 MiB of file contents, subject to the turn's lower limits. Links,
+files with multiple names and Git data aren't followed. Read-only,
+hidden, system or encrypted files, extra streams and permissions a
+rewrite would lose can prevent a change.
+
+If another program deletes or replaces the same file in the very instant an agent's change goes in, that program's version can be lost; a program that writes the file in place is held off.
+
+#### Seeing and undoing changes
+
+```text
+/changes [Agent] [before @N]
+/restore @N
+/changes clear
+```
+
+`/changes` shows the latest 20 changes, newest first. Use the change
+number it prints (not a window message number) for `/changes before @N`
+or `/restore @N`. `before` and `clear` are command words, not agent
+names. A restore is your own change; it needs no current grant. You can
+undo it by restoring its new number. If a file changed again, undo later
+changes newest first. To recover kept content without overwriting an
+outside edit, move the current file away first. Folders created along
+the way stay in place even after a restore.
+
+Copies in the colony can include files an agent deleted. **They aren't
+a backup.** The oldest go first at 64 MiB or 4,096 copies. `/changes`
+shows whether earlier content is still kept. `/changes clear` drops
+all kept copies, not your files or the history. Renames can still be
+reversed. If a restore reply is lost, use `/reconnect` in the same
+window to check it without sending it again.
+
+Recovery checks the file and never retries an interrupted change. If
+the outcome is unknown, look at the file. An interrupted change can
+leave an empty folder.
+
+A temporary file named .dwarf-….tmp can remain beside a file after a killed write; the next start removes it.
 
 ### Working through assigned tasks
 

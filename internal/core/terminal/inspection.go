@@ -506,7 +506,11 @@ func (r *runner) inspectionResult(reply inspectionReply, err error) {
 }
 
 func renderTimelineRow(row launcher.TimelineRow) string {
-	return timelineFields(row, Log, func(code string) string { return HostCauseFor(code).Next })
+	line := timelineFields(row, Log, func(code string) string { return HostCauseFor(code).Next })
+	if row.Folder != nil {
+		line = strings.TrimSuffix(line, "\n") + " folder.finished " + toolsLogList(row.Folder) + "\n"
+	}
+	return line
 }
 
 func timelineFields(row launcher.TimelineRow, format Format, advice func(string) string) string {

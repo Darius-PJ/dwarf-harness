@@ -312,6 +312,20 @@ func (c *connection) listSessions(r launcher.Request) {
 			UnknownHolds: row.UnknownHolds, UnknownHeldMicros: row.UnknownHeldMicros, QuarantinedChecks: row.QuarantinedChecks,
 		})
 	}
+	// Session probes and stale partial pages must not consume the startup report.
+	if a.Window && out.NextAgentID == (uuid.UUID{}) {
+		c.host.mu.Lock()
+		reports := c.host.composition.FolderRecovery
+		c.host.composition.FolderRecovery = nil
+		c.host.mu.Unlock()
+		for _, v := range reports {
+			out.FolderRecovery = append(out.FolderRecovery, launcher.FolderRecovery{
+				Agent: v.Agent, Folder: v.Folder, Path: v.Path, NewPath: v.NewPath,
+				Change: int64(v.Change), RestoreOf: int64(v.RestoreOf), Outcome: v.Outcome, Reason: v.Reason,
+				Created: v.Created, Deleted: v.Deleted, EarlierContent: v.EarlierContent, Kept: v.Kept,
+			})
+		}
+	}
 	c.respond(r, launcher.OK, out)
 }
 
@@ -880,6 +894,8 @@ func wireEvent(e session.Event) (any, error) {
 			return nil, err
 		}
 		return launcher.TaskListNotice{Change: launcher.RecordPayload{RecordType: ledger.TypeRuntimeTaskListChanged, RecordVersion: 1, Payload: raw}, TaskContextID: v.TaskContextID, RelatedContextID: v.RelatedContextID, RemainingMicros: v.RemainingMicros}, nil
+	case session.FolderNotice:
+		return wireFolderNotice(v), nil
 	case session.ChecksNotice:
 		return launcher.ChecksNotice{ToolID: v.ToolID, Outcome: v.Outcome, ResourceState: v.ResourceState, Cause: launcher.ChecksCause(v.Cause)}, nil
 	case session.ValidationView:

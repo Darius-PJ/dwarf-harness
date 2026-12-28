@@ -494,6 +494,12 @@ func nativeEvent(event launcher.Event) (any, error) {
 			return nil, launcher.ErrProtocol
 		}
 		return session.TaskListChange{Change: change, TaskContextID: p.TaskContextID, RelatedContextID: p.RelatedContextID, RemainingMicros: p.RemainingMicros}, nil
+	case launcher.FolderNotice:
+		return session.FolderNotice{
+			ToolID: p.ToolID, Operation: p.Operation, Outcome: p.Outcome, FolderID: p.FolderID,
+			Folder: p.Folder, FolderPath: p.FolderPath, Path: p.Path, NewPath: p.NewPath, Cause: p.Cause,
+			Change: uint64(p.Change), Native: p.Native, Created: p.Created,
+		}, nil
 	case launcher.ChecksNotice:
 		return session.ChecksNotice{ToolID: p.ToolID, Outcome: p.Outcome, ResourceState: p.ResourceState, Cause: session.ChecksCause(p.Cause)}, nil
 	case launcher.ValidationView:

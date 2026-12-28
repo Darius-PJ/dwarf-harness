@@ -240,15 +240,14 @@
 // F2-20 is ticket 20's part of F2, frozen (D196), adding one
 // version-1 receipt and optional keys to two earlier F2 types; record
 // availability implies no operational producer, validation gate or landing.
-// F3-160 is ticket 160's part of F3, frozen (D207), also by addition
-// to format version 1; record availability implies no tool rights writer.
+// F3-160 is ticket 160's part of F3, frozen (D207, D210), adding agent
+// tool rights, including finish, to format version 1.
 // F3-161 is ticket 161's part of F3, frozen (D209), adding web variants
 // to F3-160 and a passive operation to F3-15 without a new record type.
 // F3-163 is ticket 163's part of F3, frozen (D211), adding folder variants
 // to F3-160, six F3-15 operations and two types for folder changes.
-// Record availability implies no folder writer.
-// F3-166 is ticket 166's part of F3, frozen (D208), also by addition
-// to format version 1; record availability implies no task list writer.
+// F3-166 is ticket 166's part of F3, frozen (D208), adding task list
+// changes to format version 1. Core writes F3-160, F3-163 and F3-166.
 // The type namespace "ledger." is reserved for F0
 // record types: no other record family may use it. The namespace "fixture."
 // is reserved for this contract's golden fixtures and tests: no record
@@ -4947,8 +4946,8 @@
 //
 // # F3-160: tool rights by agent
 //
-// F3-160 is frozen (D207). C3 owns these payloads. Only internal/core/agents
-// may produce them through Core's ledger store. This freeze adds no writer.
+// F3-160 is frozen (D207, D210). C3 owns these payloads. Only
+// internal/core/agents writes them through Core's ledger store.
 // The version-1 grant codecs, groups and goldens of F3-11 are unchanged.
 //
 // Members in compact wire and preimage order; ? means omitted when absent:
@@ -5050,15 +5049,15 @@
 //
 // TestToolRightsRoundTrip -update writes testdata/f3/160/log's two example
 // commits: a read give in one project and a read take across all projects.
-// TestToolRightsFinishRoundTrip -update writes the finish give and take in
-// testdata/f3/160/finish/log. These illustrate the groups, not an agent
-// and workspace registration log.
+// TestToolRightsFinishRoundTrip -update writes the finish give and take
+// (kind assigned_task, only task.complete) in testdata/f3/160/finish/log.
+// These illustrate the groups, not an agent and workspace registration log.
 //
 // # F3-166: continuing through an agent's task list
 //
 // F3-166 is frozen (D208). C3 owns the payloads; only internal/core/agents
-// may produce them through Core's ledger store. This freeze adds replay,
-// not a writer. It changes no earlier codec, group encoding or golden.
+// writes them through Core's ledger store. No earlier codec, group encoding
+// or golden changes.
 //
 // One commit, in order, is ledger.command v1, runtime.task_list_changed v1,
 // runtime.command_receipt v2. The command and receipt actors are the
@@ -5109,6 +5108,8 @@
 // Resume needs an existing run and returns to on. Off, stop, turn and end
 // require on. Off and stop leave the list stopped with reason owner_off and
 // owner_stop respectively. End leaves it stopped with the submitted details.
+// On end, task_binding and turn_id name the task and the list turn the stop
+// concerns; related_task_id names the dependency task it refers to.
 // Turn keeps it on, copies the submitted turn_id and task_binding, and adds
 // one to turns_started without exceeding max_turns. Its ID must be unique
 // in the current run and have no native work. No other action carries turn
@@ -5199,7 +5200,7 @@
 // # F3-163: folder rights and changes
 //
 // F3-163 is frozen (D211). C3 owns the payloads; only internal/core/agents
-// may produce them through Core's ledger store. This freeze adds no writer.
+// writes them through Core's ledger store.
 // No F3-11 resource, receipt or codec changes. Earlier goldens are unchanged.
 //
 // F3-160 adds two rights in the new region kind folder. Its grant and

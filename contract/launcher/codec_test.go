@@ -130,6 +130,7 @@ func TestRoundTrip(t *testing.T) {
 		{Sequence: 15, Type: "outage.began", Data: notice},
 		{Sequence: 16, Type: "validation.request_ended", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), OperationID: testID(25), Data: validation},
 		{Sequence: 17, Type: "validation.hook_refused", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), Data: ValidationHookRefusal{HookID: "after_turn", Reason: "validation_disabled"}},
+		{Sequence: 17, Type: "folder.finished", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), TurnID: testID(8), Data: FolderNotice{ToolID: testID(7), Operation: "folder.edit", Outcome: "ok", FolderID: testID(12), Folder: "Notes", FolderPath: `C:\Notes`, Path: "draft.txt", Change: 14, Native: "applied"}},
 		{Sequence: 17, Type: "checks.check_finished", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), TurnID: testID(8), Data: ChecksNotice{ToolID: testID(7), Outcome: "failed", ResourceState: "closed", Cause: ChecksCause{Code: "checks_failed", Reason: "required_failed", RunID: testID(9), CheckName: testID(10).String() + ":unit"}}},
 	}
 	mutation := MutationResult{RequestID: testID(9), BindingSequence: 12, State: "resolved", Outcome: "applied", TurnID: testID(8)}
@@ -139,6 +140,8 @@ func TestRoundTrip(t *testing.T) {
 		LastTurn:    &SnapshotTurn{Sequence: 11, TurnID: testID(8), Result: RecordPayload{"runtime.turn_result", 1, []byte(`{"turn_id":"01000000-0000-7000-8000-000000000008","bound_sequence":10,"outcome":"finished","reason":"natural_stop","model_calls":1,"tool_dispatches":0,"final_message_object":{"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bytes":5},"ending_sequence":11}`)}},
 		Validations: []ValidationView{{ValidationID: testID(24), State: "failed", Visibility: "sealed"}},
 	}}}
+	folder := &ToolsFolder{FolderID: testID(12), Platform: "windows", Name: "Notes", Path: `C:\Notes`, Volume: "1234567890abcdef", File: "1234567890abcdef1234567890abcdef"}
+	edit := FolderChange{Sequence: 14, Agent: "Scout", Folder: folder.Name, FolderPath: folder.Path, FolderID: folder.FolderID, Operation: "folder.edit", Path: "draft.txt", Outcome: "applied", EarlierContent: true, Kept: true}
 	rows := []struct {
 		op                string
 		arguments, result any
@@ -147,7 +150,8 @@ func TestRoundTrip(t *testing.T) {
 		{"host.status", HostStatus{}, status, ""},
 		{"host.watch", HostWatch{2}, status, ""},
 		{"host.shutdown", HostShutdown{}, HostStatusResult{HostID: testID(3), ColonyID: testID(2), State: "quiescing", LifecycleRevision: 4}, "host"},
-		{"session.list", SessionList{Limit: 128}, SessionListResult{
+		{"session.list", SessionList{Limit: 128, Window: true}, SessionListResult{
+			FolderRecovery: []FolderRecovery{{Agent: "Scout", Folder: "Notes", Path: "draft.txt", Change: 9, Outcome: "unknown", EarlierContent: true, Kept: true}},
 			Rows: []SessionRow{{
 				AgentID: testID(4), AgentName: "Scout", SessionID: testID(5), ContextID: testID(6), Title: "Synthetic", ContextRevision: 1,
 				UnknownHolds: 2, UnknownHeldMicros: "18446744073709551614", QuarantinedChecks: 1,
@@ -170,6 +174,18 @@ func TestRoundTrip(t *testing.T) {
 			ToolsCoverage: ToolsCoverage{Contexts: []ToolsContext{{testID(6), "Work"}}, MoreContexts: 1},
 			ChecksStopped: []ToolsChecksStopped{{WorkspaceID: testID(10), Project: "Notes", ContextID: testID(6), Title: "Work"}}, ColonyUpgraded: true,
 		}, ""},
+		{"tools.change", ToolsChange{Agent: "Scout", Action: "give", Right: "folder_change", Folder: &FolderSelector{Path: folder.Path}}, ToolsChangeResult{
+			Outcome: "given", AgentName: "Scout", AgentID: testID(4), Right: "folder_change", Folder: folder, Projects: []string{},
+			ToolsCoverage: ToolsCoverage{Contexts: []ToolsContext{{testID(6), "Work"}}}, ChecksStopped: []ToolsChecksStopped{},
+		}, ""},
+		{"tools.list", ToolsList{Limit: 1}, ToolsListResult{Agents: []ToolsAgent{{
+			AgentID: testID(4), AgentName: "Scout", OtherOperations: []string{}, ToolsCoverage: ToolsCoverage{Contexts: []ToolsContext{}},
+			Rights: []ToolsRight{{GrantID: testID(11), Folder: folder, Right: "folder_read", Operations: []string{"folder.read", "folder.search"}, AgentWide: true, ToolsCoverage: ToolsCoverage{Contexts: []ToolsContext{}}}},
+		}}, ThroughSeq: 17}, ""},
+		{"folder.changes", FolderChanges{Agent: "Scout", BeforeSequence: 15, Limit: 20}, FolderChangesResult{Rows: []FolderChange{edit}, ThroughSeq: 17, KeptBytes: 7, LimitBytes: 64 << 20}, ""},
+		{"folder.changes", FolderChanges{Attempt: &ToolsAttempt{CommandID: testID(9), ConnectionID: testID(7)}}, FolderChangesResult{Rows: []FolderChange{}, ThroughSeq: 21, AttemptSequence: 19, AttemptOutcome: "applied"}, ""},
+		{"folder.restore", FolderRestore{IntentSequence: 14}, FolderRestoreResult{Original: &edit, Sequence: 19, Outcome: "applied"}, ""},
+		{"folder.forget", FolderForget{}, FolderForgetResult{Count: 2, Bytes: 14}, ""},
 		{"message.send", MessageSend{testID(8), "hello", []ArtifactRef{{10, digest, 5}}}, mutation, "context"},
 		{"turn.cancel", TurnCancel{testID(8)}, mutation, "continuation"},
 		{"promotion.request", PromotionRequest{WorkspaceID: testID(10), Head: testID(11)}, mutation, "context"},

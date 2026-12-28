@@ -68,6 +68,9 @@ var operations = map[string]operation{
 	"session.list":         operationOf[SessionList, SessionListResult](HostScope, NoIdempotency),
 	"tools.list":           operationOf[ToolsList, ToolsListResult](ColonyOwnerScope, NoIdempotency),
 	"tools.change":         operationOf[ToolsChange, ToolsChangeResult](ColonyOwnerScope, NativeReceipt),
+	"folder.changes":       operationOf[FolderChanges, FolderChangesResult](ColonyOwnerScope, NoIdempotency),
+	"folder.restore":       operationOf[FolderRestore, FolderRestoreResult](ColonyOwnerScope, NativeReceipt),
+	"folder.forget":        operationOf[FolderForget, FolderForgetResult](ColonyOwnerScope, NoIdempotency),
 	"task_list.set":        operationOf[TaskListSet, TaskListResult](ColonyOwnerScope, NativeReceipt),
 	"task_list.status":     operationOf[TaskListStatus, TaskListResult](ColonyOwnerScope, NoIdempotency),
 	"message.send":         operationOf[MessageSend, MutationResult](SessionScope, LauncherBind, "context"),
@@ -454,16 +457,69 @@ func validateValue(value any) error {
 			return ErrProtocol
 		}
 	case ToolsRight:
-		if !toolRight(p.Right) || len(p.Operations) == 0 {
+		if !toolRight(p.Right) || len(p.Operations) == 0 || isFolderRight(p.Right) != (p.Folder != nil) ||
+			p.Folder != nil && (p.Project != "" || p.WorkspaceID != (uuid.UUID{})) {
 			return ErrProtocol
 		}
 	case ToolsChange:
 		if p.Agent == "" || p.Action != "give" && p.Action != "take" || !toolRight(p.Right) ||
-			p.Project != "" && (p.Right == "tasks" || p.Right == "finish") {
+			p.Project != "" && (p.Right == "tasks" || p.Right == "finish" || isFolderRight(p.Right)) ||
+			p.Folder != nil && (!isFolderRight(p.Right) || p.Folder.Path == "") ||
+			isFolderRight(p.Right) && p.Action == "give" && p.Folder == nil {
 			return ErrProtocol
 		}
 	case ToolsChangeResult:
-		if !toolRight(p.Right) || !slices.Contains([]string{"given", "taken", "already_held", "not_held", "agent_unknown", "project_required", "project_unknown", "grant_spans_projects", "grant_limit", "too_many_grants"}, p.Outcome) {
+		if !toolRight(p.Right) || !slices.Contains([]string{"given", "taken", "already_held", "not_held", "agent_unknown", "project_required", "project_unknown", "grant_spans_projects", "grant_limit", "too_many_grants", "folder_path_invalid", "folder_not_allowed"}, p.Outcome) ||
+			(p.Outcome == "folder_not_allowed") != (p.FolderReason != "") ||
+			!slices.Contains([]string{"", "protected", "unsupported"}, p.FolderReason) ||
+			!isFolderRight(p.Right) && (p.Folder != nil || strings.HasPrefix(p.Outcome, "folder_")) ||
+			isFolderRight(p.Right) && (p.Project != "" || p.WorkspaceID != (uuid.UUID{}) || p.Outcome == "given" && !p.Replayed && p.Folder == nil) {
+			return ErrProtocol
+		}
+	case ToolsFolder:
+		if p.Platform != "windows" || p.Path == "" || p.Volume == "" || p.File == "" {
+			return ErrProtocol
+		}
+	case FolderChanges:
+		if p.Limit < 0 || p.Limit > 20 || p.BeforeSequence < 0 || p.ThroughSeq != nil && *p.ThroughSeq < 0 ||
+			p.Attempt != nil && (p.Agent != "" || p.ThroughSeq != nil || p.BeforeSequence != 0) {
+			return ErrProtocol
+		}
+	case FolderChangesResult:
+		if p.Rows == nil || len(p.Rows) > 20 || p.ThroughSeq < 0 || p.NextBefore < 0 || p.KeptBytes < 0 || p.LimitBytes < 0 || p.AttemptSequence < 0 ||
+			!slices.Contains([]string{"", "not_found", "deciding", "applied", "not_applied", "unknown"}, p.AttemptOutcome) ||
+			p.AgentUnknown && p.AttemptOutcome != "" ||
+			(p.AgentUnknown || p.AttemptOutcome != "") && (len(p.Rows) != 0 || p.NextBefore != 0) ||
+			p.AttemptOutcome != "deciding" && (p.AttemptSequence == 0) != (p.AttemptOutcome == "" || p.AttemptOutcome == "not_found") {
+			return ErrProtocol
+		}
+	case FolderChange:
+		if p.Sequence <= 0 || p.RestoreOf < 0 || !agentName(p.Agent) || p.Kept && !p.EarlierContent ||
+			!slices.Contains([]string{"folder.write", "folder.edit", "folder.rename", "folder.delete", "folder.restore"}, p.Operation) ||
+			!slices.Contains([]string{"applied", "not_applied", "unknown", "deciding"}, p.Outcome) {
+			return ErrProtocol
+		}
+	case FolderRestore:
+		if p.IntentSequence <= 0 {
+			return ErrProtocol
+		}
+	case FolderRestoreResult:
+		if p.Sequence < 0 || (p.Original == nil) != (p.Outcome == "not_found") ||
+			!slices.Contains([]string{"applied", "not_applied", "unknown", "unchanged", "not_found", "refused"}, p.Outcome) {
+			return ErrProtocol
+		}
+	case FolderForgetResult:
+		if p.Count < 0 || p.Bytes < 0 {
+			return ErrProtocol
+		}
+	case FolderNotice:
+		if p.Change < 0 || (p.Change == 0) != (p.Native == "") ||
+			!slices.Contains([]string{"", "applied", "not_applied", "unknown"}, p.Native) ||
+			!slices.Contains([]string{"folder.read", "folder.search", "folder.write", "folder.edit", "folder.rename", "folder.delete"}, p.Operation) {
+			return ErrProtocol
+		}
+	case FolderRecovery:
+		if p.Change <= 0 || p.RestoreOf < 0 || p.Kept && !p.EarlierContent || !slices.Contains([]string{"applied", "not_applied", "unknown"}, p.Outcome) {
 			return ErrProtocol
 		}
 	case SessionList:
@@ -639,14 +695,18 @@ func validateValue(value any) error {
 	return nil
 }
 
-// ToolRights returns the rights supported by this launcher, in display order.
-// The ledger may already recognize rights the launcher cannot change yet.
+// ToolRights returns the standalone right words, in display order.
+// The terminal spells folder rights as "read folder" and "change folder".
 func ToolRights() []string {
 	return []string{"read", "change", "checks", "tasks", "finish"}
 }
 
 func toolRight(right string) bool {
-	return slices.Contains(ToolRights(), right)
+	return isFolderRight(right) || slices.Contains(ToolRights(), right)
+}
+
+func isFolderRight(right string) bool {
+	return right == "folder_read" || right == "folder_change"
 }
 
 func validHolds(count int64, micros string) bool {
@@ -690,6 +750,8 @@ func eventDataType(kind string) (reflect.Type, string) {
 		return reflect.TypeFor[TaskBinding](), ""
 	case "continue.changed":
 		return reflect.TypeFor[TaskListNotice](), ""
+	case "folder.finished":
+		return reflect.TypeFor[FolderNotice](), ""
 	case "checks.check_finished", "checks.ended", "checks.refused":
 		return reflect.TypeFor[ChecksNotice](), ""
 	case "tool.output":

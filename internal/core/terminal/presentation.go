@@ -161,6 +161,11 @@ func (r *runner) help() {
   /land cancel [Agent/Title]   ask to cancel a running landing
   /tools [Agent]         list rights, or /tools give|take Agent RIGHT [in PROJECT]
                          ` + toolsRightsLine + `
+  /tools give Agent read|change folder PATH   give access to an ordinary folder
+  /tools take Agent read|change folder [PATH]   omit PATH to take it in every folder
+  /changes [Agent] [before @N]   list the latest 20 folder changes
+  /restore @N            put back what change @N replaced
+  /changes clear         drop all kept copies without changing your files
   /continue on Agent 8 30m $2.50   work through assigned tasks within all three limits
   /continue off Agent    finish this turn only; /continue stop Agent cancels it
   /continue resume Agent   go on with what is left

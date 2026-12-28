@@ -22,7 +22,7 @@ type ToolOwner interface {
 }
 
 var toolsRightsLine = "Rights: " + strings.Join(launcher.ToolRights(), ", ") + "."
-var toolsUsage = "Use /tools, /tools Agent, /tools give Agent RIGHT [in PROJECT] or /tools take Agent RIGHT [in PROJECT]. " + toolsRightsLine + " Nothing was sent."
+var toolsUsage = "Use /tools, /tools Agent, /tools give Agent RIGHT [in PROJECT] or /tools take Agent RIGHT [in PROJECT]. " + toolsRightsLine + " Nothing was sent. For a folder: /tools give Agent read folder PATH, or change folder PATH."
 
 func parseToolsChange(rest string, fields []string) (launcher.ToolsChange, bool) {
 	var a launcher.ToolsChange
@@ -36,8 +36,12 @@ func parseToolsChange(rest string, fields []string) (launcher.ToolsChange, bool)
 	if len(fields) == 3 {
 		return a, true
 	}
-	region, _, _ := ledger.ToolRightsBundle(a.Right)
-	if region != "workspace" || len(fields) < 5 || fields[3] != "in" {
+	if fields[3] == "folder" && (a.Right == "read" || a.Right == "change") {
+		a.Right = "folder_" + a.Right
+		if len(fields) == 4 {
+			return a, a.Action == "take"
+		}
+	} else if region, _, _ := ledger.ToolRightsBundle(a.Right); region != "workspace" || len(fields) < 5 || fields[3] != "in" {
 		return a, false
 	}
 	// Only the first four words are tokens. Spaces inside a name or a
@@ -45,11 +49,19 @@ func parseToolsChange(rest string, fields []string) (launcher.ToolsChange, bool)
 	for _, word := range fields[:4] {
 		rest = strings.TrimPrefix(strings.TrimSpace(rest), word)
 	}
-	a.Project = strings.TrimSpace(rest)
-	if len(a.Project) >= 2 && a.Project[0] == '"' && a.Project[len(a.Project)-1] == '"' {
-		a.Project = a.Project[1 : len(a.Project)-1]
+	path := strings.TrimSpace(rest)
+	if len(path) >= 2 && path[0] == '"' && path[len(path)-1] == '"' {
+		path = path[1 : len(path)-1]
 	}
-	return a, a.Project != "" && !strings.Contains(a.Project, `"`)
+	if path == "" || strings.Contains(path, `"`) {
+		return a, false
+	}
+	if fields[3] == "folder" {
+		a.Folder = &launcher.FolderSelector{Path: path}
+	} else {
+		a.Project = path
+	}
+	return a, true
 }
 
 func toolsListJob(q launcher.ToolsList) job {
@@ -225,6 +237,21 @@ func toolsLogList(rows any) string {
 	return string(raw)
 }
 
+func toolsFolderLog(f *launcher.ToolsFolder) string {
+	if f == nil {
+		return ""
+	}
+	return fmt.Sprintf(" folder=%q path=%q folder_id=%s volume=%s file_id=%s", f.Name, f.Path, f.FolderID, f.Volume, f.File)
+}
+
+func folderRight(right, path string) string {
+	word := strings.TrimPrefix(right, "folder_")
+	if path == "" {
+		return word + " in every folder"
+	}
+	return word + " folder " + folderQuote(path)
+}
+
 func (r *runner) showTools(a launcher.ToolsAgent) {
 	m := message{}
 	m.id("agent_id", a.AgentID)
@@ -233,10 +260,13 @@ func (r *runner) showTools(a launcher.ToolsAgent) {
 	for _, row := range a.Rights {
 		if r.cfg.Format == Log {
 			r.logMessage(m, lineIDs{}, "tools", fmt.Sprintf("agent=%q agent_id=%s right=%s project=%q workspace_id=%s grant_id=%s context_id=%s target_context_id=%s task_id=%s prefix=%q operations=%q agent_wide=%t derived=%t contexts=%q more_contexts=%d",
-				a.AgentName, a.AgentID, row.Right, row.Project, row.WorkspaceID, row.GrantID, row.ContextID, row.TargetContextID, row.TaskID, row.PathPrefix, strings.Join(row.Operations, ","), row.AgentWide, row.Derived, toolsLogList(row.Contexts), row.MoreContexts))
+				a.AgentName, a.AgentID, row.Right, row.Project, row.WorkspaceID, row.GrantID, row.ContextID, row.TargetContextID, row.TaskID, row.PathPrefix, strings.Join(row.Operations, ","), row.AgentWide, row.Derived, toolsLogList(row.Contexts), row.MoreContexts)+toolsFolderLog(row.Folder))
 			continue
 		}
 		label := toolRegion(row.Right, row.Project)
+		if f := row.Folder; f != nil {
+			label = folderRight(row.Right, f.Path) + " (agents see " + folderQuote(f.Name) + ")"
+		}
 		if row.PathPrefix != "" {
 			label += " [" + quoteValue(row.PathPrefix) + "]"
 		}
@@ -269,9 +299,16 @@ func (r *runner) showTools(a launcher.ToolsAgent) {
 func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launcher.ToolsChangeResult) {
 	m.id("agent_id", v.AgentID)
 	m.id("workspace_id", v.WorkspaceID)
+	if v.Folder != nil {
+		m.id("folder_id", v.Folder.FolderID)
+	}
 	if r.cfg.Format == Log {
+		extra := toolsFolderLog(v.Folder)
+		if v.FolderReason != "" {
+			extra += " reason=" + v.FolderReason
+		}
 		r.logMessage(m, lineIDs{}, "tools", fmt.Sprintf("command_id=%s agent=%q agent_id=%s action=%s right=%s project=%q workspace_id=%s outcome=%s contexts=%q more_contexts=%d checks_stopped=%q colony_upgraded=%t projects=%q replayed=%t",
-			m.subject.ID, v.AgentName, v.AgentID, request.Action, v.Right, v.Project, v.WorkspaceID, v.Outcome, toolsLogList(v.Contexts), v.MoreContexts, toolsLogList(v.ChecksStopped), v.ColonyUpgraded, toolsLogList(v.Projects), v.Replayed))
+			m.subject.ID, v.AgentName, v.AgentID, request.Action, v.Right, v.Project, v.WorkspaceID, v.Outcome, toolsLogList(v.Contexts), v.MoreContexts, toolsLogList(v.ChecksStopped), v.ColonyUpgraded, toolsLogList(v.Projects), v.Replayed)+extra)
 		return
 	}
 	if v.Replayed {
@@ -280,6 +317,16 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 	}
 	a := escape(v.AgentName)
 	right := toolRegion(v.Right, v.Project)
+	if strings.HasPrefix(v.Right, "folder_") {
+		var path string
+		if request.Folder != nil {
+			path = request.Folder.Path
+			if v.Folder != nil {
+				path = v.Folder.Path
+			}
+		}
+		right = folderRight(v.Right, path)
+	}
 	contexts := r.toolContexts(v.AgentID, v.ToolsCoverage)
 	var names []string
 	for _, name := range v.Projects {
@@ -289,9 +336,24 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 	var text string
 	switch v.Outcome {
 	case "given":
-		text = fmt.Sprintf("Given %s. It covers %s, and contexts created later. It is offered from the agent's next turn. Capacity and spending limits are unchanged.", right, contexts)
+		text = "Given " + right + "."
+		if f := v.Folder; f != nil {
+			if v.Right == "folder_read" {
+				text += " " + a + " can list, search and read text files in it. "
+			} else {
+				text += " " + a + " can create, change, rename and delete text files in it. Changes go straight into the folder, without checks or your approval. Change does not include read."
+				text += "\n- What a file held before a change is kept in the colony, up to 64 MiB in all, so /restore can put it back. That includes files an agent deleted. /changes lists the changes; /changes clear drops the copies."
+				text += "\n- A file that another program runs by itself, such as a PowerShell profile or a startup script, is a risk: an agent that can change it can run code under your account."
+				text += "\n- Until landing checks run in the sandbox, code an agent writes in a Git project also runs under your account when you land it.\n"
+			}
+			text += "Agents see it as " + folderQuote(f.Name) + ", not where it is."
+		}
+		text += fmt.Sprintf(" It covers %s, and contexts created later. It is offered from the agent's next turn. Capacity and spending limits are unchanged.", contexts)
 	case "taken":
 		text = fmt.Sprintf("Taken away %s from %s; contexts created later don't get it. The next call is refused, also in a running turn. What was already done stays done.", right, contexts)
+		if v.Right == "folder_change" {
+			text += " What was changed stays changed; /changes and /restore still work."
+		}
 		if len(v.ChecksStopped) != 0 {
 			var stopped launcher.ToolsCoverage
 			seen := make(map[uuid.UUID]bool)
@@ -312,6 +374,16 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 		text = fmt.Sprintf("Already holds %s in all its contexts, also later ones. Nothing changed.", right)
 	case "not_held":
 		text = fmt.Sprintf("Doesn't hold %s. Nothing changed.", right)
+		if request.Folder != nil {
+			text += " /tools " + a + " shows each folder's path as recorded; use that spelling."
+		}
+	case "folder_path_invalid":
+		text = `That isn't the full path of an existing folder, for example C:\Work\Notes. Nothing changed.`
+	case "folder_not_allowed":
+		text = "Folders can be given only on a local NTFS drive on Windows. Nothing changed."
+		if v.FolderReason == "protected" {
+			text = "That folder can't be given. It may be online only, reached through a link, or a drive's top folder. It may hold or lie inside dwarf-harness's storage or program, your Windows account's AppData, or a repository's Git data. Give an ordinary folder, such as one in Documents. Nothing changed."
+		}
 	case "agent_unknown":
 		r.report(m, unknownToolAgent(request.Agent))
 		return
@@ -329,6 +401,9 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 		text = "The host holds as many grants as it can record; nothing changed. Take away rights that are no longer needed, then repeat."
 	case "too_many_grants":
 		text = fmt.Sprintf("%s is held through too many grants to take away at once; nothing changed. Take it one project at a time.", v.Right)
+		if strings.HasPrefix(v.Right, "folder_") {
+			text = "Too many grants to take away at once; nothing changed. Take one folder at a time."
+		}
 	}
 	if v.ColonyUpgraded {
 		text += " This change upgraded the colony: older versions of dwarf-harness will no longer open it, but nothing in the colony is lost."

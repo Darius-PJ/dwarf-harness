@@ -131,6 +131,33 @@ func inspectionContent(body []byte, class inspection.ContentClass, visit func(st
 	}
 }
 
+// InspectionFolderNotice projects only an already selected result. The
+// inspection view needs the historical label, never the folder's root path.
+func (s *Service) InspectionFolderNotice(ctx context.Context, sequence, through int64) *session.FolderNotice {
+	if sequence <= 0 || through < sequence || s.enter(ctx) != nil {
+		return nil
+	}
+	defer s.active.Done()
+	record, ok, err := s.sourceRecord(ctx, nil, sequence, uint64(through))
+	if err != nil || !ok || record.Type != ledger.TypeRuntimeToolResult {
+		return nil
+	}
+	events, err := loopEvents(record)
+	if err != nil || len(events) == 0 {
+		return nil
+	}
+	notice := s.folderNotice(ctx, events[0], uint64(through))
+	if notice == nil {
+		return nil
+	}
+	notice.FolderPath = ""
+	raw, err := json.Marshal(notice)
+	if err != nil || s.InspectionVeto(inspection.JSON, raw) != inspection.Clean {
+		return nil
+	}
+	return notice
+}
+
 // ReadInspectionObject accepts references only from a verified operational
 // record. It never uses a supplied path, a materialization or a current head.
 func (s *Service) ReadInspectionObject(ctx context.Context, source ledger.Record, artifact string) ([]byte, error) {

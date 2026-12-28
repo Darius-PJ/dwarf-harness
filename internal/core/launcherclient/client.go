@@ -306,9 +306,18 @@ func (c *Client) Status(ctx context.Context) (launcher.HostStatusResult, error) 
 }
 
 func (c *Client) Sessions(ctx context.Context) (launcher.SessionListResult, error) {
+	return c.sessions(ctx, false)
+}
+
+// WindowSessions also claims startup reports for the first terminal window.
+func (c *Client) WindowSessions(ctx context.Context) (launcher.SessionListResult, error) {
+	return c.sessions(ctx, true)
+}
+
+func (c *Client) sessions(ctx context.Context, window bool) (launcher.SessionListResult, error) {
 	for attempt := 0; ; attempt++ {
 		rows := []launcher.SessionRow{}
-		args := launcher.SessionList{Limit: launcher.MaxPageRows}
+		args := launcher.SessionList{Limit: launcher.MaxPageRows, Window: window}
 		for {
 			call, err := c.call(ctx, launcher.Request{Operation: "session.list", Arguments: args}, nil)
 			if errors.Is(err, session.ErrServicePageStale) && attempt < 2 {

@@ -96,8 +96,11 @@ func (s *Service) TaskListStatus(ctx context.Context, agentID uuid.UUID) (TaskLi
 			live := r.lists[agentID]
 			view.Armed = live != nil && !r.stopping
 			view.Holding = view.Armed && live.hold
-			if t := r.turns[run.lastTurn.TurnID]; t != nil {
+			id := run.lastTurn.TurnID
+			if t := r.turns[id]; t != nil {
 				view.TurnRunning, view.RecoveryNeeded = true, t.state == "recovery_pending"
+			} else if r.bindingLists[id] != nil {
+				view.TurnRunning = true
 			}
 			r.mu.Unlock()
 		}
@@ -266,7 +269,7 @@ func (s *Service) SetTaskList(ctx context.Context, req TaskListRequest) (TaskLis
 			t := r.turns[id]
 			w, found := s.p.work[id]
 			result.TurnRunning = t != nil || found && !w.ended
-			result.RecoveryNeeded = result.TurnRunning && (t == nil || t.state == "recovery_pending")
+			result.RecoveryNeeded = result.TurnRunning && (t == nil && r.bindingLists[id] == nil || t != nil && t.state == "recovery_pending")
 			if req.Action == "stop" && t != nil && t.state != "admitted" {
 				cancel = t
 			}

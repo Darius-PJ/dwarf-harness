@@ -168,10 +168,13 @@ func (c *Composition) OpenWorkspace(ctx context.Context) *Failure {
 	}
 	c.Service.AttachFolders(c.Workspace, program, appData)
 	c.FolderRecovery, err = c.Service.RecoverFolderChanges(ctx)
-	for _, report := range c.FolderRecovery {
-		if writeErr := terminal.WriteFolderRecovery(c.Output, report); writeErr != nil {
-			return c.failure("folder recovery", writeErr)
+	if c.Output != io.Discard {
+		for _, report := range c.FolderRecovery {
+			if writeErr := terminal.WriteFolderRecovery(c.Output, report); writeErr != nil {
+				return c.failure("folder recovery", writeErr)
+			}
 		}
+		c.FolderRecovery = nil
 	}
 	if err != nil {
 		return c.failure("folder recovery", err)

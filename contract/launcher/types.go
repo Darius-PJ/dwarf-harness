@@ -159,6 +159,7 @@ type HostWatch struct {
 }
 type HostShutdown struct{}
 type SessionList struct {
+	Window         bool      `json:"window,omitempty"`
 	AfterAgentID   uuid.UUID `json:"after_agent_id,omitzero"`
 	AfterContextID uuid.UUID `json:"after_context_id,omitzero"`
 	Limit          int64     `json:"limit"`
@@ -198,24 +199,26 @@ type ToolsCoverage struct {
 	MoreContexts int            `json:"more_contexts"`
 }
 type ToolsRight struct {
-	GrantID         uuid.UUID `json:"grant_id"`
-	WorkspaceID     uuid.UUID `json:"workspace_id,omitzero"`
-	TaskID          uuid.UUID `json:"task_id,omitzero"`
-	ContextID       uuid.UUID `json:"context_id,omitzero"`
-	TargetContextID uuid.UUID `json:"target_context_id,omitzero"`
-	Right           string    `json:"right"`
-	Project         string    `json:"project,omitempty"`
-	PathPrefix      string    `json:"path_prefix,omitempty"`
-	Operations      []string  `json:"operations"`
-	AgentWide       bool      `json:"agent_wide"`
-	Derived         bool      `json:"derived"`
+	Folder          *ToolsFolder `json:"folder,omitempty"`
+	GrantID         uuid.UUID    `json:"grant_id"`
+	WorkspaceID     uuid.UUID    `json:"workspace_id,omitzero"`
+	TaskID          uuid.UUID    `json:"task_id,omitzero"`
+	ContextID       uuid.UUID    `json:"context_id,omitzero"`
+	TargetContextID uuid.UUID    `json:"target_context_id,omitzero"`
+	Right           string       `json:"right"`
+	Project         string       `json:"project,omitempty"`
+	PathPrefix      string       `json:"path_prefix,omitempty"`
+	Operations      []string     `json:"operations"`
+	AgentWide       bool         `json:"agent_wide"`
+	Derived         bool         `json:"derived"`
 	ToolsCoverage
 }
 type ToolsChange struct {
-	Agent   string `json:"agent"`
-	Action  string `json:"action"`
-	Right   string `json:"right"`
-	Project string `json:"project,omitempty"`
+	Folder  *FolderSelector `json:"folder,omitempty"`
+	Agent   string          `json:"agent"`
+	Action  string          `json:"action"`
+	Right   string          `json:"right"`
+	Project string          `json:"project,omitempty"`
 }
 type ToolsChecksStopped struct {
 	WorkspaceID uuid.UUID `json:"workspace_id"`
@@ -224,6 +227,8 @@ type ToolsChecksStopped struct {
 	Title       string    `json:"title"`
 }
 type ToolsChangeResult struct {
+	Folder         *ToolsFolder         `json:"folder,omitempty"`
+	FolderReason   string               `json:"folder_reason,omitempty"`
 	Outcome        string               `json:"outcome"`
 	AgentID        uuid.UUID            `json:"agent_id,omitzero"`
 	AgentName      string               `json:"agent_name"`
@@ -446,11 +451,12 @@ type SessionHealth struct {
 	ChecksFault               string `json:"checks_fault"`
 }
 type SessionListResult struct {
-	Rows          []SessionRow  `json:"rows"`
-	Health        SessionHealth `json:"health"`
-	ThroughSeq    int64         `json:"through_seq"`
-	NextAgentID   uuid.UUID     `json:"next_agent_id,omitzero"`
-	NextContextID uuid.UUID     `json:"next_context_id,omitzero"`
+	FolderRecovery []FolderRecovery `json:"folder_recovery,omitempty"`
+	Rows           []SessionRow     `json:"rows"`
+	Health         SessionHealth    `json:"health"`
+	ThroughSeq     int64            `json:"through_seq"`
+	NextAgentID    uuid.UUID        `json:"next_agent_id,omitzero"`
+	NextContextID  uuid.UUID        `json:"next_context_id,omitzero"`
 }
 type MutationResult struct {
 	RequestID             uuid.UUID `json:"request_id"`

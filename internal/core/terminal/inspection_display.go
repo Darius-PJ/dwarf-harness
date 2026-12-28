@@ -134,6 +134,10 @@ func rowMessage(row launcher.TimelineRow, origin message) message {
 	m := message{ids: lineIDs{agent: row.AgentID, context: row.ContextID, turn: row.TurnID}, session: row.SessionID, record: uint64(row.Sequence), validation: row.ValidationID}
 	m.id("command", row.OperationID)
 	m.id("tool", row.ToolID)
+	if row.Folder != nil {
+		m.id("folder_id", row.Folder.FolderID)
+		m.sequence("change", uint64(row.Folder.Change))
+	}
 	landing := row.RequestID != (uuid.UUID{}) && row.Kind != ledger.TypePolicyActivationRequested && row.Kind != ledger.TypePolicyActivationHoldChanged && row.Kind != ledger.TypePolicyActivationEnded
 	if landing {
 		m.id("landing", row.RequestID)
@@ -207,6 +211,10 @@ func (r *runner) inspectionRow(row launcher.TimelineRow, page launcher.Inspectio
 	if r.cfg.Format == Log {
 		r.writeService(renderTimelineRow(row))
 		r.remember(m)
+		return
+	}
+	if row.Folder != nil {
+		r.report(m, folderText(r.agentName(row.AgentID), *row.Folder, true))
 		return
 	}
 	var text string

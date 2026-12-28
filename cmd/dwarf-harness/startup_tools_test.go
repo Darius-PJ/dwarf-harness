@@ -20,7 +20,7 @@ func TestStartupNamesNewerColony(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		version int
-	}{{"record_version", 3}, {"future_vocabulary", 2}} {
+	}{{"record_version", 3}, {"future_vocabulary", 2}, {"folder_grant", 3}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := newSetupCLI(t)
@@ -39,10 +39,18 @@ func TestStartupNamesNewerColony(t *testing.T) {
 				right, region, operations = "sound_crater", "lunar_crater", []string{"crater.sound"}
 			}
 			sub := ledger.ToolRightsSubmission{Schema: 15, Actor: "owner", AgentID: origin.AgentID, Action: "give", Right: right}
+			if row.name == "folder_grant" {
+				sub.Right = "folder_change"
+				region, operations, _ = ledger.ToolRightsBundle(sub.Right)
+				sub.Folder = ledger.ToolRightsFolder{
+					FolderID: uuid.NewV7(), Platform: "windows", Path: `C:\Notes`,
+					Volume: "1234567890abcdef", File: "1234567890abcdef1234567890abcdef",
+				}
+			}
 			digest := ledger.Digest(sha256.Sum256(setupJSON(t, sub)))
 			issue := ledger.RuntimeGrantIssuedV2{
 				GrantID: uuid.NewV7(), ExpectedAuthorityVersion: state.AuthorityVersion, AuthorityVersion: state.AuthorityVersion + 1,
-				Grantee: ledger.ToolRightsGrantee{Scope: "agent", AgentID: origin.AgentID}, Operations: operations, Region: ledger.ToolRightsRegion{Kind: region},
+				Grantee: ledger.ToolRightsGrantee{Scope: "agent", AgentID: origin.AgentID}, Operations: operations, Region: ledger.ToolRightsRegion{Kind: region, Folder: sub.Folder},
 			}
 			receipt := ledger.RuntimeToolRightsReceipt{CommandID: command, SubmissionSHA256: digest, Submission: sub, Outcome: "applied", AuthorityVersion: issue.AuthorityVersion}
 			draft := func(kind string, version int, payload any) ledger.Draft {

@@ -133,7 +133,7 @@ func viewConnection(ctx context.Context, client *launcherclient.Client, format t
 		terminal.HostStateObserver(&lines, format)(status)
 		printLogSummary(&lines, status.Startup)
 	}
-	list, err := client.Sessions(ctx)
+	list, err := client.WindowSessions(ctx)
 	if err != nil {
 		return terminal.Connection{}, err
 	}
@@ -159,6 +159,7 @@ func viewConnection(ctx context.Context, client *launcherclient.Client, format t
 	return terminal.Connection{
 		Tools:     client,
 		TaskLists: client,
+		Folders:   client, FolderRecovery: list.FolderRecovery,
 		Inspector: client, HostID: client.Welcome.HostID, ConnectionID: client.Welcome.ConnectionID, Agents: views, Done: client.Done(), Err: client.Err, Stopping: client.Stopping, Shutdown: client.Shutdown, Close: client.Close, Code: viewCode, HostLines: lines.String(), HostStatus: &status, Health: list.Health, ThroughSeq: list.ThroughSeq}, nil
 }
 

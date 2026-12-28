@@ -510,6 +510,135 @@ func (r *runner) flushTools(t *turnState) {
 	}
 }
 
+func (r *runner) folderEvent(m message, v session.FolderNotice) {
+	var start ledger.RuntimeToolStarted
+	if t := r.turns[m.ids.turn]; t != nil && t.ids == m.ids {
+		start = t.display.tools[v.ToolID]
+		delete(t.display.tools, v.ToolID)
+	}
+	// A reconnect can catch up across a host restart. This window has
+	// already shown the decision (including copy state) at opening.
+	for _, report := range r.connection.FolderRecovery {
+		if v.Change == uint64(report.Change) {
+			return
+		}
+	}
+	m = toolMessage(m, start, v.ToolID)
+	m.id("folder_id", v.FolderID)
+	m.sequence("change", v.Change)
+	if r.cfg.Format == Log {
+		r.logMessage(m, m.ids, "event", "folder.finished "+toolsLogList(v))
+		return
+	}
+	notice := launcher.FolderNotice{
+		ToolID: v.ToolID, Operation: v.Operation, Outcome: v.Outcome, FolderID: v.FolderID,
+		Folder: v.Folder, FolderPath: v.FolderPath, Path: v.Path, NewPath: v.NewPath,
+		Cause: v.Cause, Change: int64(v.Change), Native: v.Native, Created: v.Created,
+	}
+	text := folderText(r.agentName(m.ids.agent), notice, false)
+	if v.Outcome != "ok" {
+		text += fmt.Sprintf(" See /cause @%d.", r.messages.count+1)
+	}
+	r.report(m, text)
+}
+
+// Use the recorded effect, not just the later disclosure decision. A
+// historical result doesn't say whether an earlier copy is still kept.
+func folderText(agent string, v launcher.FolderNotice, historical bool) string {
+	path, folder := folderQuote(v.Path), escape(v.Folder)
+	file := path + " in " + folder
+	const checkCopy = " See /changes for whether the earlier content is still kept."
+	if v.Native == "unknown" || v.Cause == "recovered" {
+		return folderRecoveryText(session.FolderRecovery{
+			Agent: agent, Folder: v.Folder, Path: v.Path, NewPath: v.NewPath, Change: uint64(v.Change),
+			Created: v.Created, Deleted: v.Operation == "folder.delete", Outcome: v.Native,
+		})
+	}
+	if v.Native == "applied" && v.Outcome != "ok" {
+		if v.Outcome == "denied" {
+			text := fmt.Sprintf("%s changed %s (change @%d), but the result was withheld from %s because its rights or the turn changed meanwhile. The change stays", agent, file, v.Change, agent)
+			if historical && !v.Created && v.NewPath == "" {
+				return text + "." + checkCopy
+			}
+			return text + fmt.Sprintf("; /restore @%d undoes it.", v.Change)
+		}
+		return fmt.Sprintf("%s changed %s, then its turn stopped. The change stays. See change @%d in /changes.", agent, file, v.Change)
+	}
+	if v.Outcome != "ok" || v.Native == "not_applied" {
+		return folderFailure(agent, v)
+	}
+	switch v.Operation {
+	case "folder.read":
+		return "read " + file
+	case "folder.search":
+		return "searched files under " + file
+	case "folder.rename":
+		return fmt.Sprintf("renamed %s to %s in %s (change @%d)", path, folderQuote(v.NewPath), folder, v.Change)
+	case "folder.delete":
+		if historical {
+			return fmt.Sprintf("deleted %s from %s (change @%d).", path, folder, v.Change) + checkCopy
+		}
+		return fmt.Sprintf("deleted %s from %s (change @%d; /restore @%d puts it back)", path, folder, v.Change, v.Change)
+	default:
+		if v.Created {
+			return fmt.Sprintf("created %s (change @%d)", file, v.Change)
+		}
+		action := "rewrote"
+		if v.Operation == "folder.edit" {
+			action = "edited"
+		}
+		if historical {
+			return fmt.Sprintf("%s %s (change @%d).", action, file, v.Change) + checkCopy
+		}
+		return fmt.Sprintf("%s %s (change @%d; /restore @%d puts the earlier content back)", action, file, v.Change, v.Change)
+	}
+}
+
+func folderFailure(who string, v launcher.FolderNotice) string {
+	folder := escape(v.Folder)
+	file := folderQuote(v.Path) + " in " + folder
+	switch v.Cause {
+	case "folder_missing":
+		text := who + " couldn't use " + folder + ": the folder isn't where it was when given. It was moved, renamed or replaced, or its drive is absent. Put it back"
+		if v.FolderPath == "" {
+			return text + "; or see /tools " + who + " for the recorded path, take the right away and give the folder again where it is now."
+		}
+		right := "change"
+		if v.Operation == "folder.read" || v.Operation == "folder.search" {
+			right = "read"
+		}
+		return text + "; or /tools take " + who + " " + right + " folder " + folderQuote(v.FolderPath) + " and give the folder again where it is now."
+	case "folder_file_absent":
+		return "There is no file " + file + "."
+	case "folder_path_refused":
+		return who + " asked for " + file + ", which isn't an ordinary file inside the folder: a link, a junction, a file with a second name elsewhere, Git data, or a name Windows reserves. Nothing was read or changed."
+	case "folder_not_local":
+		return file + ` is stored online only, and dwarf-harness doesn't download files. In File Explorer choose "Always keep on this device" for it, then let ` + who + " try again."
+	case "folder_not_text":
+		return file + " isn't text this tool handles. It must be UTF-8 text (a file saved as UTF-16 by an older Windows program isn't) and within the size limit: 1 MiB to change, less to read. Save it as UTF-8, or split it."
+	case "folder_file_special":
+		return who + " didn't change " + file + ": it is read-only, hidden, a system file or encrypted, or carries extra data or permissions of its own that a rewrite would lose. Change it yourself, or remove that property."
+	case "folder_in_use":
+		return who + " couldn't use " + file + ": another program has it open, or Windows refused access (permissions, or controlled folder access). Close the program or allow access, then let " + who + " try again."
+	case "folder_conflict":
+		return who + " didn't change " + file + ": the file isn't what " + who + " last read, the new name is taken, or the text to replace wasn't there exactly once. Nothing was overwritten; " + who + " has to read it again."
+	case "folder_failed":
+		return who + "'s change to " + file + " failed and nothing was changed: the disk didn't accept the write, or the colony couldn't keep a copy. Check free space and the drive."
+	case "authority_lost":
+		return who + "'s change to " + file + " was stopped before it went in, because the right was taken away or the turn ended. Nothing was changed."
+	}
+	if v.Outcome == "denied" {
+		return "A tool call was refused before it ran: the agent asked for a tool that doesn't exist, doesn't hold the right for it, or named something its rights don't cover. Nothing was done. /tools " + who + " shows its rights."
+	}
+	if v.Outcome == "too_large" {
+		return who + "'s result for " + file + " was too large. Ask for a narrower search."
+	}
+	if v.Operation == "folder.read" || v.Operation == "folder.search" {
+		return who + "'s read of " + file + " was cut off before it finished and won't be restarted."
+	}
+	return who + " couldn't finish the change to " + file + ". Check the file and /changes."
+}
+
 func (r *runner) toolResult(m message, v ledger.RuntimeToolResult) {
 	var start ledger.RuntimeToolStarted
 	if t := r.turns[m.ids.turn]; t != nil && t.ids == m.ids {

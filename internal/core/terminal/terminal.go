@@ -40,17 +40,19 @@ type Context struct {
 // Connection owns all views on one host transport. Run closes it on replacement,
 // loss or exit; closing a view alone never closes a shared transport.
 type Connection struct {
-	Inspector    Inspector
-	Tools        ToolOwner
-	TaskLists    TaskListOwner
-	HostID       uuid.UUID
-	ConnectionID uuid.UUID // original transport for an unanswered /land or /tools
-	Agents       []Agent
-	Done         <-chan struct{}
-	Err          func() error
-	Stopping     func() bool // optional; the host has announced quiescing or stopped
-	Shutdown     func(context.Context, func(string)) error
-	Close        func()
+	Inspector      Inspector
+	Tools          ToolOwner
+	TaskLists      TaskListOwner
+	Folders        FolderOwner
+	FolderRecovery []launcher.FolderRecovery
+	HostID         uuid.UUID
+	ConnectionID   uuid.UUID // original transport for unanswered owner commands
+	Agents         []Agent
+	Done           <-chan struct{}
+	Err            func() error
+	Stopping       func() bool // optional; the host has announced quiescing or stopped
+	Shutdown       func(context.Context, func(string)) error
+	Close          func()
 	// Code returns a safe wire error token, or empty for a native error.
 	Code func(error) string
 	// HostLines is the executable's rendered host state and startup summary.
@@ -119,6 +121,7 @@ type runner struct {
 	cursors              map[cursorKey]eventCursor
 	promotions           map[uuid.UUID]*promotionTracking
 	unknownTools         *launcher.ToolsList
+	unknownRestore       *launcher.ToolsAttempt
 	kept                 map[uuid.UUID]*keptMessage
 	listStarts           map[uuid.UUID]ledger.RuntimeTaskListChanged
 	paused               bool
@@ -286,11 +289,12 @@ func Run(ctx context.Context, cfg Config) error {
 	} else {
 		r.writeService(cfg.Connection.HostLines)
 	}
+	r.folderRecovery(cfg.Connection.FolderRecovery)
 	for i := range cfg.Connection.Agents {
 		r.start(&cfg.Connection.Agents[i])
 	}
 	if cfg.Format == Log {
-		r.logMessage(message{ids: r.selected}, lineIDs{}, "ready", "selected "+r.selected.label()+" "+r.titles[r.selected.context]+"; commands: /context <agent> <context>, /status <turn>, /final <turn>, /cancel <turn>, /send <command JSON>, /timeline, /output, /cause, /spend, /tasks, /storage, /export, /more, /diagnostic, /help inspect, /reconnect, /shutdown, /quit")
+		r.logMessage(message{ids: r.selected}, lineIDs{}, "ready", "selected "+r.selected.label()+" "+r.titles[r.selected.context]+"; commands: /context <agent> <context>, /status <turn>, /final <turn>, /cancel <turn>, /tools, /changes [Agent] [before @N], /changes clear, /restore @N, /send <command JSON>, /timeline, /output, /cause, /spend, /tasks, /storage, /export, /more, /diagnostic, /help inspect, /reconnect, /shutdown, /quit")
 	}
 	// Finish already-read commands and final answers unless another interrupt
 	// forces detachment. Connection loss retires their epoch without waiting.
@@ -311,7 +315,7 @@ func Run(ctx context.Context, cfg Config) error {
 				}
 				continue
 			}
-			if !j.reconnect && j.inspection == nil && !j.tools() && !j.taskList() && j.command.Operation != "host.shutdown" && !r.enabled(j.ids) {
+			if !j.reconnect && j.inspection == nil && !j.tools() && !j.taskList() && !j.folder() && j.command.Operation != "host.shutdown" && !r.enabled(j.ids) {
 				r.dropLand(j)
 				r.pending = r.pending[1:]
 				continue
@@ -550,7 +554,7 @@ func (j job) mutation() bool {
 		return false
 	}
 	switch j.command.Operation {
-	case "turn.status", "context.status", "service.status", "service.outages", "validation.status", "promotion.status", "promotion.prepare", "tools.list", "task_list.status":
+	case "turn.status", "context.status", "service.status", "service.outages", "validation.status", "promotion.status", "promotion.prepare", "tools.list", "task_list.status", "folder.changes":
 		return false
 	default:
 		return true
@@ -578,6 +582,8 @@ func (r *runner) lost(err error) {
 		r.dropLand(*j)
 		if q, ok := j.command.Arguments.(launcher.ToolsList); ok && q.Attempt != nil {
 			r.toolsLookupFailed(q.Attempt, launcher.Closed, "")
+		} else if j.folder() {
+			r.lostFolder(*j)
 		} else if j.taskList() && j.mutation() {
 			r.lostList(*j)
 		} else if j.tools() && j.mutation() {
@@ -1064,6 +1070,8 @@ func (r *runner) line(line string) {
 		r.landLine(rest, fields)
 	case "/tools":
 		r.toolsLine(rest, fields)
+	case "/changes", "/restore":
+		r.folderLine(name, fields)
 	case "/continue":
 		r.listLine(fields)
 	case "/service":
@@ -1126,7 +1134,7 @@ func (r *runner) line(line string) {
 			r.window("Unknown command; nothing was sent. Type /help.")
 			return
 		}
-		r.say(lineIDs{}, "refused:", "unknown command; use /context, /status, /final, /cancel, /service, /outages, /send, /timeline, /output, /cause, /spend, /tasks, /storage, /export, /more, /diagnostic, /help inspect, /reconnect, /shutdown or /quit")
+		r.say(lineIDs{}, "refused:", "unknown command; use /context, /status, /final, /cancel, /tools, /changes, /restore, /service, /outages, /send, /timeline, /output, /cause, /spend, /tasks, /storage, /export, /more, /diagnostic, /help inspect, /reconnect, /shutdown or /quit")
 	}
 }
 
@@ -1425,6 +1433,8 @@ func (r *runner) worker() {
 				result.Data, err = r.inspect(j)
 			} else if j.tools() {
 				result.Data, err = j.runTools(ctx)
+			} else if j.folder() {
+				result.Data, err = j.runFolder(ctx)
 			} else if j.taskList() {
 				result.Data, err = j.runList(ctx)
 			} else if j.command.Operation == "host.shutdown" {
@@ -1517,7 +1527,12 @@ func (r *runner) reconnected(answer reconnectAnswer, err error) {
 	if selectionLost {
 		r.cause(lineIDs{}, "selection_unavailable", "")
 	}
+	r.folderRecovery(answer.connection.FolderRecovery)
 	r.resumeLandings()
+	if r.unknownRestore != nil {
+		q := launcher.FolderChanges{Attempt: r.unknownRestore}
+		r.pending = slices.Insert(r.pending, 0, job{command: session.Command{Operation: "folder.changes", Arguments: q}})
+	}
 	if r.unknownTools != nil {
 		r.pending = slices.Insert(r.pending, 0, toolsListJob(*r.unknownTools))
 	}
@@ -1649,6 +1664,10 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 	}
 	if j.tools() {
 		r.toolsResult(j, result, err)
+		return
+	}
+	if j.folder() {
+		r.folderResult(j, result, err)
 		return
 	}
 	if j.taskList() {
@@ -2112,6 +2131,8 @@ func (r *runner) event(e session.Event) {
 	switch v := e.Data.(type) {
 	case session.TaskListChange:
 		r.listEvent(m, v)
+	case session.FolderNotice:
+		r.folderEvent(m, v)
 	case ledger.TaskBinding:
 		if r.cfg.Format == Plain {
 			r.report(m, r.agentName(ids.agent)+" marked "+r.title(ids)+" done. That is the agent's word, not a check result or a landing.")

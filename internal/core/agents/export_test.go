@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -23,10 +24,11 @@ import (
 // TerminalHostFixture contains only the inputs needed to reopen the real colony
 // in a helper host. No test authority is compiled into the production binary.
 type TerminalHostFixture struct {
-	Root, Authority string
-	ColonyID        uuid.UUID
-	Certificate     []byte
-	Settings        terminal.Settings
+	Root, Authority       string
+	ColonyID              uuid.UUID
+	Certificate           []byte
+	Settings              terminal.Settings
+	TestOnlyProtectedRoot string
 }
 
 func NewTerminalHostFixture(t *testing.T, handler http.HandlerFunc, maxLive int64) TerminalHostFixture {
@@ -62,6 +64,31 @@ func NewTerminalHostFixture(t *testing.T, handler http.HandlerFunc, maxLive int6
 	return out
 }
 
+// NewFolderTerminalFixture runs one turn against the identity the host
+// actually returned from the owner's give, without a project or a check.
+func NewFolderTerminalFixture(t *testing.T) (TerminalHostFixture, chan<- uuid.UUID) {
+	t.Helper()
+	folder := make(chan uuid.UUID, 1)
+	var first sync.Once
+	f := NewTerminalHostFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		model, _ := turnRequest(t, r)
+		var calls []folderCall
+		first.Do(func() {
+			id := <-folder
+			calls = []folderCall{
+				{"create", "file_write_v1", fmt.Sprintf(`{"schema":1,"workspace_id":%q,"path":"note.txt","expected_sha256":"absent","text":"red"}`, id)},
+				{"edit", "file_edit_v1", fmt.Sprintf(`{"schema":1,"workspace_id":%q,"path":"note.txt","expected_sha256":%q,"old_text":"red","new_text":"blue"}`, id, changeDigest("red"))},
+				{"read", "file_read_v1", fmt.Sprintf(`{"schema":1,"workspace_id":%q,"path":"missing.txt","max_bytes":4096}`, id)},
+			}
+		})
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, turnAnthropic(model, calls, "folder work done"))
+	}, 4<<20)
+	t.Cleanup(func() { close(folder) })
+	f.TestOnlyProtectedRoot = testRoot(t)
+	return f, folder
+}
+
 // Load keeps the store type inside this test-only seam; the external fixture
 // needs no ledgerstore import just to supply Configuration.Load.
 func (f TerminalHostFixture) Load() func(context.Context, *ledgerstore.Store) (terminal.Settings, bool, error) {
@@ -71,6 +98,12 @@ func (f TerminalHostFixture) Load() func(context.Context, *ledgerstore.Store) (t
 }
 
 func (f TerminalHostFixture) Bindings(ctx context.Context, s *Service, settings terminal.Settings) (terminal.Settings, error) {
+	if root := f.TestOnlyProtectedRoot; root != "" {
+		s.mu.Lock()
+		ws := s.folderHost.workspace
+		s.mu.Unlock()
+		s.AttachFolders(ws, root, []string{root})
+	}
 	certificate, err := x509.ParseCertificate(f.Certificate)
 	if err != nil {
 		return settings, err
