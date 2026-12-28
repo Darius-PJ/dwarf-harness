@@ -54,6 +54,9 @@ func (s *Service) changeCoverage(g *toolRightsGroup) ToolRightsCoverage {
 func (s *Service) toolRightsResult(result *ToolRightsResult, g *toolRightsGroup) {
 	result.Receipt, result.Sequence = g.receipt, g.first+2
 	result.ColonyUpgraded = g.first == s.p.firstColonyUpgrade
+	if g.receipt.Submission.Right == "commands" {
+		result.ColonyUpgraded = g.first == s.p.firstCommandUpgrade
+	}
 	if g.receipt.Submission.Right == "web" {
 		result.ColonyUpgraded = g.first == s.p.firstWebUpgrade
 		if !result.Replayed {
@@ -195,7 +198,7 @@ func (s *Service) toolRightsAgent(ctx context.Context, reads *historyReadSet, id
 		}
 		leaf := chain[0]
 		other := heldBundle(chain, leaf.operations)
-		for _, right := range []string{"read", "change", "checks", "tasks", "finish", "folder_read", "folder_change", "web"} {
+		for _, right := range []string{"read", "change", "checks", "tasks", "finish", "folder_read", "folder_change", "web", "commands"} {
 			kind, bundle, _ := ledger.ToolRightsBundle(right)
 			if grant.agentGrant != nil && leaf.region.Kind != kind {
 				continue

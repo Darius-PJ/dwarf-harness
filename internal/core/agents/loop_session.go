@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -526,18 +527,26 @@ func (v *loopSession) cancelTurn(ctx context.Context, reads *historyReadSet, ids
 // Project only durable evidence. If an object is unavailable keep the generic
 // line; neither today's grants nor the contents of a site or folder tell us
 // what happened during the call.
-func (s *Service) toolNotice(ctx context.Context, event *session.Event, through uint64) {
+func (s *Service) toolNotice(ctx context.Context, event *session.Event, through uint64) error {
 	result := event.Data.(ledger.RuntimeToolResult)
 	record, found, err := s.sourceRecord(ctx, nil, result.StartedSequence, through)
 	if err != nil || !found || record.Type != ledger.TypeRuntimeToolStarted {
-		return
+		return nil
 	}
 	start, err := ledger.DecodeRuntimeToolStarted(record.Payload)
 	if err != nil || start.ToolID != result.ToolID {
-		return
+		return nil
 	}
 	origin := ledger.Origin{AgentID: event.AgentID, SessionID: event.ExecutionSessionID, ContextID: event.ContextID}
-	if strings.HasPrefix(start.Operation, "folder.") {
+	if start.Operation == "command.run" {
+		notice, err := s.commandFinished(ctx, origin, start, result, through)
+		if errors.Is(err, ledger.ErrUnsupportedCommand) {
+			return err
+		}
+		if err == nil && notice != nil {
+			event.Type, event.Data = "command.finished", *notice
+		}
+	} else if strings.HasPrefix(start.Operation, "folder.") {
 		if notice := s.folderNotice(ctx, origin, start, result, through); notice != nil {
 			event.Type, event.Data = "folder.finished", *notice
 		}
@@ -546,6 +555,205 @@ func (s *Service) toolNotice(ctx context.Context, event *session.Event, through 
 			event.Type, event.Data = "web.refused", *notice
 		}
 	}
+	return nil
+}
+
+func (s *Service) commandNotice(ctx context.Context, request *commandGroup, through uint64) session.CommandNotice {
+	a := request.request()
+	n := session.CommandNotice{ToolID: a.ToolID, Sequence: request.sequence, LimitMS: a.Limits.WallMS, Containment: a.Containment, Project: a.Kind == "workspace"}
+	s.mu.Lock()
+	n.Agent = s.p.agents[request.sub.Origin.AgentID].directory
+	ws := s.folderHost.workspace
+	if !n.Project {
+		n.Workspace = folderBase(s.p.folders[a.WorkspaceID].Path)
+	}
+	s.mu.Unlock()
+	if n.Project && ws != nil {
+		projects, _ := ws.ListWorkspaces()
+		for _, w := range projects {
+			if w.ID == a.WorkspaceID {
+				dir := filepath.FromSlash(w.CommonDir)
+				if filepath.Base(dir) == ".git" {
+					dir = filepath.Dir(dir)
+				}
+				n.Workspace = filepath.Base(dir)
+				break
+			}
+		}
+	}
+	record, ok, err := s.sourceRecord(ctx, nil, a.StartedSequence, through)
+	if err != nil || !ok {
+		return n
+	}
+	start, err := ledger.DecodeRuntimeToolStarted(record.Payload)
+	if err != nil {
+		return n
+	}
+	raw, err := s.readLoopObject(ctx, request.sub.Origin, start.RequestObject)
+	var invocation modelToolInvocation
+	var args commandArgs
+	if err == nil && decodeLoopJSON(raw, &invocation) == nil && decodeLoopJSON(invocation.Arguments, &args) == nil {
+		n.Command = args.Command
+		if args.Program != "" {
+			n.Command = strings.Join(append([]string{args.Program}, args.Args...), " ")
+		}
+		if text := []rune(n.Command); len(text) > 80 {
+			n.Command = string(text[:79]) + "…"
+		}
+	}
+	return n
+}
+
+type commandEnvelope struct {
+	Schema int                  `json:"schema"`
+	ToolID uuid.UUID            `json:"tool_id"`
+	Status string               `json:"status"`
+	Data   *commandResult       `json:"data"`
+	Error  *modelToolCorrection `json:"error"`
+}
+
+func (s *Service) commandEnvelope(ctx context.Context, origin ledger.Origin, result ledger.RuntimeToolResult) (commandEnvelope, error) {
+	raw, err := s.readLoopObject(ctx, origin, result.ResultObject)
+	if err != nil {
+		return commandEnvelope{}, err
+	}
+	var v commandEnvelope
+	if decodeLoopJSON(raw, &v) != nil || v.Schema != 1 || v.ToolID != result.ToolID {
+		return commandEnvelope{}, ErrIntegrity
+	}
+	if result.Outcome == "ok" {
+		if v.Status != "ok" || v.Error != nil || v.Data == nil || v.Data.Trust != "untrusted_command" {
+			return commandEnvelope{}, ErrIntegrity
+		}
+	} else if v.Status != "error" || v.Error == nil || v.Error.Code != result.Outcome || v.Data != nil {
+		return commandEnvelope{}, ErrIntegrity
+	}
+	return v, nil
+}
+
+func (s *Service) commandFinished(ctx context.Context, origin ledger.Origin, start ledger.RuntimeToolStarted, result ledger.RuntimeToolResult, through uint64) (*session.CommandNotice, error) {
+	output, _ := s.commandEnvelope(ctx, origin, result)
+	if result.EffectReceiptSequence == 0 {
+		if output.Error == nil || output.Error.Command == nil {
+			return nil, nil
+		}
+		s.mu.Lock()
+		agent := s.p.agents[origin.AgentID].directory
+		s.mu.Unlock()
+		n := session.CommandNotice{ToolID: start.ToolID, Agent: agent, Outcome: "not_started", Reason: output.Error.Command.Cause}
+		if n.Reason == "command_storage_exposed" || n.Reason == "command_storage_location" {
+			n.Directory = s.colony
+		}
+		return &n, nil
+	}
+	record, ok, err := s.sourceRecord(ctx, nil, result.EffectReceiptSequence, through)
+	if err != nil || !ok {
+		return nil, err
+	}
+	effect, err := ledger.DecodeRuntimeCommandEnded(record.Payload)
+	if err != nil {
+		return nil, commandDecodeError(err, record.Seq)
+	}
+	end := effect.Submission.Arguments.(ledger.CommandEndArguments)
+	request, err := s.commandAt(ctx, nil, end.RequestSequence, through)
+	if err != nil || request == nil || request.request().ToolID != start.ToolID {
+		return nil, err
+	}
+	n := s.commandNotice(ctx, request, through)
+	n.Outcome, n.Reason, n.ExitCode, n.Closure, n.Cleanup = end.Outcome, end.Reason, end.ExitCode, end.Closure, end.Cleanup
+	n.Withheld = result.Outcome == "denied" || result.Outcome == "unavailable" && (end.Outcome == "exited" || end.Outcome == "stopped")
+	if end.Cleanup != "removed" {
+		n.Directory = s.commandRoot(request)
+	}
+	if end.Reason == "command_storage_exposed" || end.Reason == "command_storage_location" {
+		n.Directory = s.colony
+	}
+	err = s.commandCounts(ctx, origin, end.Results, record.Seq, output.Data, &n)
+	return &n, err
+}
+
+// The results object covers manifest entries even when the display list
+// was cut. The published total also counts refused, unmanifestable names.
+func (s *Service) commandCounts(ctx context.Context, origin ledger.Origin, ref *ledger.ObjectRef, seq uint64, data *commandResult, n *session.CommandNotice) error {
+	if ref != nil {
+		raw, err := s.readLoopObject(ctx, origin, *ref)
+		if err != nil {
+			return err
+		}
+		res, err := ledger.DecodeCommandResults(raw)
+		if err != nil {
+			return commandDecodeError(err, seq)
+		}
+		for _, e := range res.Entries {
+			switch e.State {
+			case "applied":
+				n.Applied++
+			case "unknown":
+				n.Unknown++
+			default:
+				n.NotReturned++
+			}
+			if e.Cause == "right_taken" || e.Cause == "not_reached" {
+				n.ReturnStopped = true
+			}
+		}
+	}
+	if data != nil {
+		n.NotReturned = max(n.NotReturned, data.FilesTotal-n.Applied-n.Unknown)
+	}
+	return nil
+}
+
+func (s *Service) commandToolResult(ctx context.Context, request *commandGroup, through uint64) (ledger.RuntimeToolResult, error) {
+	var result ledger.RuntimeToolResult
+	err := s.scanDirectory(ctx, directoryKey{kind: directoryToolResult, id: request.request().ToolID}, request.sequence, through, func(c ledger.Commit) error {
+		for _, record := range c.Records {
+			if record.Type != ledger.TypeRuntimeToolResult || record.TurnID != request.sub.TurnID {
+				continue
+			}
+			v, err := ledger.DecodeRuntimeToolResult(record.Payload)
+			if err != nil {
+				return err
+			}
+			if v.ToolID == request.request().ToolID {
+				result = v
+			}
+		}
+		return nil
+	})
+	return result, err
+}
+
+// CommandOutput returns exactly the untrusted streams in the published tool
+// result, never a second copy of a withheld or unabridged stream.
+func (s *Service) CommandOutput(ctx context.Context, sequence uint64) (stdout, stderr string, err error) {
+	if err := s.enter(ctx); err != nil {
+		return "", "", err
+	}
+	defer s.active.Done()
+	through, err := queryHistory(ctx, s, nil, func(*historyReadSet) (uint64, error) { return s.p.through, nil })
+	if err != nil {
+		return "", "", err
+	}
+	request, err := s.commandAt(ctx, nil, int64(sequence), through)
+	if err != nil {
+		return "", "", err
+	}
+	if request == nil {
+		return "", "", ErrNotBound
+	}
+	result, err := s.commandToolResult(ctx, request, through)
+	if err != nil {
+		return "", "", err
+	}
+	if result.Outcome != "ok" {
+		return "", "", ErrUnavailable
+	}
+	output, err := s.commandEnvelope(ctx, request.sub.Origin, result)
+	if err != nil {
+		return "", "", err
+	}
+	return output.Data.Stdout, output.Data.Stderr, nil
 }
 
 func (s *Service) webNotice(ctx context.Context, origin ledger.Origin, start ledger.RuntimeToolStarted, result ledger.RuntimeToolResult) *session.WebNotice {
@@ -655,6 +863,7 @@ func (v *loopSession) Since(ctx context.Context, cursor uint64, limit int) (sess
 		return session.EventPage{}, err
 	}
 	through, firstFolder, firstWeb := s.p.through, s.p.firstFolderUpgrade, s.p.firstWebUpgrade
+	firstCommand := s.p.firstCommandUpgrade
 	ids, err := s.bindingLocked(Binding{v.ids.agent, v.ids.context}, false)
 	s.mu.Unlock()
 	if err != nil || ids.session != v.ids.session {
@@ -703,13 +912,24 @@ func (v *loopSession) Since(ctx context.Context, cursor uint64, limit int) (sess
 				next = append(next, session.Event{Sequence: record.Seq, Type: "eligibility.changed", AgentID: record.AgentID, ExecutionSessionID: record.ExecutionSessionID, ContextID: record.ContextID, OperationID: record.OperationID, Data: view})
 				continue
 			}
+			if record.Type == ledger.TypeRuntimeCommandRequested {
+				request, err := decodeCommandFamily(draftsOf(c), c.First)
+				if err != nil {
+					return err
+				}
+				notice := s.commandNotice(ctx, request, through)
+				next = append(next, session.Event{Sequence: record.Seq, Type: "command.started", AgentID: record.AgentID, ExecutionSessionID: record.ExecutionSessionID, ContextID: record.ContextID, TurnID: record.TurnID, OperationID: record.OperationID, Data: notice})
+				continue
+			}
 			events, err := loopEvents(record)
 			if err != nil {
 				return err
 			}
-			if record.Type == ledger.TypeRuntimeToolResult && (firstFolder != 0 && record.Seq > firstFolder ||
+			if record.Type == ledger.TypeRuntimeToolResult && (firstFolder != 0 && record.Seq > firstFolder || firstCommand != 0 && record.Seq > firstCommand ||
 				firstWeb != 0 && record.Seq > firstWeb && events[0].Data.(ledger.RuntimeToolResult).Outcome != "ok") {
-				s.toolNotice(ctx, &events[0], through)
+				if err := s.toolNotice(ctx, &events[0], through); err != nil {
+					return err
+				}
 			}
 			next = append(next, events...)
 		}
@@ -867,6 +1087,9 @@ func loopEvents(record ledger.Record) ([]session.Event, error) {
 	case ledger.TypeRuntimeToolStarted:
 		e.Type = "tool.started"
 		e.Data, err = ledger.DecodeRuntimeToolStarted(record.Payload)
+		if err == nil && e.Data.(ledger.RuntimeToolStarted).Operation == "command.run" {
+			return nil, nil // a refusal before dispatch has no started event
+		}
 	case ledger.TypeRuntimeToolResult:
 		result, err := ledger.DecodeRuntimeToolResult(record.Payload)
 		if err != nil {

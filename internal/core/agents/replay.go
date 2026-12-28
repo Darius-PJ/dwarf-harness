@@ -491,6 +491,10 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 		return commandMatch{}, nil, err
 	}
 	match := commandMatch{group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation, midturn: midturn, promotion: promotion, rights: rights}
+	match.sandbox, err = decodeCommandFamily(d, c.First)
+	if err != nil {
+		return commandMatch{}, nil, err
+	}
 	match.folder, err = decodeFolderFamily(d, c.First)
 	if err != nil {
 		return commandMatch{}, nil, err
@@ -500,6 +504,8 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 		return commandMatch{}, nil, err
 	}
 	switch {
+	case match.sandbox != nil:
+		match.command, match.found = match.sandbox.command, true
 	case match.folder != nil:
 		match.command, match.found = match.folder.command, true
 	case match.taskList != nil:
@@ -566,6 +572,14 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 	if match.found {
 		if err := s.loopEffectAvailable(ctx, reads, match.command.CommandID, c.First-1); err != nil {
 			return commandMatch{}, nil, err
+		}
+	}
+	if match.sandbox != nil {
+		if err := s.planCommand(ctx, reads, match.sandbox); err != nil {
+			if isHistoryNeed(err) || errors.Is(err, ledger.ErrUnsupportedCommand) || ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+				return commandMatch{}, nil, err
+			}
+			return commandMatch{}, nil, inconsistent(c.First, "invalid command transition")
 		}
 	}
 	if match.folder != nil {
@@ -869,6 +883,7 @@ type commandMatch struct {
 	taskList     *taskListGroup
 	rights       *toolRightsGroup
 	folder       *folderGroup
+	sandbox      *commandGroup
 }
 
 func (s *Service) findCommand(ctx context.Context, reads *historyReadSet, id uuid.UUID, after, through uint64) (commandMatch, error) {
@@ -986,6 +1001,10 @@ func (s *Service) commandFromCommit(ctx context.Context, reads *historyReadSet, 
 			return commandMatch{}, err
 		}
 		match := commandMatch{found: true, command: cmd, group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation, midturn: midturn, promotion: promotion, rights: rights}
+		match.sandbox, err = decodeCommandFamily(draftsOf(c), c.First)
+		if err != nil {
+			return commandMatch{}, err
+		}
 		match.folder, err = decodeFolderFamily(draftsOf(c), c.First)
 		if err != nil {
 			return commandMatch{}, err

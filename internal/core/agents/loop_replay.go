@@ -344,6 +344,9 @@ func loopSupportedTool(start ledger.RuntimeToolStarted) bool {
 	if start.ToolSchema != 1 {
 		return false
 	}
+	if start.Operation == "command.run" {
+		return start.ToolName == "command_run_v1" && start.EffectCommandID != (uuid.UUID{}) && start.GrantID == (uuid.UUID{}) && start.Target == nil
+	}
 	if start.Operation == "web.read" {
 		return start.ToolName == "web_read_v1" && start.GrantID != (uuid.UUID{}) && start.Target == nil && start.EffectCommandID == (uuid.UUID{})
 	}

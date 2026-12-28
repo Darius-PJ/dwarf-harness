@@ -23,12 +23,13 @@ import (
 // Web carries only a closed cause, canonical site and optional HTTP status.
 // Renderable distinguishes a schema error from arguments unsafe to replay.
 type modelToolCorrection struct {
-	Code       string         `json:"code"`
-	Field      string         `json:"field,omitempty"`
-	Allowed    string         `json:"allowed,omitempty"`
-	Folder     *folderFailure `json:"folder,omitempty"`
-	Web        *webFailure    `json:"web,omitempty"`
-	Renderable bool           `json:"-"`
+	Code       string          `json:"code"`
+	Field      string          `json:"field,omitempty"`
+	Allowed    string          `json:"allowed,omitempty"`
+	Folder     *folderFailure  `json:"folder,omitempty"`
+	Web        *webFailure     `json:"web,omitempty"`
+	Command    *commandFailure `json:"command,omitempty"`
+	Renderable bool            `json:"-"`
 }
 
 func (c *modelToolCorrection) JSON() json.RawMessage {
@@ -266,6 +267,13 @@ func modelSelection(s *modelSchema, object map[string]any) *modelSchema {
 	if len(s.choices) == 0 {
 		return s
 	}
+	if s.operation == "command.run" {
+		// Select by presence; the closed alternative rejects mixed forms.
+		if _, ok := object["program"]; ok {
+			return s.choices[0]
+		}
+		return s.choices[1]
+	}
 	value, ok := object[s.selector].(string)
 	if !ok {
 		return nil
@@ -309,15 +317,8 @@ func normalizeModelValue(schema *modelSchema, value any, field string) (any, *mo
 		if !ok {
 			return fail()
 		}
-		for len(schema.choices) > 0 {
-			selector, ok := object[schema.selector].(string)
-			var selected *modelSchema
-			for _, choice := range schema.choices {
-				if ok && modelChoiceContains(choice, schema.selector, selector) {
-					selected = choice
-					break
-				}
-			}
+		if len(schema.choices) > 0 {
+			selected := modelSelection(schema, object)
 			if selected == nil {
 				return nil, nil, modelCorrection(modelFieldPath(field, schema.selector), "one declared selector value", true)
 			}
@@ -423,7 +424,7 @@ func normalizeModelValue(schema *modelSchema, value any, field string) (any, *mo
 			out[i] = name
 		}
 		return out, schema, nil
-	case "ids":
+	case "ids", "array":
 		values, ok := value.([]any)
 		if !ok || int64(len(values)) < schema.min {
 			return fail()
@@ -436,7 +437,7 @@ func normalizeModelValue(schema *modelSchema, value any, field string) (any, *mo
 				return nil, nil, correction
 			}
 			text := normalized.(string)
-			if previous != "" && text <= previous {
+			if schema.kind == "ids" && previous != "" && text <= previous || schema.kind == "array" && strings.ContainsRune(text, 0) {
 				return fail()
 			}
 			previous = text
@@ -516,6 +517,14 @@ func modelCanonical(s *modelSchema, value any) json.RawMessage {
 
 func modelSemanticArguments(operation, target string, a map[string]any) *modelToolCorrection {
 	bad := func(field, allowed string) *modelToolCorrection { return modelCorrection(field, allowed, true) }
+	if operation == "command.run" {
+		if text, ok := a["command"].(string); ok && (strings.ContainsAny(text, "\r\n\x00") || len(commandLine(text)) > 32766) {
+			return bad("command", "one bounded line for cmd.exe")
+		}
+		if program, ok := a["program"].(string); ok && strings.ContainsRune(program, 0) {
+			return bad("program", "file name or full path")
+		}
+	}
 	if operation == "file.rename" && strings.EqualFold(a["new_path"].(string), a["path"].(string)) {
 		return bad("new_path", "different file name")
 	}

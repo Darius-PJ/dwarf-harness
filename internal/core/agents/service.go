@@ -38,6 +38,7 @@ type serviceDeps struct {
 	afterLoopCommit         func(ledger.RuntimeLoopReceipt)
 	afterFolderIntent       func()
 	afterFolderApply        func()
+	runCommand              commandRunner
 	afterLoopPrepare        func(uuid.UUID)
 	afterStopSnapshot       func(ledger.RuntimeContinuationChanged)
 	afterReviewCommit       func(ReviewReceipt) error
@@ -97,6 +98,7 @@ type projection struct {
 	firstColonyUpgrade   uint64
 	firstFolderUpgrade   uint64
 	firstWebUpgrade      uint64
+	firstCommandUpgrade  uint64
 	folders              map[uuid.UUID]ledger.ToolRightsFolder // Lifetime identities, independent of live grants.
 	grants               map[uuid.UUID]grantState
 	tasks                map[uuid.UUID]scopedTaskState
@@ -180,7 +182,8 @@ type Service struct {
 	colony        string
 	folderHost    folderHost
 	folderGate    chan struct{}
-	folderCopies  folderCopies // Exclusively owned by the holder of folderGate.
+	commandSlot   *activeCommand // protected by mu; never held as a lock across I/O
+	folderCopies  folderCopies   // Exclusively owned by the holder of folderGate.
 	limits        Limits
 	deps          serviceDeps
 	dirs          directoryDurability
@@ -430,6 +433,7 @@ func privateConsumption() ledger.Consumption {
 		ledger.TypePrivateTurnRevision: {1}, ledger.TypeRuntimeTurnBound: {1},
 		ledger.TypeRuntimeToolStarted: {1}, ledger.TypeRuntimeToolResult: {1},
 		ledger.TypeRuntimeFolderChangeIntended: {1}, ledger.TypeRuntimeFolderChangeResult: {1},
+		ledger.TypeRuntimeCommandRequested: {1}, ledger.TypeRuntimeCommandReturning: {1}, ledger.TypeRuntimeCommandEnded: {1},
 		ledger.TypeRuntimeTurnResult: {1}, ledger.TypeRuntimeLoopReceipt: {1},
 		ledger.TypeRuntimeContinuationChanged: {1}, ledger.TypeRuntimeContinuationReceipt: {1},
 		ledger.TypeRuntimeEligibilityChanged: {1}, ledger.TypeRuntimeEligibilityReceipt: {1},

@@ -381,8 +381,9 @@
 //
 // ChangeToolRights gives an owner root to all current and future contexts
 // of one registered agent. It covers the caller's own workspace, currently
-// assigned task, a given folder or websites. The root cannot delegate and adds no ceiling of
-// its own. Taking a right masks operations by grant ID through every chain;
+// assigned task, a given folder, websites or sandboxed commands. The root
+// cannot delegate and adds no ceiling of its own. Taking a right masks
+// operations by grant ID through every chain;
 // it changes neither the issued definition nor prior usage or reservations.
 // It affects subsequent calls, dispatch and disclosure, including in a
 // running turn. A completed effect keeps its receipt even if disclosure is
@@ -411,6 +412,18 @@
 // At startup open intents are decided by observation, never by reapplying.
 // Owners can put back one change when the current state still permits it.
 // The restore is itself a change; clearing copies leaves the ledger intact.
+//
+// Commands require both the command grant and a separate read grant. One
+// slot covers copying, a Windows AppContainer run without network, and
+// return. No Core lock spans these steps. Only a natural exit with positive
+// process-tree closure can return changes. Each file needs current change
+// authority and a match against the copy-in state. Folder changes use the
+// ordinary intent and kept copy; project writes use the scratch writer's
+// lease. Neither return nor restore is atomic across files. Provider output
+// is untrusted and bounded; disclosure rechecks both original grants.
+// RecoverCommands follows RecoverFolderChanges and precedes loop recovery.
+// It confirms roots or reports quarantine, observes interrupted returns and
+// records missing ends without running a command or applying a file.
 //
 // Task mutations compare the task version and, after assignment, its assignment
 // ID and generation. Reassignment requires a fresh work context and clears the
@@ -1527,14 +1540,14 @@
 // and records it as grant_id; an entry only another chain authorizes is not
 // listed, although exact invocation checks its own chain.
 //
-// tool_result names the actual native receipt: local.end for file tools, and
-// the one native command's receipt for atomic operations and reads. A definite
+// tool_result names the actual native receipt: local.end for file tools,
+// command_ended for a command, or the native receipt for other effects. A definite
 // refusal before commit (denied, unavailable, conflict, too_large, workspace
 // busy or native invalid_argument) omits it only when a global command lookup
 // proves the pre-minted command absent; Core never submits that command later,
 // and Open reports one that appears as an integrity issue. Results are closed
 // {schema,tool_id,status,data|error} objects within MaxResultBytes, and errors
-// carry only a code, field and allowed form.
+// carry a code and optional correction fields or a bounded tool-specific cause.
 //
 // File tools open os.Root on the freshly validated writer or task scratch,
 // then a root at the authorized prefix. Path components named .git in any

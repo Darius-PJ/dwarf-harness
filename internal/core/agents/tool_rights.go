@@ -73,6 +73,9 @@ func decodeToolRightsFamily(d []ledger.Draft, first uint64) (*toolRightsGroup, e
 	}
 	g.receipt = receipt
 	sub := receipt.Submission
+	if sub.Right == "command_network" {
+		return nil, &UnsupportedToolRightsError{Sequence: first + 1}
+	}
 	if p := g.issue; p != nil {
 		kind, operations, _ := ledger.ToolRightsBundle(sub.Right)
 		if sub.Action != "give" || p.AuthorityVersion != receipt.AuthorityVersion || p.Grantee.AgentID != sub.AgentID || p.Region != toolRegion(kind, sub) || !slices.Equal(p.Operations, operations) {
@@ -153,6 +156,9 @@ func (p *projection) installToolRights(g *toolRightsGroup, next []grantState) {
 	p.noteColonyUpgrade(g.first)
 	p.authority = g.receipt.AuthorityVersion
 	if g.issue != nil {
+		if g.issue.Region.Kind == "command" && p.firstCommandUpgrade == 0 {
+			p.firstCommandUpgrade = g.first
+		}
 		if g.issue.Region.Kind == "web" && p.firstWebUpgrade == 0 {
 			p.firstWebUpgrade = g.first
 		}
@@ -316,7 +322,7 @@ func (s *Service) ChangeToolRights(ctx context.Context, request ToolRightsChange
 	if s == nil {
 		return ToolRightsResult{}, ErrNotBound
 	}
-	if !validID(request.CommandID) || request.Agent == "" {
+	if !validID(request.CommandID) || request.Agent == "" || request.Right == "command_network" {
 		return ToolRightsResult{}, ErrInvalid
 	}
 	if err := s.enter(ctx); err != nil {
@@ -483,6 +489,9 @@ func (s *Service) ChangeToolRights(ctx context.Context, request ToolRightsChange
 			return ToolRightsResult{}, ErrIntegrity
 		}
 		s.toolRightsResult(&result, match.rights)
+		if group.take != nil {
+			result.CommandStopped = s.stopUnauthorizedCommandLocked(group.origin.AgentID)
+		}
 		for _, check := range checks {
 			allowed, err := s.anyPermission(context.Background(), nil, check.origin, "checks.run", toolWorkspace(check.origin, check.workspace), s.p.through)
 			if err != nil {

@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/durable"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
 )
 
 const (
@@ -174,6 +176,7 @@ func (s *Service) ClearFolderCopies(ctx context.Context) (count int, bytes int64
 
 type FolderChangesQuery struct {
 	Agent           string
+	CommandSequence uint64
 	BeforeSequence  uint64
 	ThroughSequence *uint64
 	Limit           int
@@ -181,13 +184,14 @@ type FolderChangesQuery struct {
 }
 
 type FolderChangeRow struct {
-	Sequence, RestoreOf       uint64
-	Agent, Folder, FolderPath string
-	FolderID                  uuid.UUID
-	Operation, Path, NewPath  string
-	Created, Deleted          bool
-	Outcome, Reason           string
-	EarlierContent, Kept      bool
+	Sequence, RestoreOf           uint64
+	Agent, Folder, FolderPath     string
+	FolderID                      uuid.UUID
+	Operation, Path, NewPath      string
+	Created, Deleted              bool
+	Outcome, Reason               string
+	EarlierContent, Kept          bool
+	Applied, NotReturned, Unknown int // command.run only
 }
 
 type FolderChangesPage struct {
@@ -248,7 +252,7 @@ func (s *Service) ListFolderChanges(ctx context.Context, q FolderChangesQuery) (
 	if q.Limit == 0 {
 		q.Limit = folderPageSize
 	}
-	if q.Limit < 1 || q.Limit > folderPageSize || q.Attempt != (uuid.UUID{}) && !validID(q.Attempt) {
+	if q.Limit < 1 || q.Limit > folderPageSize || int64(q.CommandSequence) < 0 || q.Attempt != (uuid.UUID{}) && (!validID(q.Attempt) || q.CommandSequence != 0) {
 		return FolderChangesPage{}, ErrInvalid
 	}
 	if q.Attempt == (uuid.UUID{}) {
@@ -297,26 +301,72 @@ func (s *Service) ListFolderChanges(ctx context.Context, q FolderChangesQuery) (
 		return FolderChangesPage{}, err
 	}
 	page.KeptBytes, page.LimitBytes = s.folderCopies.bytes, s.folderCopies.limit
-	var selected []*folderGroup
+	type selection struct {
+		sequence uint64
+		intent   *folderGroup
+		request  *commandGroup
+	}
+	var selected []selection
 	more := false
-	err = s.visitFolderIntents(ctx, page.ThroughSequence, func(g *folderGroup) error {
-		if q.BeforeSequence != 0 && g.sequence >= q.BeforeSequence || agent != (uuid.UUID{}) && g.sub.Origin.AgentID != agent {
-			return nil
+	add := func(row selection, origin ledger.Origin) {
+		if q.BeforeSequence != 0 && row.sequence >= q.BeforeSequence || agent != (uuid.UUID{}) && origin.AgentID != agent {
+			return
 		}
-		if len(selected) == q.Limit {
+		i, _ := slices.BinarySearchFunc(selected, row.sequence, func(a selection, b uint64) int {
+			return cmp.Compare(a.sequence, b)
+		})
+		selected = slices.Insert(selected, i, row)
+		if len(selected) > q.Limit {
 			more = true
 			selected = selected[1:]
 		}
-		selected = append(selected, g)
+	}
+	intent := func(g *folderGroup) error {
+		if q.CommandSequence != 0 || g.sub.Operation != "folder.command_change" {
+			add(selection{sequence: g.sequence, intent: g}, g.sub.Origin)
+		}
 		return nil
-	})
+	}
+	if q.CommandSequence != 0 {
+		request, e := s.commandAt(ctx, nil, int64(q.CommandSequence), page.ThroughSequence)
+		if e != nil {
+			return FolderChangesPage{}, e
+		}
+		if request == nil || request.request().Kind != "folder" {
+			return FolderChangesPage{}, ErrNotBound
+		}
+		err = s.visitCommandIntents(ctx, request, page.ThroughSequence, intent)
+	} else {
+		err = s.visitFolderIntents(ctx, page.ThroughSequence, intent)
+		if err == nil {
+			err = s.visitCommands(ctx, page.ThroughSequence, func(g *commandGroup) error {
+				if g.request().Kind != "folder" {
+					return nil
+				}
+				p, err := s.commandProgress(ctx, nil, g.sequence, page.ThroughSequence)
+				if err == nil && p.Return != nil {
+					add(selection{sequence: g.sequence, request: g}, g.sub.Origin)
+				}
+				return err
+			})
+		}
+	}
 	if err != nil {
 		return FolderChangesPage{}, err
 	}
 	if more {
 		page.NextBefore = selected[0].sequence
 	}
-	for _, g := range slices.Backward(selected) {
+	for _, item := range slices.Backward(selected) {
+		if item.request != nil {
+			row, err := s.commandRow(ctx, item.request, page.ThroughSequence)
+			if err != nil {
+				return FolderChangesPage{}, err
+			}
+			page.Rows = append(page.Rows, row)
+			continue
+		}
+		g := item.intent
 		decision, err := s.folderResult(ctx, nil, g, page.ThroughSequence)
 		if err != nil {
 			return FolderChangesPage{}, err
@@ -326,20 +376,106 @@ func (s *Service) ListFolderChanges(ctx context.Context, q FolderChangesQuery) (
 	return page, nil
 }
 
+func (s *Service) commandRow(ctx context.Context, g *commandGroup, through uint64) (FolderChangeRow, error) {
+	s.mu.Lock()
+	folder := s.p.folders[g.request().WorkspaceID]
+	agent := s.p.agents[g.sub.Origin.AgentID].directory
+	s.mu.Unlock()
+	row := FolderChangeRow{Sequence: g.sequence, Operation: "command.run", Agent: agent, Folder: folderBase(folder.Path), FolderID: folder.FolderID, FolderPath: folder.Path, Outcome: "deciding"}
+	p, err := s.commandProgress(ctx, nil, g.sequence, through)
+	if err != nil || p.End == nil {
+		return row, err
+	}
+	row.Outcome, row.Reason = p.End.Outcome, p.End.Reason
+	result, err := s.commandToolResult(ctx, g, through)
+	if err != nil {
+		return row, err
+	}
+	var output commandEnvelope
+	if result.Outcome == "ok" {
+		output, err = s.commandEnvelope(ctx, g.sub.Origin, result)
+		if err != nil {
+			return row, err
+		}
+	}
+	var counts session.CommandNotice
+	err = s.commandCounts(ctx, g.sub.Origin, p.End.Results, p.EndSequence, output.Data, &counts)
+	row.Applied, row.NotReturned, row.Unknown = counts.Applied, counts.NotReturned, counts.Unknown
+	return row, err
+}
+
 type FolderRestoreResult struct {
-	Original                   FolderChangeRow
-	Sequence                   uint64
-	Outcome, Reason            string
-	Replayed, FoldersMayRemain bool
+	Original                         FolderChangeRow
+	Sequence                         uint64
+	Outcome, Reason                  string
+	Replayed, FoldersMayRemain       bool
+	Restored, Unchanged, NotRestored int // command.run only
 }
 
 // RestoreFolderChange compares current content, never the earlier verdict.
 // A later outside edit is protected by the same held-file comparison as a tool.
 func (s *Service) RestoreFolderChange(ctx context.Context, command uuid.UUID, sequence uint64) (FolderRestoreResult, error) {
-	var result FolderRestoreResult
 	if !validID(command) || int64(sequence) <= 0 {
-		return result, ErrInvalid
+		return FolderRestoreResult{}, ErrInvalid
 	}
+	through, err := queryHistory(ctx, s, nil, func(*historyReadSet) (uint64, error) { return s.p.through, nil })
+	if err != nil {
+		return FolderRestoreResult{}, err
+	}
+	request, err := s.commandAt(ctx, nil, int64(sequence), through)
+	if err != nil {
+		return FolderRestoreResult{}, err
+	}
+	if request == nil {
+		return s.restoreOneFile(ctx, command, sequence)
+	}
+	if request.request().Kind != "folder" {
+		return FolderRestoreResult{Outcome: "not_found"}, nil
+	}
+	match, err := queryHistory(ctx, s, nil, func(reads *historyReadSet) (commandMatch, error) {
+		return s.findCommand(ctx, reads, command, 0, s.p.through)
+	})
+	if err != nil || match.found {
+		if err == nil {
+			err = ErrCommandMismatch
+		}
+		return FolderRestoreResult{}, err
+	}
+	row, err := s.commandRow(ctx, request, through)
+	if err != nil {
+		return FolderRestoreResult{}, err
+	}
+	if row.Outcome == "deciding" {
+		return FolderRestoreResult{}, ErrRecoveryPending
+	}
+	// There is no aggregate write. Each restore takes its own gate and
+	// compares the live file; repeating the group is safe after a lost reply.
+	result := FolderRestoreResult{Original: row, Outcome: "applied"}
+	err = s.visitCommandIntents(ctx, request, through, func(intent *folderGroup) error {
+		d, err := s.folderResult(ctx, nil, intent, through)
+		if err != nil || d.Outcome == "not_applied" {
+			return err
+		}
+		one, err := s.restoreOneFile(ctx, uuid.NewV7(), intent.sequence)
+		if err != nil {
+			return err
+		}
+		switch one.Outcome {
+		case "applied":
+			result.Restored++
+		case "unchanged":
+			result.Unchanged++
+		default:
+			result.NotRestored++
+		}
+		result.FoldersMayRemain = result.FoldersMayRemain || one.FoldersMayRemain
+		return nil
+	})
+	return result, err
+}
+
+func (s *Service) restoreOneFile(ctx context.Context, command uuid.UUID, sequence uint64) (FolderRestoreResult, error) {
+	var result FolderRestoreResult
 	release, err := s.acquireFolder(ctx)
 	if err != nil {
 		return result, err

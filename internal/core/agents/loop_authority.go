@@ -112,6 +112,21 @@ func (s *Service) loopEffectReceipt(ctx context.Context, reads *historyReadSet, 
 		}
 		return nil
 	}
+	if start.Operation == "command.run" {
+		if m.sandbox == nil || m.sandbox.typ != ledger.TypeRuntimeCommandRequested || m.sandbox.request().ToolID != start.ToolID {
+			return ErrInvalid
+		}
+		p, err := s.commandProgress(ctx, reads, m.sandbox.sequence, through)
+		if err != nil {
+			return err
+		}
+		if p.End == nil || int64(p.EndSequence) != result.EffectReceiptSequence ||
+			result.Outcome == "ok" && p.End.Outcome != "exited" && p.End.Outcome != "stopped" ||
+			result.Outcome == "unknown_effect" && p.End.Outcome != "unknown" {
+			return ErrInvalid
+		}
+		return nil
+	}
 	if isFolderChange(start.Operation) {
 		if !m.folder.matchesTool(tool) {
 			return ErrInvalid

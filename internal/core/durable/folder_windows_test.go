@@ -118,6 +118,21 @@ func TestFolderStaysInside(t *testing.T) {
 			t.Errorf("read of %s: got %d bytes, %v", path, len(data), err)
 		}
 	}
+	t.Run("binary command input", func(t *testing.T) {
+		const body = "\x00\xff"
+		if err := os.WriteFile(filepath.Join(root, "input.bin"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := f.ReadCommandFile("input.bin", 2); err != nil || string(data) != body {
+			t.Fatalf("command copy: %x, %v", data, err)
+		}
+		if data, err := f.ReadCommandFile("input.bin", 1); len(data) != 0 || !errors.Is(err, errFolderTooLarge) {
+			t.Fatalf("oversize copy: %x, %v", data, err)
+		}
+		if data, err := f.Read("input.bin", 2); len(data) != 0 || !errors.Is(err, errFolderNotText) {
+			t.Fatalf("binary text disclosure: %x, %v", data, err)
+		}
+	})
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}

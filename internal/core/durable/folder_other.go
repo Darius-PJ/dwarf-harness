@@ -20,7 +20,13 @@ func (*Folder) Close() error { return errFolderUnsupported }
 
 func (*Folder) Read(string, int64) ([]byte, error) { return nil, errFolderUnsupported }
 
+func (*Folder) ReadCommandFile(string, int64) ([]byte, error) { return nil, errFolderUnsupported }
+
 func (*Folder) List(string, int64) (FolderListing, error) {
+	return FolderListing{}, errFolderUnsupported
+}
+
+func (*Folder) ListCommandFiles(string) (FolderListing, error) {
 	return FolderListing{}, errFolderUnsupported
 }
 

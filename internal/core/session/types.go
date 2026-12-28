@@ -17,6 +17,38 @@ var (
 	ErrServicePageStale = errors.New("agents: service outage page is stale")
 )
 
+// CommandRecovery reports a startup observation, not another execution.
+type CommandRecovery struct {
+	Sequence                           uint64
+	Agent, Directory, Closure, Cleanup string
+	Interrupted, Project               bool
+	Applied, Unknown                   int
+}
+
+// CommandNotice carries no stdout or stderr. Command is untrusted display
+// text: a renderer still needs to escape it, just like a folder name.
+type CommandNotice struct {
+	ToolID        uuid.UUID `json:"tool_id"`
+	Sequence      uint64    `json:"sequence,omitempty"`
+	Agent         string    `json:"agent,omitempty"`
+	Workspace     string    `json:"workspace,omitempty"`
+	Project       bool      `json:"project,omitempty"`
+	Command       string    `json:"command,omitempty"`
+	LimitMS       int64     `json:"limit_ms,omitempty"`
+	Containment   string    `json:"containment,omitempty"`
+	Outcome       string    `json:"outcome,omitempty"`
+	Reason        string    `json:"reason,omitempty"`
+	ExitCode      *int64    `json:"exit_code,omitempty"`
+	Closure       string    `json:"closure,omitempty"`
+	Cleanup       string    `json:"cleanup,omitempty"`
+	Directory     string    `json:"directory,omitempty"`
+	Applied       int       `json:"applied,omitempty"`
+	NotReturned   int       `json:"not_returned,omitempty"`
+	Unknown       int       `json:"unknown,omitempty"`
+	ReturnStopped bool      `json:"return_stopped,omitempty"`
+	Withheld      bool      `json:"withheld,omitempty"`
+}
+
 // FolderRecovery reports one decision made at startup. The two copy flags
 // distinguish a missing copy from a change that never needed one.
 type FolderRecovery struct {

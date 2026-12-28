@@ -113,10 +113,16 @@ func (s *Service) planFolder(ctx context.Context, reads *historyReadSet, g *fold
 		return nil
 	}
 	tool, ok := s.p.loopTools[a.ToolID]
-	if !ok || !g.matchesTool(tool) {
+	op := sub.Operation
+	if op == "folder.command_change" {
+		if !ok || !matchesCommandTool(tool, sub.Origin, sub.TurnID, a.ToolID, a.StartedSequence, a.RequestSHA256) {
+			return ErrInvalid
+		}
+		op = commandFolderOperation(a.Entries[0])
+	} else if !ok || !g.matchesTool(tool) {
 		return ErrInvalid
 	}
-	if err := s.guardedContinuation(ctx, reads, sub.Origin, sub.TurnID, "tool", a.ToolID, g.command.CommandID, through); err != nil {
+	if err := s.guardedContinuation(ctx, reads, sub.Origin, sub.TurnID, "tool", a.ToolID, tool.start.EffectCommandID, through); err != nil {
 		return err
 	}
 	if err := s.guardPromisedCommand(ctx, reads, sub.Origin, g.command.CommandID, through); err != nil {
@@ -125,7 +131,7 @@ func (s *Service) planFolder(ctx context.Context, reads *historyReadSet, g *fold
 	if err := s.guardEligibility(sub.Origin, eligibilityWork{turn: sub.TurnID}, through); err != nil {
 		return err
 	}
-	return s.authorizeFolder(ctx, reads, sub.Origin, a.GrantID, sub.Operation, a.FolderID, through)
+	return s.authorizeFolder(ctx, reads, sub.Origin, a.GrantID, op, a.FolderID, through)
 }
 
 func (g *folderGroup) matchesTool(tool loopToolState) bool {
@@ -165,9 +171,20 @@ func (s *Service) commitFolder(ctx context.Context, id uuid.UUID, sub ledger.Fol
 	if err != nil {
 		return nil, false, err
 	}
+	m, prior, err := s.commitFileEffect(ctx, drafts, sub.Operation == "folder.finish")
+	return m.folder, prior, err
+}
+
+// F3-163 and F3-164 both use a single effect as the receipt. Only a
+// pre-dispatch commit can give up on contention and ask the loop to retry.
+func (s *Service) commitFileEffect(ctx context.Context, drafts []ledger.Draft, final bool) (commandMatch, bool, error) {
 	want, err := ledger.DecodeCommand(drafts[0].Payload)
 	if err != nil {
-		return nil, false, err
+		return commandMatch{}, false, err
+	}
+	id, typ := want.CommandID, drafts[1].Type
+	matches := func(m commandMatch) bool {
+		return m.command == want && (m.folder != nil && (typ == ledger.TypeRuntimeFolderChangeIntended || typ == ledger.TypeRuntimeFolderChangeResult) || m.sandbox != nil && typ == m.sandbox.typ)
 	}
 	if s.deps.beforeSubmit != nil {
 		drafts = s.deps.beforeSubmit(drafts)
@@ -176,42 +193,53 @@ func (s *Service) commitFolder(ctx context.Context, id uuid.UUID, sub ledger.Fol
 	defer s.mu.Unlock()
 	reads := &historyReadSet{}
 	for attempt := 1; ; attempt++ {
-		var prior *folderGroup
+		var prior commandMatch
 		err := s.prepareHistoryLocked(ctx, reads, nil, true, func(reads *historyReadSet) error {
-			prior = nil
+			prior = commandMatch{}
 			m, err := s.findCommand(ctx, reads, id, 0, s.p.through)
 			if err != nil {
 				return err
 			}
 			if m.found {
-				if m.folder == nil || m.command != want {
+				if !matches(m) {
 					return ErrCommandMismatch
 				}
-				prior = m.folder
+				prior = m
 				return nil
 			}
-			g, err := decodeFolderFamily(drafts, s.p.through+1)
+			if len(drafts) != 2 || drafts[1].Type != typ {
+				return ErrInvalid
+			}
+			m = commandMatch{command: want}
+			if typ == ledger.TypeRuntimeFolderChangeIntended || typ == ledger.TypeRuntimeFolderChangeResult {
+				m.folder, err = decodeFolderFamily(drafts, s.p.through+1)
+			} else {
+				m.sandbox, err = decodeCommandFamily(drafts, s.p.through+1)
+			}
 			if err != nil {
 				return err
 			}
-			if g == nil || g.command != want {
+			if m.folder == nil && m.sandbox == nil || m.folder != nil && m.folder.command != want || m.sandbox != nil && m.sandbox.command != want {
 				return ErrInvalid
 			}
-			if err := s.guardLauncherMatch(ctx, reads, commandMatch{command: want, folder: g}, s.p.through); err != nil {
+			if err := s.guardLauncherMatch(ctx, reads, m, s.p.through); err != nil {
 				return err
 			}
 			if err := s.loopEffectAvailable(ctx, reads, id, s.p.through); err != nil {
 				return err
 			}
-			return s.planFolder(ctx, reads, g)
+			if m.sandbox != nil {
+				return s.planCommand(ctx, reads, m.sandbox)
+			}
+			return s.planFolder(ctx, reads, m.folder)
 		})
-		if err != nil || prior != nil {
-			return prior, prior != nil, err
+		if err != nil || prior.found {
+			return prior, prior.found, err
 		}
 		ack, err := s.store.SubmitAt(ctx, s.p.through, drafts[0], drafts[1:])
 		if errors.Is(err, ledgerstore.ErrTailMoved) {
-			if sub.Operation != "folder.finish" && attempt == tailAttempts {
-				return nil, false, &BusyError{Reason: "ledger_tail"}
+			if !final && attempt == tailAttempts {
+				return commandMatch{}, false, &BusyError{Reason: "ledger_tail"}
 			}
 			continue
 		}
@@ -222,18 +250,18 @@ func (s *Service) commitFolder(ctx context.Context, id uuid.UUID, sub ledger.Fol
 			if errors.Is(err, ledgerstore.ErrCommandMismatch) {
 				err = ErrCommandMismatch
 			}
-			return nil, false, err
+			return commandMatch{}, false, err
 		}
 		if err := s.acknowledgeLocked(max(s.p.through, ack.Last)); err != nil {
 			s.poisoned = true
-			return nil, false, err
+			return commandMatch{}, false, err
 		}
 		m, err := s.findCommand(context.Background(), nil, id, ack.First-1, ack.Last)
-		if err != nil || m.folder == nil || m.command != want {
+		if err != nil || !matches(m) {
 			s.poisoned = true
-			return nil, false, errors.Join(ErrIntegrity, err)
+			return commandMatch{}, false, errors.Join(ErrIntegrity, err)
 		}
-		return m.folder, ack.Duplicate, nil
+		return m, ack.Duplicate, nil
 	}
 }
 

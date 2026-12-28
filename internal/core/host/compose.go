@@ -62,6 +62,7 @@ type Composition struct {
 	Report          agents.Reconciliation
 	WorkspaceReport workspace.Reconciliation
 	FolderRecovery  []session.FolderRecovery
+	CommandRecovery []session.CommandRecovery
 	Bound           []terminal.ScopeBinding
 	Conditions      []string
 	stage           int
@@ -178,6 +179,18 @@ func (c *Composition) OpenWorkspace(ctx context.Context) *Failure {
 	}
 	if err != nil {
 		return c.failure("folder recovery", err)
+	}
+	c.CommandRecovery, err = c.Service.RecoverCommands(ctx)
+	if c.Output != io.Discard {
+		for _, report := range c.CommandRecovery {
+			if writeErr := terminal.WriteCommandRecovery(c.Output, report); writeErr != nil {
+				return c.failure("command recovery", writeErr)
+			}
+		}
+		c.CommandRecovery = nil
+	}
+	if err != nil {
+		return c.failure("command recovery", err)
 	}
 	c.stage = 3
 	return nil

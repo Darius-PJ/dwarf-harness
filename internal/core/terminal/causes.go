@@ -8,6 +8,39 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
 )
 
+// WriteCommandRecovery distinguishes an interrupted call from a later
+// cleanup attempt. A quarantine is never described as a successful stop.
+func WriteCommandRecovery(w io.Writer, r session.CommandRecovery) error {
+	line := fmt.Sprintf("Command @%d (%s)", r.Sequence, escape(r.Agent))
+	if r.Interrupted {
+		line += " was cut off when the host stopped."
+	} else {
+		line += "."
+	}
+	switch {
+	case r.Closure == "unconfirmed":
+		line += " This start couldn't confirm that its processes ended; its working copy is kept at " + folderQuote(r.Directory) + " and checked again at the next start."
+	case r.Cleanup == "pending":
+		line += " Every process has ended, but its working copy at " + folderQuote(r.Directory) + " couldn't be removed yet. The next start tries again."
+	default:
+		line += " Every process has ended and its working copy is removed."
+	}
+	if r.Interrupted {
+		switch {
+		case r.Unknown != 0:
+			line += fmt.Sprintf(" %d files had been returned; %d couldn't be confirmed.", r.Applied, r.Unknown)
+		case r.Applied == 0:
+			line += " No files had been returned."
+		case r.Project:
+			line += fmt.Sprintf(" %d files had been returned to the working copy; the others were not.", r.Applied)
+		default:
+			line += fmt.Sprintf(" %d files had been returned (/changes %s); the others were not.", r.Applied, escape(r.Agent))
+		}
+	}
+	_, err := fmt.Fprintln(w, line)
+	return err
+}
+
 // WriteFolderRecovery reports the on-disk decision, not the stopped tool's
 // later unavailable result. No absolute location or tool ID is printed.
 func WriteFolderRecovery(w io.Writer, r session.FolderRecovery) error {

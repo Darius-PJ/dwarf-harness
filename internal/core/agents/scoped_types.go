@@ -283,7 +283,8 @@ type ToolRightsResult struct {
 	// or a reconstruction of the original display-only checks notice.
 	Replayed bool
 	ToolRightsCoverage
-	ChecksStopped []ToolChecksStopped
+	ChecksStopped  []ToolChecksStopped
+	CommandStopped bool
 }
 
 type ToolRightsList struct {

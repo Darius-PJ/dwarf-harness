@@ -529,7 +529,7 @@ func checkedFile(h windows.Handle, name string) (windows.ByHandleFileInformation
 	return info, err
 }
 
-func readText(h windows.Handle, info windows.ByHandleFileInformation, limit int64) ([]byte, error) {
+func readFolderBytes(h windows.Handle, info windows.ByHandleFileInformation, limit int64, text bool) ([]byte, error) {
 	size := uint64(info.FileSizeHigh)<<32 | uint64(info.FileSizeLow)
 	if limit < 0 || size > uint64(limit) || size >= 1<<32-1 {
 		return nil, errFolderTooLarge
@@ -542,7 +542,7 @@ func readText(h windows.Handle, info windows.ByHandleFileInformation, limit int6
 	if uint64(n) != size {
 		return nil, errFolderInUse
 	}
-	if !utf8.Valid(buf[:n]) || strings.IndexByte(string(buf[:n]), 0) >= 0 {
+	if text && (!utf8.Valid(buf[:n]) || strings.IndexByte(string(buf[:n]), 0) >= 0) {
 		return nil, errFolderNotText
 	}
 	return buf[:n], nil
@@ -551,6 +551,16 @@ func readText(h windows.Handle, info windows.ByHandleFileInformation, limit int6
 // Read returns complete NUL-free UTF-8 text or no bytes. The caller supplies the
 // smaller of its remaining budgets. It must not disclose bytes on error.
 func (f *Folder) Read(path string, limit int64) ([]byte, error) {
+	return f.read(path, limit, true)
+}
+
+// ReadCommandFile accepts binary input for a command's private copy. It
+// applies the same rooted handle, sharing, stream and size checks as Read.
+func (f *Folder) ReadCommandFile(path string, limit int64) ([]byte, error) {
+	return f.read(path, limit, false)
+}
+
+func (f *Folder) read(path string, limit int64, text bool) ([]byte, error) {
 	parts, err := components(path)
 	if err != nil {
 		return nil, err
@@ -571,7 +581,7 @@ func (f *Folder) Read(path string, limit int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return readText(h, info, limit)
+	return readFolderBytes(h, info, limit, text)
 }
 
 // Observe is also usable after a process restart. Only actual absence
@@ -590,6 +600,16 @@ func (f *Folder) Observe(path string) (FolderState, error) {
 // List reads one bounded window (empty path means the given directory).
 // Treat the listing as names only; re-open each child to decide eligibility.
 func (f *Folder) List(path string, limit int64) (FolderListing, error) {
+	return f.list(path, min(max(0, limit), FolderSearchEntries))
+}
+
+// ListCommandFiles allows for directories and skipped entries in addition
+// to the files copied. The command's separate file and byte caps still apply.
+func (f *Folder) ListCommandFiles(path string) (FolderListing, error) {
+	return f.list(path, 8192)
+}
+
+func (f *Folder) list(path string, limit int64) (FolderListing, error) {
 	var parts []string
 	var err error
 	if path != "" {
@@ -608,7 +628,6 @@ func (f *Folder) List(path string, limit int64) (FolderListing, error) {
 		return FolderListing{}, err
 	}
 	file := os.NewFile(uintptr(h), "")
-	limit = min(max(0, limit), FolderSearchEntries)
 	names, err := file.Readdirnames(int(limit) + 1)
 	closeErr := file.Close()
 	if err != nil && err != io.EOF || closeErr != nil {
@@ -788,7 +807,7 @@ func (c *FolderChange) compare(expected [32]byte) error {
 			return err
 		}
 	}
-	data, err := readText(h, info, FolderChangeBytes)
+	data, err := readFolderBytes(h, info, FolderChangeBytes, true)
 	if err != nil {
 		return err
 	}
