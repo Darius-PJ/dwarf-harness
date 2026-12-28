@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"slices"
+	"strings"
 	"uuid"
 )
 
@@ -25,10 +27,11 @@ var toolRightsBundles = map[string]struct {
 	"change": {"workspace", []string{"file.edit", "file.write"}},
 	"checks": {"workspace", []string{"checks.run"}},
 	"tasks":  {"assigned_task", []string{"task.cancel", "task.inspect", "task.resume", "task.start", "task.submit", "task.wait"}},
+	"web":    {"web", []string{"web.read"}},
 }
 
 // ToolRightsBundle returns the region kind and a fresh, sorted operation
-// list for an F3-160 right. An unknown right has no bundle.
+// list for a tool right. An unknown right has no bundle.
 func ToolRightsBundle(right string) (region string, operations []string, ok bool) {
 	b, ok := toolRightsBundles[right]
 	return b.region, slices.Clone(b.operations), ok
@@ -39,9 +42,54 @@ type ToolRightsGrantee struct {
 	AgentID uuid.UUID `json:"agent_id"`
 }
 
+// WebSite is one exact origin, including the port even when it is the default.
+type WebSite struct {
+	Scheme string `json:"scheme"`
+	Host   string `json:"host"`
+	Port   int64  `json:"port"`
+}
+
+// Valid checks the canonical record form, not reachability or public access.
+func (s WebSite) Valid() bool {
+	if s.Scheme != "http" && s.Scheme != "https" || s.Port < 1 || s.Port > 65535 {
+		return false
+	}
+	if s.Host == "localhost" {
+		return true
+	}
+	if addr, err := netip.ParseAddr(s.Host); err == nil {
+		return addr.Zone() == "" && addr.Unmap().String() == s.Host &&
+			!addr.IsUnspecified() && !addr.IsMulticast() && s.Host != "255.255.255.255"
+	}
+	if len(s.Host) > 253 || !strings.Contains(s.Host, ".") {
+		return false
+	}
+	var last string
+	for label := range strings.SplitSeq(s.Host, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, c := range label {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+		last = label
+	}
+	return strings.Trim(last, "0123456789") != ""
+}
+
+// ToolRightsWeb is embedded in a web region and nested under web in a
+// submission. The zero value means no selector, not all_public.
+type ToolRightsWeb struct {
+	Access string  `json:"access,omitzero"`
+	Origin WebSite `json:"origin,omitzero"`
+}
+
 type ToolRightsRegion struct {
 	Kind        string    `json:"kind"`
 	WorkspaceID uuid.UUID `json:"workspace_id,omitzero"`
+	ToolRightsWeb
 }
 
 // RuntimeGrantIssuedV2 gives one agent an owner root, not a delegation.
@@ -68,14 +116,16 @@ type RuntimeGrantRevokedV2 struct {
 }
 
 // ToolRightsSubmission is the canonical schema-15 preimage. A workspace
-// take without WorkspaceID applies across projects.
+// take without WorkspaceID applies across projects. A web take without
+// Web applies to all of the agent's web grants.
 type ToolRightsSubmission struct {
-	Schema      int64     `json:"schema"`
-	Actor       string    `json:"actor"`
-	AgentID     uuid.UUID `json:"agent_id"`
-	Action      string    `json:"action"`
-	Right       string    `json:"right"`
-	WorkspaceID uuid.UUID `json:"workspace_id,omitzero"`
+	Schema      int64         `json:"schema"`
+	Actor       string        `json:"actor"`
+	AgentID     uuid.UUID     `json:"agent_id"`
+	Action      string        `json:"action"`
+	Right       string        `json:"right"`
+	WorkspaceID uuid.UUID     `json:"workspace_id,omitzero"`
+	Web         ToolRightsWeb `json:"web,omitzero"`
 }
 
 type RuntimeToolRightsReceipt struct {
@@ -101,6 +151,47 @@ func decodeToolRightsPayload(typ string, js json.RawMessage, decode func(*member
 		return ErrUnsupportedToolRights
 	}
 	return err
+}
+
+func (w ToolRightsWeb) check() error {
+	switch w.Access {
+	case "site":
+		if !w.Origin.Valid() {
+			return errors.New("invalid web origin")
+		}
+	case "all_public":
+		if w.Origin != (WebSite{}) {
+			return errors.New("all_public forbids an origin")
+		}
+	default:
+		if !scopedToken(w.Access) {
+			return errors.New("invalid web access")
+		}
+		return ErrUnsupportedToolRights
+	}
+	return nil
+}
+
+// Only the region has a kind alongside access. A future access value owns
+// its other members, including the meaning (if any) of origin.
+func readToolRightsWeb(m *members, alongside ...string) ToolRightsWeb {
+	w := ToolRightsWeb{Access: m.text("access")}
+	switch w.Access {
+	case "site":
+		validationClosed(m, append(alongside, "access", "origin")...)
+		w.Origin = graphObject(m, "origin", func(b *members) WebSite {
+			validationClosed(b, "scheme", "host", "port")
+			return WebSite{Scheme: b.text("scheme"), Host: b.text("host"), Port: b.nat("port", true)}
+		})
+	case "all_public":
+		validationClosed(m, append(alongside, "access")...)
+	case "":
+		// A present but empty selector must never become a take of all grants.
+		if m.err == nil {
+			m.err = errors.New("empty web access")
+		}
+	}
+	return w
 }
 
 func (r ToolRightsRegion) known() bool {
@@ -153,14 +244,22 @@ func (p RuntimeGrantIssuedV2) check() error {
 		region = "" // A future kind defines its own members and operation set.
 	} else if region == "workspace" && !isV7(p.Region.WorkspaceID) || region != "workspace" && p.Region.WorkspaceID != (uuid.UUID{}) {
 		return errors.New("invalid tool grant region")
+	} else if region != "web" && p.Region.ToolRightsWeb != (ToolRightsWeb{}) {
+		return errors.New("web access outside web region")
 	}
-	if err := checkToolRightsOperations(p.Operations, region); err != nil {
-		return err
+	opErr := checkToolRightsOperations(p.Operations, region)
+	if opErr != nil && !errors.Is(opErr, ErrUnsupportedToolRights) {
+		return opErr
+	}
+	if region == "web" {
+		if err := p.Region.ToolRightsWeb.check(); err != nil {
+			return err
+		}
 	}
 	if p.Grantee.Scope != "agent" || region == "" {
 		return ErrUnsupportedToolRights
 	}
-	return nil
+	return opErr
 }
 
 func (p RuntimeGrantIssuedV2) Encode() (json.RawMessage, error) {
@@ -185,7 +284,9 @@ func DecodeRuntimeGrantIssuedV2(js json.RawMessage) (RuntimeGrantIssuedV2, error
 		p.Operations = readScopedStrings(m, "operations")
 		p.Region = graphObject(m, "region", func(b *members) ToolRightsRegion {
 			r := ToolRightsRegion{Kind: b.text("kind")}
-			if r.known() {
+			if r.Kind == "web" {
+				r.ToolRightsWeb = readToolRightsWeb(b, "kind")
+			} else if r.known() {
 				validationClosed(b, "kind", "workspace_id")
 			}
 			r.WorkspaceID, _ = b.optionalID("workspace_id")
@@ -247,7 +348,22 @@ func (p ToolRightsSubmission) check() error {
 		return errors.New("invalid tool rights submission")
 	}
 	b, ok := toolRightsBundles[p.Right]
-	if !ok || p.Action != "give" && p.Action != "take" {
+	if !ok {
+		return ErrUnsupportedToolRights
+	}
+	if b.region == "web" {
+		if p.WorkspaceID != (uuid.UUID{}) {
+			return errors.New("web submission forbids a workspace")
+		}
+		if p.Action == "give" || p.Web != (ToolRightsWeb{}) {
+			if err := p.Web.check(); err != nil {
+				return err
+			}
+		}
+	} else if p.Web != (ToolRightsWeb{}) {
+		return errors.New("web selector outside web submission")
+	}
+	if p.Action != "give" && p.Action != "take" {
 		return ErrUnsupportedToolRights
 	}
 	if b.region == "workspace" && p.Action == "give" && p.WorkspaceID == (uuid.UUID{}) ||
@@ -272,7 +388,12 @@ func (p ToolRightsSubmission) Digest() (Digest, error) {
 
 func readToolRightsSubmission(m *members) ToolRightsSubmission {
 	p := ToolRightsSubmission{Schema: m.nat("schema", true), Actor: m.text("actor"), AgentID: m.id("agent_id"), Action: m.text("action"), Right: m.text("right")}
-	if _, known := toolRightsBundles[p.Right]; known {
+	if p.Right == "web" {
+		validationClosed(m, "schema", "actor", "agent_id", "action", "right", "web")
+		if _, ok := m.get("web", false); ok {
+			p.Web = graphObject(m, "web", func(b *members) ToolRightsWeb { return readToolRightsWeb(b) })
+		}
+	} else if _, known := toolRightsBundles[p.Right]; known {
 		validationClosed(m, "schema", "actor", "agent_id", "action", "right", "workspace_id")
 	}
 	p.WorkspaceID, _ = m.optionalID("workspace_id")

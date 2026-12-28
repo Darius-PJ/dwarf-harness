@@ -241,6 +241,8 @@
 // availability implies no operational producer, validation gate or landing.
 // F3-160 is ticket 160's part of F3, frozen (D207), also by addition
 // to format version 1; record availability implies no tool rights writer.
+// F3-161 is ticket 161's part of F3, frozen (D209), adding web variants
+// to F3-160 and a passive operation to F3-15 without a new record type.
 // F3-166 is ticket 166's part of F3, frozen (D208), also by addition
 // to format version 1; record availability implies no task list writer.
 // The type namespace "ledger." is reserved for F0
@@ -5137,4 +5139,53 @@
 //
 // TestTaskListRoundTrip -update writes testdata/f3/166/log: the F3-10
 // registration followed by on, turn, end, resume, turn, off, on and stop.
+//
+// # F3-161: web access by agent
+//
+// F3-161 is frozen (D209). It adds the right web, region kind web and
+// operation web.read to F3-160. The same groups, versions, schema 15,
+// bounds and strict codec rules apply. No type or receipt is added.
+//
+// New variants in compact wire and preimage order:
+//
+//	runtime.grant_issued v2 region:
+//	  kind=web, access=site, origin
+//	  kind=web, access=all_public
+//	runtime.tool_rights_receipt v1 submission:
+//	  schema=15, actor=owner, agent_id, action, right=web, web?
+//	  web: access=site, origin
+//	       access=all_public
+//	origin: scheme, host, port
+//
+// Access is an open F3-160 token. An unfamiliar well-formed access returns
+// ErrUnsupportedToolRights without judging its own members. Both known
+// variants are closed: site requires origin and all_public forbids it.
+// Neither a web region nor a web submission permits workspace_id. The
+// earlier kinds permit neither access nor origin, and the earlier rights
+// forbid web. A web give requires web; a take without it selects every
+// web grant of the agent. The all_public selector is not that omission.
+//
+// A site is one exact origin. Scheme is http or https. Port is always
+// present, 1..65535. Host is localhost, a lower-case ASCII DNS name, or
+// an unmapped address exactly as netip.Addr.String prints it, without
+// zone or brackets. A DNS name has at least two dot-separated labels and
+// at most 253 bytes in all. Each label is 1..63 letters, digits or inner
+// hyphens; the last is not all digits. Unspecified, multicast and
+// 255.255.255.255 literals are invalid; loopback, private and link-local
+// unicast are valid. The codec neither normalizes nor resolves a host.
+//
+// Replay of a give requires a fresh grant ID, the submission's registered
+// agent, exactly web.read and a web region whose access and origin equal
+// the submitted selector. A take follows F3-160's replay rule. Which grants
+// match the selector is for the producer, not replay.
+//
+// F3-15 adds web.read to its writer operations. Its runtime.tool_started
+// is passive: tool_name web_read_v1, grant_id required, target and
+// effect_command_id omitted. The grant must be a current web grant of
+// the caller's agent still holding web.read. The producer checks that the
+// requested site lies in the region and checks addresses and redirects.
+// Replay reads no request object to establish those facts.
+//
+// TestWebRightsRoundTrip -update writes testdata/f3/161/log: a site give,
+// an all_public give and a take of the site. Earlier goldens are unchanged.
 package ledger
