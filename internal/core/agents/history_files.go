@@ -38,8 +38,10 @@ func (d *commandDirectory) rememberFile(key directoryKey, row *directoryRow, r l
 	row.digest = f.digest()
 	d.files[r.Seq] = f
 	d.fileBytes += f.charge()
+	// About 40,000 changes at the sizes measured. Past the cap, a start
+	// goes back to reading the older ones from the history, one by one.
 	// Each sequence is visited at most once over the incarnation.
-	for d.fileBytes > 8<<20 && d.fileFloor <= r.Seq {
+	for d.fileBytes > 64<<20 && d.fileFloor <= r.Seq {
 		if old, ok := d.files[d.fileFloor]; ok {
 			d.fileBytes -= old.charge()
 			delete(d.files, d.fileFloor)

@@ -705,7 +705,7 @@
 // disabled or damaged directory metadata falls back, never poisons or erases
 // committed state. Exact positions may serve only fully covered commits.
 //
-// File lookbacks also keep up to 8 MiB of checked metadata in sequence order,
+// File lookbacks also keep up to 64 MiB of checked metadata in sequence order,
 // separate from the source and checkpoint LRUs. Each intent and finish costs
 // 96 bytes plus its type and exact effect payload (two such charges per change);
 // each sandbox command step and its tool result costs the same per record.
