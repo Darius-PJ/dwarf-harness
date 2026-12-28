@@ -25,7 +25,7 @@ func toolRightsGroup(commit, command uuid.UUID, version int64, sub ToolRightsSub
 	}
 }
 
-// The folder and command logs follow their grants with effect/receipt pairs.
+// Grants can be interleaved with the records they authorize.
 func roundTripToolRights(t *testing.T, dir string, grants []goldenCommit, changes ...goldenCommit) []Commit {
 	t.Helper()
 	g := mustBuild(t, func() (*goldenLog, error) {
@@ -33,6 +33,8 @@ func roundTripToolRights(t *testing.T, dir string, grants []goldenCommit, change
 			TypeCommand: {1}, TypeRuntimeGrantIssued: {1, 2}, TypeRuntimeGrantRevoked: {1, 2}, TypeRuntimeToolRightsReceipt: {1},
 			TypeRuntimeFolderChangeIntended: {1}, TypeRuntimeFolderChangeResult: {1},
 			TypeRuntimeCommandRequested: {1}, TypeRuntimeCommandReturning: {1}, TypeRuntimeCommandEnded: {1},
+			TypeRuntimeOnlineServiceChanged: {1}, TypeRuntimeOnlineActionRequested: {1}, TypeRuntimeOnlineActionEnded: {1},
+			TypeRuntimeToolStarted: {1}, TypeRuntimeToolResult: {1}, TypeRuntimeLoopReceipt: {1},
 		}, append(grants, changes...))
 	})
 	path := filepath.Join(g.dir, g.final())
@@ -53,8 +55,11 @@ func roundTripToolRights(t *testing.T, dir string, grants []goldenCommit, change
 	if err != nil || len(commits) != len(grants)+len(changes) {
 		t.Fatalf("tool rights log: commits %v, error %v", lasts(commits), err)
 	}
-	for i, c := range commits[:len(grants)] {
-		if c.Last != uint64(3*(i+1)) || len(c.Records) != 3 {
+	for i, c := range commits {
+		if i >= len(grants) && c.Records[len(c.Records)-1].Type != TypeRuntimeToolRightsReceipt {
+			continue
+		}
+		if len(c.Records) != 3 || i < len(grants) && c.Last != uint64(3*(i+1)) {
 			t.Fatalf("group %d ends at %d with %d records", i, c.Last, len(c.Records))
 		}
 		command, err := DecodeCommand(c.Records[0].Payload)

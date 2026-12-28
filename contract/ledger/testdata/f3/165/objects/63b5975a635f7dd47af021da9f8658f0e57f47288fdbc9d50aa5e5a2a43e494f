@@ -1,0 +1,1 @@
+{"schema":1,"tool_id":"0199c000-0000-7000-8000-000000000069","status":"ok","data":{"trust":"untrusted_service","service_id":"0199c000-0000-7000-8000-000000000071","action":"Send","kind":"change","revision":1,"descriptor_sha256":"3b09ca0b147bde5354b0964313322b2c44a6201839f0736810522d7cb7d75af0","outcome":"returned","retry":false,"truncated":false,"data":"sent"}}

@@ -37,6 +37,9 @@ var toolRightsBundles = map[string]struct {
 
 	"commands":        {"command", []string{"command.run"}},
 	"command_network": {"command", []string{"command.network"}},
+
+	"service_read":   {"service", []string{"service.read"}},
+	"service_change": {"service", []string{"service.change"}},
 }
 
 // ToolRightsBundle returns the region kind and a fresh, sorted operation
@@ -111,12 +114,21 @@ type ToolRightsFolder struct {
 	File     string    `json:"file"`
 }
 
+// ToolRightsService pins a give to a catalogue. A take spans all pins
+// for the service, optionally limited to one exact action.
+type ToolRightsService struct {
+	ServiceID       uuid.UUID `json:"service_id"`
+	CatalogueSHA256 Digest    `json:"catalogue_sha256,omitzero"`
+	Action          string    `json:"action,omitempty"`
+}
+
 type ToolRightsRegion struct {
 	Kind        string    `json:"kind"`
 	WorkspaceID uuid.UUID `json:"workspace_id,omitzero"`
 	ToolRightsWeb
 	ToolRightsSearch
-	Folder ToolRightsFolder `json:"folder,omitzero"`
+	Folder  ToolRightsFolder  `json:"folder,omitzero"`
+	Service ToolRightsService `json:"service,omitzero"`
 }
 
 // RuntimeGrantIssuedV2 gives one agent an owner root, not a delegation.
@@ -148,15 +160,16 @@ type RuntimeGrantRevokedV2 struct {
 // Folder applies to every folder grant of that right. A search take
 // without Search applies to all of the agent's search grants.
 type ToolRightsSubmission struct {
-	Schema      int64            `json:"schema"`
-	Actor       string           `json:"actor"`
-	AgentID     uuid.UUID        `json:"agent_id"`
-	Action      string           `json:"action"`
-	Right       string           `json:"right"`
-	WorkspaceID uuid.UUID        `json:"workspace_id,omitzero"`
-	Web         ToolRightsWeb    `json:"web,omitzero"`
-	Search      ToolRightsSearch `json:"search,omitzero"`
-	Folder      ToolRightsFolder `json:"folder,omitzero"`
+	Schema      int64             `json:"schema"`
+	Actor       string            `json:"actor"`
+	AgentID     uuid.UUID         `json:"agent_id"`
+	Action      string            `json:"action"`
+	Right       string            `json:"right"`
+	WorkspaceID uuid.UUID         `json:"workspace_id,omitzero"`
+	Web         ToolRightsWeb     `json:"web,omitzero"`
+	Search      ToolRightsSearch  `json:"search,omitzero"`
+	Folder      ToolRightsFolder  `json:"folder,omitzero"`
+	Service     ToolRightsService `json:"service,omitzero"`
 }
 
 type RuntimeToolRightsReceipt struct {
@@ -272,6 +285,22 @@ func readToolRightsFolder(m *members) ToolRightsFolder {
 	return f
 }
 
+func (s ToolRightsService) checkPin(allowBulk bool) error {
+	if !isV7(s.ServiceID) || s.CatalogueSHA256 == (Digest{}) ||
+		!validOnlineAction(s.Action) && !(allowBulk && s.Action == "*") {
+		return errors.New("invalid service pin")
+	}
+	return nil
+}
+
+func readToolRightsService(m *members) ToolRightsService {
+	validationClosed(m, "service_id", "catalogue_sha256", "action")
+	s := ToolRightsService{ServiceID: m.id("service_id")}
+	s.CatalogueSHA256, _ = m.optionalDigest("catalogue_sha256")
+	s.Action, _ = m.optionalText("action")
+	return s
+}
+
 func (r ToolRightsRegion) known() bool {
 	for _, b := range toolRightsBundles {
 		if b.region == r.Kind {
@@ -328,6 +357,8 @@ func (p RuntimeGrantIssuedV2) check() error {
 		return errors.New("invalid tool grant search route")
 	} else if region != "folder" && p.Region.Folder != (ToolRightsFolder{}) {
 		return errors.New("folder outside folder region")
+	} else if region != "service" && p.Region.Service != (ToolRightsService{}) {
+		return errors.New("service outside service region")
 	}
 	opErr := checkToolRightsOperations(p.Operations, region)
 	if opErr != nil && !errors.Is(opErr, ErrUnsupportedToolRights) {
@@ -340,6 +371,11 @@ func (p RuntimeGrantIssuedV2) check() error {
 	}
 	if region == "folder" {
 		if err := p.Region.Folder.check(); err != nil {
+			return err
+		}
+	}
+	if region == "service" {
+		if err := p.Region.Service.checkPin(!slices.Contains(p.Operations, "service.change")); err != nil {
 			return err
 		}
 	}
@@ -379,6 +415,9 @@ func DecodeRuntimeGrantIssuedV2(js json.RawMessage) (RuntimeGrantIssuedV2, error
 			} else if r.Kind == "folder" {
 				validationClosed(b, "kind", "folder")
 				r.Folder = graphObject(b, "folder", readToolRightsFolder)
+			} else if r.Kind == "service" {
+				validationClosed(b, "kind", "service")
+				r.Service = graphObject(b, "service", readToolRightsService)
 			} else if r.Kind == "command" {
 				validationClosed(b, "kind")
 			} else if r.known() {
@@ -477,6 +516,21 @@ func (p ToolRightsSubmission) check() error {
 	} else if p.Web != (ToolRightsWeb{}) {
 		return errors.New("web selector outside web submission")
 	}
+	if b.region == "service" {
+		switch p.Action {
+		case "give":
+			if err := p.Service.checkPin(p.Right == "service_read"); err != nil {
+				return err
+			}
+		case "take":
+			s := p.Service
+			if !isV7(s.ServiceID) || s.CatalogueSHA256 != (Digest{}) || s.Action != "" && !validOnlineAction(s.Action) {
+				return errors.New("invalid service take")
+			}
+		}
+	} else if p.Service != (ToolRightsService{}) {
+		return errors.New("service selector outside service submission")
+	}
 	if p.Action != "give" && p.Action != "take" {
 		return ErrUnsupportedToolRights
 	}
@@ -521,6 +575,9 @@ func readToolRightsSubmission(m *members) ToolRightsSubmission {
 					return ToolRightsSearch{RouteID: b.id("route_id")}
 				})
 			}
+		} else if b.region == "service" {
+			validationClosed(m, "schema", "actor", "agent_id", "action", "right", "service")
+			p.Service = graphObject(m, "service", readToolRightsService)
 		} else if b.region == "command" {
 			validationClosed(m, "schema", "actor", "agent_id", "action", "right")
 		} else {

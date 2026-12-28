@@ -190,7 +190,8 @@
 // versions of earlier grant types, F3-166's one new type at version 1
 // and one new receipt version, and F3-163's two new types at version 1
 // (94 types, 97 type versions), plus F3-164's three new types at
-// version 1 (97 types, 100 type versions in all).
+// version 1 (97 types, 100 type versions), plus F3-165's three new
+// types at version 1 (100 types, 103 type versions in all).
 // F2-05 joined by the owner's additive freeze (D115); it does not change F0
 // or format version 1. F2-06 is ticket 06's part of F2, frozen (D118),
 // also by addition to format version 1.
@@ -254,6 +255,9 @@
 // F3-164 is ticket 164's part of F3, frozen (D212), adding command
 // rights to F3-160, an F3-15 tool, an F3-163 intent operation and three
 // types for sandboxed commands. Record availability implies no executor.
+// F3-165 is ticket 165's part of F3, frozen (D215), adding service rights
+// to F3-160, three F3-15 operations and three types for online services.
+// Record availability implies no connection or dispatch.
 // The type namespace "ledger." is reserved for F0
 // record types: no other record family may use it. The namespace "fixture."
 // is reserved for this contract's golden fixtures and tests: no record
@@ -5512,4 +5516,190 @@
 // with its result and the command's end. These are group examples, not a
 // replayable colony. Registration, other grants and the tool journal are
 // omitted. Earlier goldens are unchanged.
+//
+// # F3-165: online services and action rights
+//
+// F3-165 is frozen (D215). C3 owns the payloads. Only internal/core/agents
+// may produce them through Core's ledger store. This freeze adds no writer.
+// Connection registration records evidence, not permission.
+//
+// Each new record is both effect and receipt. Each commit is ledger.command
+// v1 followed by exactly one of these version-1 records:
+//
+//	record                           operation          actor
+//	runtime.online_service_changed   online.connect     owner
+//	                                 online.catalogue   owner (look) or core (observe)
+//	                                 online.bind        core
+//	                                 online.disconnect  owner
+//	runtime.online_action_requested  online.call        agent
+//	runtime.online_action_ended      online.end         core
+//
+// Members in compact wire and preimage order; ? means omitted when absent:
+//
+//	all three records: command_id, submission_sha256, submission
+//	submission: schema=19, actor, origin?, turn_id?, operation, arguments
+//	origin: agent_id, session_id, context_id
+//	online.connect: service_id, expected_version=0, version=1, name, endpoint,
+//	                source, binding_id, catalogue
+//	  source: kind=windows_credential_manager, locator
+//	online.catalogue: service_id, expected_version, version, source, catalogue
+//	online.bind: service_id, expected_version, version, binding_id
+//	online.disconnect: service_id, expected_version, version
+//	online.call: service_id, service_version, binding_id, action, kind, revision,
+//	             catalogue_sha256, descriptor_sha256, grant_id, tool_id,
+//	             started_sequence, request_sha256, arguments_sha256, target
+//	online.end: request_sequence, outcome, cause?, response_kind?, remote_error?,
+//	            response_object?, elapsed_ms
+//	catalogue and response_object references: sha256, bytes
+//
+// The digest covers the compact submission alone. Only call and end carry
+// origin and turn_id, both required. Each complete payload and submission
+// separately fits 65,536 bytes on input and compact output. F0 strict JSON
+// applies: UTF-8, unique keys at every depth, closed objects for known
+// variants, no null members, canonical UUIDv7s, nonzero lowercase SHA-256
+// digests and plain unsigned decimal integers through MaxInt64. Sequences,
+// revisions and versions are positive except connect's expected_version.
+// Version is expected_version+1 without overflow. Elapsed milliseconds
+// can be zero. Reference lengths are 1..2,097,152 bytes.
+//
+// Connection names match [A-Za-z][A-Za-z0-9_-]{0,31}. Endpoint is an HTTPS
+// URL of at most 2,048 bytes, with a host and no userinfo, query or fragment.
+// The producer checks address and transport policy. Locator is a nonempty
+// native target without NUL, at most 32,767 UTF-16 units. Binding IDs are
+// fresh non-secret identities, not proof of the same remote account.
+// Action names match [A-Za-z0-9_.-]{1,128} and are case-sensitive. Call kind
+// is read or change; revision cannot exceed service_version. Target is a
+// 1..256-byte UTF-8 label without control characters, not a verified target.
+//
+// Outcome returned requires response_object and response_kind (tool_result
+// or rpc_error), forbids cause and permits remote_error only as true. An
+// rpc_error requires it; for tool_result the producer preserves isError.
+// Outcomes not_sent and unknown forbid all three response fields and
+// require one cause. host_lost requires unknown and elapsed_ms zero.
+// Other cause pairings are producer checks. The causes are:
+//
+//	service_disconnected, service_action_changed, service_action_missing,
+//	service_catalogue_changed, service_address_local, service_tls_failed,
+//	service_unreachable, service_redirect_refused, service_auth_required,
+//	service_scope_denied, service_protocol_invalid, service_too_large,
+//	service_credential_reflected, host_lost, cancelled, right_taken, response_lost
+//
+// Operations use F3-160's dotted grammar; kinds, catalogue source, outcome
+// and cause use its single-token grammar. A well-formed unfamiliar token
+// returns ErrUnsupportedOnlineService, not ErrInvalid. A future operation
+// owns its arguments, a future credential source kind its own members.
+// Malformed common members take precedence. Do not recompute an unfamiliar
+// submission's digest. F3-160 retains ErrUnsupportedToolRights.
+//
+// Host-private catalogue object, in compact member order:
+//
+//	schema=1, service_id, entries
+//	  entry: name, revision, descriptor_sha256, descriptor
+//
+// Require 0..512 entries in strictly increasing action-name byte order.
+// Descriptor is the complete remote object, including unrecognized metadata;
+// its name must match the entry and inputSchema must be an object with
+// type "object". No Core classification is stored here. The descriptor
+// alone permits arbitrary JSON values, including null. Reject duplicates
+// before canonicalization, unpaired surrogate escapes and more than 32
+// nested containers including the root. CanonicalOnlineDescriptor uses
+// compact encoding/json with recursively sorted object keys, preserving
+// array order and number spellings. descriptor_sha256 hashes those bytes.
+// Descriptors fit 32 KiB and catalogues 2 MiB on input and canonical output.
+//
+// F3-160 keeps its groups, versions, bounds and strict decoding. Add:
+//
+//	right           region kind  sole operation
+//	service_read    service      service.read
+//	service_change  service      service.change
+//
+//	runtime.grant_issued v2 region: kind=service, service
+//	runtime.tool_rights_receipt v1 submission:
+//	  schema=15, actor=owner, agent_id, action, right, service
+//	service: service_id, catalogue_sha256?, action?
+//
+// These variants forbid every other selector. Other known kinds and rights
+// forbid service. A region or give requires all three service members. Only
+// a read may use * instead of an action name: the finite set of entries with
+// explicit annotations.readOnlyHint true in that pinned catalogue. A named
+// give selects one entry regardless of hint. The give is the owner's
+// classification; the producer confirms the full current selection first.
+// A take requires service_id, forbids catalogue_sha256 and may name one
+// action (not *). The producer matches across historical pins, taking an
+// affected bulk grant whole. Replay checks takes as in F3-160.
+//
+// Replay and producer rules, not history-free codec checks:
+//
+//   - Check the group, command ID and submission digest. Both envelopes
+//     have the submission actor, operation_id equal to command_id, and no
+//     measurement_path or body_refs. They carry exactly the registered
+//     origin and turn on call/end; no agent, session, context or turn on
+//     service changes. Command lookup and same-ID checks include schema 19,
+//     including cold history. Same meaning returns the existing receipt
+//     subject to disclosure authority, never a second send; mismatch refuses.
+//   - A connect needs a fresh service ID and a name unique without regard
+//     to case among connected services. Other changes require a connected
+//     service at expected_version. Bind replaces the current binding; check
+//     freshness on both connect and bind. Neither endpoint nor name transfers
+//     authority. Disconnect is terminal for that ID and reconnect starts anew.
+//   - Publish immutable objects before the records referencing them. Verify
+//     their digest and length on load, catalogue canonical bytes, service ID
+//     and revision derivation on replay. Connect starts every entry at 1.
+//     Only a complete catalogue replaces the current one. For each name,
+//     unchanged descriptor bytes retain revision; changed, new or reappearing
+//     entries take this transition's new version. Omitted names disappear.
+//     Restoring a descriptor never revives old rights. Missing or corrupt
+//     replay-essential objects block; never regenerate them from the service.
+//   - A give needs the registered agent, fresh grant ID, exact bundle and
+//     matching region, an earlier connected service and membership in the
+//     referenced catalogue of that service. A bulk selection must be nonempty.
+//     Use one current chain, including masks and any task binding. F3-15 adds
+//     passive service.inspect (service_actions_v1): name one grant still
+//     holding a call operation, no target, effect command or effect receipt.
+//     The producer confines each page to that grant.
+//   - Native service.read and service.change starts (service_call_v1) have
+//     no target or grant_id. The start's effect_command_id names online.call.
+//     The request must match an unended start by started_sequence, tool ID,
+//     operation for its kind, origin, turn, effect command and request digest.
+//     request_sha256 selects F3-15's unchanged private request object;
+//     arguments_sha256 hashes the compact argument object actually sent.
+//     The request needs the current connected version and binding and the
+//     agent's grant for that service and kind. catalogue_sha256 identifies
+//     the grant's pinned catalogue, not necessarily the latest one. Check
+//     membership, exact action name, revision and descriptor digest against
+//     both the pin and current observation. An unchanged sibling stays usable.
+//   - The request is dispatch-class for F3-16's pending tool, guarded as
+//     local.admit by F3-16 and F3-90. End is not dispatch-class: take, stop
+//     or disconnect cannot prevent it. Each request is a required-result
+//     child of its turn. One end names the earlier unended request of the
+//     same origin and turn. Neither tool nor turn can finish around it.
+//   - After request commit the end's sequence is the only F3-15 tool result
+//     effect_receipt_sequence. Only definite refusal before commitment can
+//     omit it. ok requires returned without remote error. Returned errors
+//     and not_sent use unavailable (denied on authority loss). Unknown
+//     requires unknown_effect and vice versa; retain uncertainty and receipt
+//     even on disclosure refusal or truncation. Stop as unresolved_result
+//     subject to F3-16's first durable stop.
+//   - The producer checks authority before agent-triggered network access,
+//     before each request and at the verified connection before action write.
+//     Only the original executor may send, once, after durable request commit.
+//     Definite pre-write refusal is not_sent. A missing, invalid or unpersisted
+//     answer after possible dispatch is unknown. Recover unmatched requests
+//     once as unknown/host_lost before loop reconciliation, without network
+//     or credentials. Bind startup credentials before enabling turns. Failed
+//     ending or recovery append blocks further dispatch until repaired.
+//
+// The producer screens untrusted service content before hashing, storing or
+// disclosing it. Never record tokens, session headers, secret-derived digests,
+// raw results or native errors. Keep catalogue bodies and credential locators
+// out of ordinary exports; only authorized inspection sees sanitized objects.
+// Connection-only records may be skipped and preserved by old builds. The
+// first service give fences builds without F3-165 through the unsupported
+// grant effect, before any action. Unknown consumed versions or tokens stop
+// replay; never infer authority.
+//
+// TestOnlineServiceRecordsRoundTrip -update writes testdata/f3/165: connect,
+// bulk and named gives, a change and restoration, bind, a native tool start,
+// request, end and tool result, a take and disconnect. This example omits
+// registration and turn prerequisites. Earlier goldens are unchanged.
 package ledger
