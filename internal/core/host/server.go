@@ -355,6 +355,8 @@ type operationHandler func(*connection, launcher.Request)
 var operations = map[string]operationHandler{
 	"tools.list":         (*connection).dispatchTools,
 	"tools.change":       (*connection).dispatchTools,
+	"task_list.set":      (*connection).dispatchTaskList,
+	"task_list.status":   (*connection).dispatchTaskList,
 	"inspect.timeline":   (*connection).dispatchInspection,
 	"inspect.output":     (*connection).dispatchInspection,
 	"inspect.cause":      (*connection).dispatchInspection,

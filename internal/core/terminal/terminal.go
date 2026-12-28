@@ -42,6 +42,7 @@ type Context struct {
 type Connection struct {
 	Inspector    Inspector
 	Tools        ToolOwner
+	TaskLists    TaskListOwner
 	HostID       uuid.UUID
 	ConnectionID uuid.UUID // original transport for an unanswered /land or /tools
 	Agents       []Agent
@@ -118,6 +119,8 @@ type runner struct {
 	cursors              map[cursorKey]eventCursor
 	promotions           map[uuid.UUID]*promotionTracking
 	unknownTools         *launcher.ToolsList
+	kept                 map[uuid.UUID]*keptMessage
+	listStarts           map[uuid.UUID]ledger.RuntimeTaskListChanged
 	paused               bool
 	finals               int
 	inflight             int
@@ -223,6 +226,8 @@ type outageListing struct {
 }
 
 type job struct {
+	kept             *keptMessage
+	listDuration     string
 	details          *message
 	raw              bool
 	passive          bool
@@ -299,7 +304,14 @@ func Run(ctx context.Context, cfg Config) error {
 				r.showDetails(*j.details, true, true)
 				continue
 			}
-			if !j.reconnect && j.inspection == nil && !j.tools() && j.command.Operation != "host.shutdown" && !r.enabled(j.ids) {
+			if j.kept != nil && (r.kept[j.ids.agent] != j.kept || r.exit) {
+				r.pending = r.pending[1:]
+				if r.exit {
+					r.dropKept(j.ids.agent)
+				}
+				continue
+			}
+			if !j.reconnect && j.inspection == nil && !j.tools() && !j.taskList() && j.command.Operation != "host.shutdown" && !r.enabled(j.ids) {
 				r.dropLand(j)
 				r.pending = r.pending[1:]
 				continue
@@ -356,6 +368,10 @@ func Run(ctx context.Context, cfg Config) error {
 				attempt.phase, attempt.connection = landSent, next.connection.ConnectionID
 			}
 			r.pending = r.pending[1:]
+			if next.kept != nil && next.command.Operation == "message.send" {
+				delete(r.kept, next.ids.agent)
+				r.report(turnMessage(next.ids), r.agentName(next.ids.agent)+"'s turn ended. Sending your message for "+r.listSelector(next.ids)+" now.")
+			}
 			r.running = next
 			r.inflight++
 			if !next.promotionSweep && strings.HasPrefix(next.command.Operation, "promotion.") {
@@ -460,10 +476,18 @@ func (r *runner) install(connection Connection) {
 	r.connection = &connectionState{Connection: connection, ctx: ctx, cancel: cancel, epoch: r.epoch}
 	r.connectionDone = connection.Done
 	r.disconnected, r.connectionError = false, nil
+	if connection.TaskLists != nil {
+		for _, a := range connection.Agents {
+			r.pending = append(r.pending, listStatusJob(a.AgentID, true))
+		}
+	}
 }
 
 func (r *runner) leave() {
 	r.finishOutput()
+	for agent := range r.kept {
+		r.dropKept(agent)
+	}
 	if r.connection == nil || r.connection.closed {
 		return
 	}
@@ -522,7 +546,7 @@ func (j job) mutation() bool {
 		return false
 	}
 	switch j.command.Operation {
-	case "turn.status", "context.status", "service.status", "service.outages", "validation.status", "promotion.status", "promotion.prepare", "tools.list":
+	case "turn.status", "context.status", "service.status", "service.outages", "validation.status", "promotion.status", "promotion.prepare", "tools.list", "task_list.status":
 		return false
 	default:
 		return true
@@ -541,7 +565,7 @@ func (r *runner) lost(err error) {
 	r.flushLandingChecks()
 	for _, j := range r.pending {
 		r.dropLand(j)
-		if r.cfg.Format == Log || !j.backgroundRead() {
+		if j.kept == nil && (r.cfg.Format == Log || !j.backgroundRead()) {
 			r.unsent(j, "not_sent")
 		}
 	}
@@ -550,6 +574,8 @@ func (r *runner) lost(err error) {
 		r.dropLand(*j)
 		if q, ok := j.command.Arguments.(launcher.ToolsList); ok && q.Attempt != nil {
 			r.toolsLookupFailed(q.Attempt, launcher.Closed, "")
+		} else if j.taskList() && j.mutation() {
+			r.lostList(*j)
 		} else if j.tools() && j.mutation() {
 			r.lostTools(*j)
 		} else if j.land != 0 && j.mutation() {
@@ -1034,6 +1060,8 @@ func (r *runner) line(line string) {
 		r.landLine(rest, fields)
 	case "/tools":
 		r.toolsLine(rest, fields)
+	case "/continue":
+		r.listLine(fields)
 	case "/service":
 		q := session.ServiceStatus{}
 		if len(fields) != 0 {
@@ -1107,9 +1135,13 @@ func parseFieldID(fields []string, i, count int) (uuid.UUID, bool) {
 
 // Shorthand reads the producer revision once, before queueing the immutable
 // command. Explicit /send commands are never repaired or silently refreshed.
-func (r *runner) prepare(ids lineIDs, command session.Command) {
+func (r *runner) prepare(ids lineIDs, command session.Command) *job {
+	if command.Operation == "message.send" && r.kept[ids.agent] != nil {
+		r.secondMessage(ids)
+		return nil
+	}
 	if !r.enabled(ids) {
-		return
+		return nil
 	}
 	read := session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: ids.context, Operation: "context.status", Arguments: session.ContextStatus{}}
 	if command.Operation == "turn.cancel" {
@@ -1119,10 +1151,10 @@ func (r *runner) prepare(ids lineIDs, command session.Command) {
 	if err != nil {
 		if r.cfg.Format == Plain {
 			r.refused(job{ids: ids, command: command}, result, err)
-			return
+			return nil
 		}
 		r.say(ids, "refused:", command.Operation+" "+r.describe(err))
-		return
+		return nil
 	}
 	switch view := result.Data.(type) {
 	case session.ContextView:
@@ -1136,15 +1168,19 @@ func (r *runner) prepare(ids lineIDs, command session.Command) {
 	default:
 		if r.cfg.Format == Plain {
 			r.refused(job{ids: ids, command: command}, result, ErrConfig)
-			return
+			return nil
 		}
 		r.say(ids, "refused:", command.Operation+" "+r.describe(ErrConfig))
-		return
+		return nil
 	}
-	r.queue(ids, command)
+	return r.queue(ids, command)
 }
 
 func (r *runner) queue(ids lineIDs, command session.Command) *job {
+	if command.Operation == "message.send" && r.kept[ids.agent] != nil {
+		r.secondMessage(ids)
+		return nil
+	}
 	if r.enabled(ids) {
 		r.pending = append(r.pending, job{command: command, ids: ids})
 		return &r.pending[len(r.pending)-1]
@@ -1385,6 +1421,8 @@ func (r *runner) worker() {
 				result.Data, err = r.inspect(j)
 			} else if j.tools() {
 				result.Data, err = j.runTools(ctx)
+			} else if j.taskList() {
+				result.Data, err = j.runList(ctx)
 			} else if j.command.Operation == "host.shutdown" {
 				err = j.connection.Shutdown(ctx, func(state string) {
 					r.post(j.connection, func() {
@@ -1607,6 +1645,13 @@ func (r *runner) result(j job, result session.CommandResult, err error) {
 	}
 	if j.tools() {
 		r.toolsResult(j, result, err)
+		return
+	}
+	if j.taskList() {
+		r.listResult(j, result, err)
+		return
+	}
+	if err != nil && j.command.Operation == "message.send" && r.keepMessage(j, err) {
 		return
 	}
 	operation := j.command.Operation
@@ -2061,6 +2106,14 @@ func (r *runner) event(e session.Event) {
 	m.record, m.session = e.Sequence, e.ExecutionSessionID
 	m.id("operation_id", e.OperationID)
 	switch v := e.Data.(type) {
+	case session.TaskListChange:
+		r.listEvent(m, v)
+	case ledger.TaskBinding:
+		if r.cfg.Format == Plain {
+			r.report(m, r.agentName(ids.agent)+" marked "+r.title(ids)+" done. That is the agent's word, not a check result or a landing.")
+		} else {
+			r.logMessage(m, ids, "continue", fmt.Sprintf("action=task.completed agent=%s task=%s turn=%s state=completed", ids.agent, v.TaskID, ids.turn))
+		}
 	case session.ChecksNotice:
 		r.checks(m, e.Type, v)
 		if v.Cause.Code != "" && v.Cause.Code != "checks_finished" {
@@ -2121,7 +2174,12 @@ func (r *runner) event(e session.Event) {
 				t.display.incomplete = r.epoch > 1 && e.Sequence <= uint64(r.connection.ThroughSeq)
 				t.display.resume()
 			}
-			r.report(m, "started")
+			if change, ok := r.listStarts[ids.agent]; ok && change.TurnID == ids.turn {
+				delete(r.listStarts, ids.agent)
+				r.report(m, fmt.Sprintf("%s started a turn on %s (turn %d of %d).", r.agentName(ids.agent), r.title(ids), change.TurnsStarted, change.Limits.MaxTurns))
+			} else {
+				r.report(m, "started")
+			}
 			return
 		}
 		r.logMessage(m, ids, "event", e.Type+" "+e.TurnID.String())
@@ -2169,6 +2227,12 @@ func (r *runner) event(e session.Event) {
 		r.logMessage(m, ids, "event", text)
 	case ledger.RuntimeTurnResult:
 		r.rememberEnding(ids, e.Sequence)
+		if kept := r.kept[ids.agent]; kept != nil && !kept.sending {
+			kept.ended[ids.turn] = true
+			if kept.wait == ids.turn {
+				r.sendKept(kept)
+			}
+		}
 		if r.cfg.Format == Log {
 			r.logMessage(m, ids, "event", fmt.Sprintf("%s outcome=%s reason=%s model_calls=%d tool_dispatches=%d", e.Type, v.Outcome, v.Reason, v.ModelCalls, v.ToolDispatches))
 		}

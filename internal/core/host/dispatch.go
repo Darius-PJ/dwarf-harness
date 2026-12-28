@@ -872,6 +872,14 @@ func wireEvent(e session.Event) (any, error) {
 		return launcher.RecordPayload{RecordType: typ, RecordVersion: 1, Payload: raw}, nil
 	}
 	switch v := e.Data.(type) {
+	case ledger.TaskBinding:
+		return launcher.TaskBinding(v), nil
+	case session.TaskListChange:
+		raw, err := v.Change.Encode()
+		if err != nil {
+			return nil, err
+		}
+		return launcher.TaskListNotice{Change: launcher.RecordPayload{RecordType: ledger.TypeRuntimeTaskListChanged, RecordVersion: 1, Payload: raw}, TaskContextID: v.TaskContextID, RelatedContextID: v.RelatedContextID, RemainingMicros: v.RemainingMicros}, nil
 	case session.ChecksNotice:
 		return launcher.ChecksNotice{ToolID: v.ToolID, Outcome: v.Outcome, ResourceState: v.ResourceState, Cause: launcher.ChecksCause(v.Cause)}, nil
 	case session.ValidationView:

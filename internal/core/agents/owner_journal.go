@@ -542,9 +542,10 @@ func (r *loopRuntime) ownerFailure(t *loopTurn, err error) {
 	t.terminalError = err
 	if !t.running {
 		t.state = "recovery_pending"
+		r.listTurnFinished(t)
 	}
 	r.changedLocked()
-	if r.stopping {
+	if r.stopping || r.lists[t.origin.AgentID] != nil {
 		r.notify()
 	}
 	r.mu.Unlock()

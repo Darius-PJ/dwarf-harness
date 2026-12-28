@@ -486,6 +486,14 @@ func nativeResult(value any) (any, error) {
 }
 func nativeEvent(event launcher.Event) (any, error) {
 	switch p := event.Data.(type) {
+	case launcher.TaskBinding:
+		return ledger.TaskBinding(p), nil
+	case launcher.TaskListNotice:
+		change, err := ledger.DecodeRuntimeTaskListChanged(p.Change.Payload)
+		if err != nil {
+			return nil, launcher.ErrProtocol
+		}
+		return session.TaskListChange{Change: change, TaskContextID: p.TaskContextID, RelatedContextID: p.RelatedContextID, RemainingMicros: p.RemainingMicros}, nil
 	case launcher.ChecksNotice:
 		return session.ChecksNotice{ToolID: p.ToolID, Outcome: p.Outcome, ResourceState: p.ResourceState, Cause: session.ChecksCause(p.Cause)}, nil
 	case launcher.ValidationView:

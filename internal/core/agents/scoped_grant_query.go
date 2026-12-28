@@ -52,7 +52,7 @@ func (s *Service) changeCoverage(g *toolRightsGroup) ToolRightsCoverage {
 
 func (s *Service) toolRightsResult(result *ToolRightsResult, g *toolRightsGroup) {
 	result.Receipt, result.Sequence = g.receipt, g.first+2
-	result.ColonyUpgraded = g.first == s.p.firstToolRights
+	result.ColonyUpgraded = g.first == s.p.firstColonyUpgrade
 	result.Outcome = ToolsGiven
 	if g.take != nil {
 		result.Outcome = ToolsTaken

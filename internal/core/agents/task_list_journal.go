@@ -28,6 +28,7 @@ type listDecision struct {
 	prior          *taskListGroup
 	clearHold      bool
 	cancelOnly     bool
+	noticeShown    bool
 	wait           bool
 }
 
@@ -97,6 +98,9 @@ func (s *Service) listJournalLocked(ctx context.Context, agent, command uuid.UUI
 				return err
 			}
 			_, err = s.planTaskList(ctx, reads, group)
+			if err == nil && decision.action == "on" && !decision.noticeShown && s.p.firstColonyUpgrade == 0 {
+				return &TaskListRefusal{Code: "upgrade_notice_required"}
+			}
 			return err
 		})
 		var need *needTrees

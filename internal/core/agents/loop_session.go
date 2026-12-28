@@ -638,6 +638,19 @@ func (v *loopSession) Since(ctx context.Context, cursor uint64, limit int) (sess
 		_, err = queryHistory(ctx, s, &ids, func(reads *historyReadSet) (struct{}, error) {
 			for i := range page.Events {
 				event := &page.Events[i]
+				if notice, ok := event.Data.(session.TaskListChange); ok {
+					change := notice.Change
+					task, related, err := s.listContexts(ctx, reads, change.TaskBinding, change.RelatedTaskID)
+					if err != nil {
+						return struct{}{}, err
+					}
+					notice.TaskContextID, notice.RelatedContextID = task, related
+					notice.RemainingMicros = ""
+					if run := s.p.taskLists[event.AgentID]; run.snapshot.RunID == change.RunID {
+						notice.RemainingMicros = run.remaining().String()
+					}
+					event.Data = notice
+				}
 				if view, ok := event.Data.(session.ValidationView); ok {
 					if err := s.validationAuthorizeLocked(ids, uuid.UUID{}); err != nil {
 						return struct{}{}, err
@@ -722,6 +735,21 @@ func loopEvents(record ledger.Record) ([]session.Event, error) {
 	e := session.Event{Sequence: record.Seq, AgentID: record.AgentID, ExecutionSessionID: record.ExecutionSessionID, ContextID: record.ContextID, TurnID: record.TurnID, OperationID: record.OperationID}
 	var err error
 	switch record.Type {
+	case ledger.TypeRuntimeTaskListChanged:
+		change, err := ledger.DecodeRuntimeTaskListChanged(record.Payload)
+		if err != nil {
+			return nil, err
+		}
+		e.Type, e.Data = "continue.changed", session.TaskListChange{Change: change}
+	case ledger.TypeRuntimeTaskChanged:
+		if record.Actor != ledger.ActorAgent {
+			return nil, nil
+		}
+		task, err := ledger.DecodeRuntimeTaskChanged(record.Payload)
+		if err != nil || task.State != "completed" || task.Assignment == nil {
+			return nil, err
+		}
+		e.Type, e.ContextID, e.Data = "task.completed", task.Assignment.Assignee.ContextID, listBinding(task)
 	case ledger.TypeRuntimeTurnBound:
 		e.Type = "turn.started"
 		e.Data, err = ledger.DecodeRuntimeTurnBound(record.Payload)
@@ -748,6 +776,8 @@ func loopEvents(record ledger.Record) ([]session.Event, error) {
 			e.Type = "turn.finished"
 		} else if result.Outcome == "cancelled" {
 			e.Type = "turn.cancelled"
+		} else if result.Outcome == "yielded" {
+			e.Type = "turn.yielded"
 		}
 	default:
 		return nil, nil

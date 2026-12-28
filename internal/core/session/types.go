@@ -371,6 +371,15 @@ type SnapshotTurn struct {
 	Result   ledger.RuntimeTurnResult `json:"result"`
 }
 
+// TaskListChange joins the General-context record with the contexts of
+// the recorded assignments. A replaced run has no current money figure.
+type TaskListChange struct {
+	Change           ledger.RuntimeTaskListChanged `json:"change"`
+	TaskContextID    uuid.UUID                     `json:"task_context_id,omitzero"`
+	RelatedContextID uuid.UUID                     `json:"related_context_id,omitzero"`
+	RemainingMicros  string                        `json:"remaining_micros,omitempty"`
+}
+
 type Event struct {
 	Sequence           uint64    `json:"sequence"`
 	Type               string    `json:"type"`

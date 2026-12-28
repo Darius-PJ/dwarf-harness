@@ -68,6 +68,8 @@ var operations = map[string]operation{
 	"session.list":         operationOf[SessionList, SessionListResult](HostScope, NoIdempotency),
 	"tools.list":           operationOf[ToolsList, ToolsListResult](ColonyOwnerScope, NoIdempotency),
 	"tools.change":         operationOf[ToolsChange, ToolsChangeResult](ColonyOwnerScope, NativeReceipt),
+	"task_list.set":        operationOf[TaskListSet, TaskListResult](ColonyOwnerScope, NativeReceipt),
+	"task_list.status":     operationOf[TaskListStatus, TaskListResult](ColonyOwnerScope, NoIdempotency),
 	"message.send":         operationOf[MessageSend, MutationResult](SessionScope, LauncherBind, "context"),
 	"turn.cancel":          operationOf[TurnCancel, MutationResult](SessionScope, LauncherBind, "continuation"),
 	"promotion.prepare":    operationOf[PromotionPrepare, PromotionPrepareResult](SessionScope, NoIdempotency),
@@ -407,6 +409,33 @@ func validateValue(value any) error {
 		if !slices.Contains([]string{"accepted", "too_late", "applied"}, p.Outcome) || p.View.RequestID != p.RequestID {
 			return ErrProtocol
 		}
+	case TaskListSet:
+		switch p.Action {
+		case "on":
+			if p.MaxTurns <= 0 || p.DurationNS <= 0 || p.AllowanceMicros <= 0 {
+				return ErrProtocol
+			}
+		case "off", "stop", "resume":
+			if p.MaxTurns != 0 || p.DurationNS != 0 || p.AllowanceMicros != 0 || p.NoticeShown {
+				return ErrProtocol
+			}
+		default:
+			return ErrProtocol
+		}
+	case TaskListResult:
+		if p.ThroughSeq < 0 || p.EffectSequence < 0 || len(p.Tasks) > 32 || p.Unfinished < len(p.Tasks) ||
+			!slices.Contains([]string{"applied", "status", "already_on", "no_run", "turn_unended", "limit_used", "prerequisite_missing", "nothing_to_do", "upgrade_notice_required", "invalid_limits", "unsupported"}, p.Outcome) {
+			return ErrProtocol
+		}
+		if p.Outcome == "applied" || p.Outcome == "status" {
+			if p.RunID == (uuid.UUID{}) || p.MaxTurns <= 0 || p.DeadlineUTCNS <= 0 || p.AllowanceMicros <= 0 || p.TurnsStarted < 0 || p.TurnsStarted > p.MaxTurns || p.State != "on" && p.State != "stopped" {
+				return ErrProtocol
+			}
+		}
+	case TaskListNotice:
+		if p.Change.RecordType != "runtime.task_list_changed" {
+			return ErrProtocol
+		}
 	case ToolsList:
 		if p.Limit < 1 || p.Limit > MaxPageRows || (p.AfterAgentID != (uuid.UUID{})) != (p.ThroughSeq != nil) || p.ThroughSeq != nil && *p.ThroughSeq < 0 {
 			return ErrProtocol
@@ -490,7 +519,7 @@ func validateValue(value any) error {
 			return ErrProtocol
 		}
 	case RecordPayload:
-		if p.RecordVersion != 1 || !slices.Contains([]string{"runtime.turn_bound", "runtime.tool_started", "runtime.tool_result", "runtime.paid_result", "runtime.turn_result"}, p.RecordType) {
+		if p.RecordVersion != 1 || !slices.Contains([]string{"runtime.turn_bound", "runtime.tool_started", "runtime.tool_result", "runtime.paid_result", "runtime.turn_result", "runtime.task_list_changed"}, p.RecordType) {
 			return ErrIncompatible
 		}
 	case TurnView:
@@ -651,11 +680,15 @@ func agentName(name string) bool {
 }
 
 func eventDataType(kind string) (reflect.Type, string) {
-	record := map[string]string{"turn.started": "runtime.turn_bound", "tool.started": "runtime.tool_started", "tool.finished": "runtime.tool_result", "usage": "runtime.paid_result", "turn.finished": "runtime.turn_result", "turn.cancelled": "runtime.turn_result", "turn.failed": "runtime.turn_result"}[kind]
+	record := map[string]string{"turn.started": "runtime.turn_bound", "tool.started": "runtime.tool_started", "tool.finished": "runtime.tool_result", "usage": "runtime.paid_result", "turn.finished": "runtime.turn_result", "turn.cancelled": "runtime.turn_result", "turn.failed": "runtime.turn_result", "turn.yielded": "runtime.turn_result"}[kind]
 	if record != "" {
 		return reflect.TypeFor[RecordPayload](), record
 	}
 	switch kind {
+	case "task.completed":
+		return reflect.TypeFor[TaskBinding](), ""
+	case "continue.changed":
+		return reflect.TypeFor[TaskListNotice](), ""
 	case "checks.check_finished", "checks.ended", "checks.refused":
 		return reflect.TypeFor[ChecksNotice](), ""
 	case "tool.output":

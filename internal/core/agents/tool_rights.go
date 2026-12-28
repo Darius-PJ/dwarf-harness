@@ -138,10 +138,16 @@ func (s *Service) planToolRights(ctx context.Context, reads *historyReadSet, g *
 	return next, nil
 }
 
-func (p *projection) installToolRights(g *toolRightsGroup, next []grantState) {
-	if p.firstToolRights == 0 {
-		p.firstToolRights = g.first
+// Both native families fence older readers. Remember the first group, not
+// just a flag: a duplicate command still reports its own original effect.
+func (p *projection) noteColonyUpgrade(first uint64) {
+	if p.firstColonyUpgrade == 0 {
+		p.firstColonyUpgrade = first
 	}
+}
+
+func (p *projection) installToolRights(g *toolRightsGroup, next []grantState) {
+	p.noteColonyUpgrade(g.first)
 	p.authority = g.receipt.AuthorityVersion
 	if g.issue != nil {
 		id := g.issue.GrantID

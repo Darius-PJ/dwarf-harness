@@ -280,6 +280,8 @@ func (r *runner) ending(t *turnState) {
 		clause = "the live text isn't a recorded answer"
 	}
 	switch d.result.Outcome {
+	case "yielded":
+		r.report(m, yieldText(d.result.Reason))
 	case "finished":
 		prefix := "finished; "
 		if complete {
@@ -317,6 +319,8 @@ func (r *runner) historical(ids lineIDs, last *session.SnapshotTurn, opening boo
 		when = " before this window opened"
 	}
 	switch last.Result.Outcome {
+	case "yielded":
+		r.report(m, yieldText(last.Result.Reason))
 	case "finished":
 		for _, ack := range r.messages.accepted {
 			if ack.ids == ids {
@@ -369,6 +373,8 @@ func (r *runner) plainTurn(ids lineIDs, v session.TurnView, source turnRead) {
 			return
 		}
 		switch v.Result.Outcome {
+		case "yielded":
+			r.report(m, yieldText(v.Result.Reason))
 		case "finished":
 			r.report(m, prefix+fmt.Sprintf("finished. See /final @%d.", n))
 		case "cancelled":

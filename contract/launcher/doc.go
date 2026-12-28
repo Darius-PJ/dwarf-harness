@@ -103,6 +103,8 @@
 //	session.list       host     no      absent         none
 //	tools.list         owner    no      absent         none
 //	tools.change       owner    yes     absent         native receipt
+//	task_list.set      owner    yes     absent         native receipt
+//	task_list.status   owner    no      absent         none
 //	message.send       session  yes     context        F7
 //	turn.cancel        session  yes     continuation   F7
 //	promotion.prepare  session  no      absent         none
@@ -161,6 +163,8 @@
 //	session.list       SessionList        SessionListResult
 //	tools.list         ToolsList          ToolsListResult
 //	tools.change       ToolsChange        ToolsChangeResult
+//	task_list.set      TaskListSet        TaskListResult
+//	task_list.status   TaskListStatus     TaskListResult
 //	message.send       MessageSend        MutationResult or held:HeldResult
 //	turn.cancel        TurnCancel         MutationResult or held:HeldResult
 //	promotion.prepare  PromotionPrepare   PromotionPrepareResult
@@ -197,6 +201,14 @@
 // names apply only to the first three. Only given and taken write receipts.
 // A replay identifies the original effect, not current coverage or a new
 // report of stopped checks. A lost reply is checked with tools.list.
+//
+// task_list.set takes on (positive turns, duration in ns and allowance in
+// micros), off, stop or resume. The native command receipt, not a launcher
+// binding, fixes a recorded change. Clearing a live hold and cancelling an
+// already stopped run's turn have no new list effect sequence. An upgrade
+// notice refusal changes nothing; the same command may then carry notice_shown.
+// task_list.status reports the current run and at most 32 unfinished tasks;
+// it neither looks up a lost command nor arms the list.
 //
 // promotion.prepare returns a nonnegative context_revision, working and
 // landing_running flags, and scratch_state none, one or several. Only one has
@@ -289,6 +301,9 @@
 //	tool.output                   ObjectRef                     full
 //	usage                         runtime.paid_result v1        full
 //	turn.finished/cancelled/failed runtime.turn_result v1        full
+//	turn.yielded                  runtime.turn_result v1        full
+//	task.completed                TaskBinding                   full
+//	continue.changed              TaskListNotice                full
 //	eligibility.changed           EligibilityView               full
 //	service.changed               ServiceChanged                agent only
 //	outage.joined                 ServiceChanged                agent only

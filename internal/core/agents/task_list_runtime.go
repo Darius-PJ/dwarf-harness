@@ -68,18 +68,23 @@ func (p listProgress) changed(before listProgress) bool {
 
 func (r *loopRuntime) listTurnFinished(t *loopTurn) {
 	run := r.lists[t.origin.AgentID]
-	if run == nil {
+	if run == nil || run.turn != t && run.owner != t.id {
 		return
 	}
+	broken := t.terminalError != nil || t.ending == nil
 	if run.turn == t {
-		run.turn, run.completed = nil, t
-	}
-	if run.owner == t.id {
+		run.turn = nil
+		if !broken {
+			run.completed = t
+			return
+		}
+	} else {
 		run.owner, run.hold = uuid.UUID{}, false
-		if t.ending == nil || t.ending.outcome == "failed" || t.ending.outcome == "interrupted" {
-			run.ownerFailed = &ledger.TaskListEndArguments{Reason: "turn_failed", TurnID: t.id, TaskBinding: t.settings.TaskBinding}
+		if !broken && t.ending.outcome != "failed" && t.ending.outcome != "interrupted" {
+			return
 		}
 	}
+	run.ownerFailed = &ledger.TaskListEndArguments{Reason: "turn_failed", TurnID: t.id, TaskBinding: t.settings.TaskBinding}
 }
 
 func listStop(t ledger.RuntimeTaskChanged, reason, cause string, related uuid.UUID) ledger.TaskListEndArguments {
@@ -136,8 +141,6 @@ func (r *loopRuntime) selectListTask(ctx context.Context, reads *historyReadSet,
 func (run *taskListRun) judge(ctx context.Context, s *Service, reads *historyReadSet, trees listTrees, t *loopTurn) (int, ledger.TaskListEndArguments, error) {
 	end := ledger.TaskListEndArguments{TurnID: t.id, TaskBinding: &run.last}
 	switch {
-	case t.ending == nil || t.terminalError != nil:
-		end.Reason = "turn_failed"
 	case t.ending.outcome == "cancelled":
 		end.Reason = "turn_cancelled"
 	case t.ending.reason == "money_limit":
@@ -190,6 +193,11 @@ func (r *loopRuntime) listBoundary(ctx context.Context, reads *historyReadSet, t
 	if !active || s.loopClosing || state.snapshot.State != "on" || run.id != state.snapshot.RunID {
 		return listDecision{}, nil
 	}
+	// A broken quantum can leave native work for recovery. Disarm the
+	// activation durably; the unended work still prevents a fresh start.
+	if failed != nil {
+		return listEnd(*failed), nil
+	}
 	if w, ok := s.p.work[state.lastTurn.TurnID]; ok && !w.ended {
 		// A failed finish or uncertain start needs native recovery first.
 		return listDecision{}, &TaskListRefusal{Code: "turn_unended"}
@@ -204,9 +212,6 @@ func (r *loopRuntime) listBoundary(ctx context.Context, reads *historyReadSet, t
 			return listEnd(end), err
 		}
 		d.judged, d.unchanged = true, count
-	}
-	if failed != nil {
-		return listEnd(*failed), nil
 	}
 	if hold {
 		return d, nil
@@ -267,13 +272,13 @@ func (r *loopRuntime) listBoundary(ctx context.Context, reads *historyReadSet, t
 			return d, err
 		}
 	}
-	operation := "task.start"
+	operation, cause := "task.start", "right_task_start"
 	if t.State == "submitted" {
-		operation = "task.complete"
+		operation, cause = "task.complete", "right_task_complete"
 	}
 	d.grant, err = s.loopGrantLocked(ctx, reads, origin, operation, []ledger.Resource{{Kind: "task", TaskID: t.TaskID}}, 0)
 	if errors.Is(err, ErrDenied) {
-		return listEnd(listStop(t, "prerequisite_missing", "right_task_complete", uuid.UUID{})), nil
+		return listEnd(listStop(t, "prerequisite_missing", cause, uuid.UUID{})), nil
 	}
 	return d, err
 }

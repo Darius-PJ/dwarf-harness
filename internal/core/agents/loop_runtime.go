@@ -337,6 +337,7 @@ func (r *loopRuntime) discardFailed(t *loopTurn) {
 	}
 	delete(r.turns, t.id)
 	close(t.done)
+	r.listTurnFinished(t)
 	r.changedLocked()
 	r.mu.Unlock()
 	r.notify()

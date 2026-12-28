@@ -44,6 +44,10 @@ DwarfHarness: Help
   /land [Agent/Title]    land a context's change if its required checks pass
   /land cancel [Agent/Title]   ask to cancel a running landing
   /tools [Agent]         list rights, or /tools give|take Agent RIGHT [in PROJECT]
+  /continue on Agent 8 30m $2.50   work through assigned tasks within all three limits
+  /continue off Agent    finish this turn only; /continue stop Agent cancels it
+  /continue resume Agent   go on with what is left
+  /continue status [Agent]   show the list and limits; /continue uses the selected agent
   /service Agent         whether an agent's model service is available
   /outages               current provider outages
   /spend                 money spent and money still reserved
@@ -174,6 +178,74 @@ sending the change again.
 
 **Until landing checks are sandboxed, code an agent writes in a Git
 project runs under your account at landing.**
+
+### Working through assigned tasks
+
+Normally an agent waits for your next message. To let Scout work through
+its assigned tasks without a message for each turn:
+
+```text
+/continue on Scout 8 30m $2.50
+/continue status Scout
+/continue off Scout
+/continue stop Scout
+/continue resume Scout
+```
+
+`/continue` and `/continue status` use the selected agent. Status shows
+the current task, turns and time left, money spent, reserved and left, and
+up to 32 unfinished tasks. Use `/tasks` for the rest. If a reply is lost,
+`/reconnect` and `/continue status Scout` show the present state; the
+window doesn't send the change again.
+
+Supply all three limits in any order, each above zero:
+
+- `8` allows at most eight list turns. The last one can finish.
+- `30m` means 30 minutes. Use a whole number of seconds (`s`), minutes
+  (`m`) or hours (`h`). The time limit stops new turns only.
+- `$2.50` limits model spending on list turns, in dollars with up to six
+  decimal places. Before each model call, its full maximum must fit after
+  charges and reservations. A reservation stays until the outcome is
+  known. Your own messages aren't list turns. `/spend` shows all spending.
+
+Scout works in `/tasks` order, each task in its own work context. New
+assignments join a running list but don't restart a stopped one. Scout
+needs the settings and rights to do the work, submit it and mark it done.
+`/tools give Scout tasks` doesn't include `task.complete`, the separate
+right to mark submitted tasks done. You can give it with `grant issue`
+while the host is stopped.
+`/continue` gives no rights and raises no spending ceiling. The first
+change here or in `/tools` upgrades the colony: older versions can no
+longer open it.
+
+An agent allowed to assign tasks can steer what another agent does with
+that agent's existing rights. Giving assignment authority is a trust
+decision; it does not transfer or increase the receiving agent's
+permissions or spending limits.
+
+Your message takes priority over the next list turn. If Scout is busy
+and the host refuses it for that reason, this window keeps one message
+and sends it once when the turn ends. A second isn't kept. Closing the
+window, losing the connection or using `/continue stop Scout` drops the
+kept message. If the list is waiting for it, send a message or use
+`/continue resume Scout` to go on without it.
+
+The list stops when the tasks are done, none is ready, a limit prevents
+more work, or a task needs your answer, a decision, a review or a
+dependency landed. It also stops on a failed or cancelled task or turn,
+a changed assignment, missing access or two turns without progress.
+An answer in a waiting task's context resumes and starts that task, even
+if the message is then refused. Check the reply before you resume the list.
+
+`off` lets the current list turn finish and starts no other. `stop` asks
+to cancel it now; work already sent may still finish. After a restart the
+list stays paused. `resume` uses the remaining limits and doesn't repeat
+interrupted turns. Start a new run with `on` and all three limits when
+one is used up.
+
+**Done is the agent's word, not a check result. Continuing lands nothing.**
+Use `/land` for each change you want on main. A landing runs the project's
+checks under your account.
 
 ## Owner inspection
 

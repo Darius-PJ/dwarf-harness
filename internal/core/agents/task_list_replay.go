@@ -130,6 +130,7 @@ func (s *Service) planTaskList(ctx context.Context, reads *historyReadSet, g *ta
 }
 
 func (p *projection) installTaskList(g *taskListGroup, next taskListState) {
+	p.noteColonyUpgrade(g.first)
 	// Planning can be retried. Mutate shared membership only on installation.
 	if a, ok := g.receipt.Submission.Arguments.(ledger.TaskListTurnArguments); ok {
 		next.turns[a.TurnID] = true

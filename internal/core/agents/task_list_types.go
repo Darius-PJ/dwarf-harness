@@ -42,6 +42,8 @@ type TaskListResult struct {
 	Receipt                             ledger.RuntimeCommandReceiptV2
 	Change                              ledger.RuntimeTaskListChanged
 	Duplicate, HoldCleared, TurnRunning bool
+	ColonyUpgraded                      bool
+	RemainingMicros                     string
 }
 
 // TaskListView separates the last durable change from permission to run in
@@ -53,6 +55,15 @@ type TaskListView struct {
 	Armed, Holding, TurnRunning                bool
 	SettledMicros, HeldMicros, RemainingMicros string
 	ThroughSequence                            uint64
+	TaskContextID, RelatedContextID            uuid.UUID
+	CurrentTaskID, CurrentContextID            uuid.UUID
+	Tasks                                      []TaskListRow
+	Unfinished                                 int
+}
+
+type TaskListRow struct {
+	TaskID, ContextID uuid.UUID
+	State, WaitReason string
 }
 
 type TaskListNeed struct {
@@ -61,10 +72,13 @@ type TaskListNeed struct {
 }
 
 type TaskListRefusal struct {
-	Code, Reason  string
-	TaskBinding   *ledger.TaskBinding
-	RelatedTaskID uuid.UUID
-	Missing       []TaskListNeed
+	Code, Reason                    string
+	TaskBinding                     *ledger.TaskBinding
+	RelatedTaskID                   uuid.UUID
+	TaskContextID, RelatedContextID uuid.UUID
+	RemainingMicros                 string
+	AllowanceMicros                 int64
+	Missing                         []TaskListNeed
 }
 
 func (e *TaskListRefusal) Error() string {

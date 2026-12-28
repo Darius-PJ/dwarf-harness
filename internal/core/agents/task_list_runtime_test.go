@@ -172,7 +172,9 @@ func TestTaskListRefusesMissingRight(t *testing.T) {
 	setting := f.task(t, 1, false, false)
 	f.enable(t, setting)
 	before := f.store.Durable()
-	_, err := f.service.SetTaskList(t.Context(), f.on())
+	request := f.on()
+	request.NoticeShown = false
+	_, err := f.service.SetTaskList(t.Context(), request)
 	var refusal *TaskListRefusal
 	if !errors.As(err, &refusal) || refusal.Code != "prerequisite_missing" || len(refusal.Missing) != 1 || refusal.Missing[0] != (TaskListNeed{setting.Binding.ContextID, setting.TaskBinding.TaskID, "right_task_complete"}) || before != f.store.Durable() {
 		t.Fatalf("missing complete right: %#v, err %v, tail %d -> %d", refusal, err, before, f.store.Durable())

@@ -10,6 +10,7 @@ import (
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
 )
 
 func TestTaskListStopsForAnswer(t *testing.T) {
@@ -35,9 +36,19 @@ func TestTaskListStopsForAnswer(t *testing.T) {
 	if turn.Outcome != "yielded" || turn.Reason != "task_boundary" || turn.FinalMessageObject != nil || f.posts.Load() != 1 {
 		t.Fatalf("wait did not yield: %+v", turn)
 	}
-	answer, err := f.view.Do(t.Context(), turnMessage(work.Binding.ContextID, "Use the second option."))
+	origin := f.origin
+	origin.ContextID = work.Binding.ContextID
+	status, err := f.view.Do(t.Context(), session.Command{Schema: 1, CommandID: uuid.NewV7(), ContextID: origin.ContextID, Operation: "context.status", Arguments: session.ContextStatus{}})
 	if err != nil {
 		t.Fatal(err)
+	}
+	answer := ledger.LauncherMessageSend{TurnID: uuid.NewV7(), Text: "Use the second option.", Artifacts: []ledger.ArtifactRef{}}
+	result, err := f.service.SubmitLauncher(t.Context(), launcherPrincipal(), ledger.LauncherMeaning{
+		Version: ledger.LauncherMeaningVersion, Origin: origin, CommandID: uuid.NewV7(), Operation: "message.send",
+		Expected: ledger.LauncherTarget{Kind: "context", ID: origin.ContextID, Revision: int64(status.Data.(session.ContextView).Revision)}, Arguments: answer,
+	})
+	if err != nil || result.Outcome != "applied" {
+		t.Fatal(result, err)
 	}
 	turn, _ = f.finished(t, answer.TurnID)
 	if turn.Outcome != "yielded" || turn.Reason != "task_boundary" {
@@ -269,7 +280,7 @@ func TestTaskListRestartStaysPaused(t *testing.T) {
 	release()
 	duplicate := f.set(t, q)
 	paused := f.status(t)
-	if !duplicate.Duplicate || duplicate.Receipt.EffectSequence != first.Receipt.EffectSequence || paused.Armed || paused.Change.State != "on" || paused.HeldMicros != "200096" || before.HeldMicros != paused.HeldMicros || f.posts.Load() != 1 {
+	if !first.ColonyUpgraded || !duplicate.ColonyUpgraded || !duplicate.Duplicate || duplicate.Receipt.EffectSequence != first.Receipt.EffectSequence || paused.Armed || paused.Change.State != "on" || paused.HeldMicros != "200096" || before.HeldMicros != paused.HeldMicros || f.posts.Load() != 1 {
 		t.Fatalf("replay changed held spend or armed: before %+v paused %+v", before, paused)
 	}
 	f.command(t, "resume")

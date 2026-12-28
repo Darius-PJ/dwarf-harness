@@ -11,9 +11,56 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 )
 
+// A binding can outlive reassignment. Resolve that exact generation, never
+// the context of a replacement. A blocking dependency is already completed.
+func (s *Service) listContexts(ctx context.Context, reads *historyReadSet, binding *ledger.TaskBinding, dependency uuid.UUID) (uuid.UUID, uuid.UUID, error) {
+	var current, related uuid.UUID
+	if validID(dependency) {
+		t, found, err := s.loadTask(ctx, reads, dependency, s.p.through)
+		if err != nil {
+			return current, related, err
+		}
+		if found && t.record.Assignment != nil {
+			related = t.record.Assignment.Assignee.ContextID
+		}
+	}
+	if binding == nil {
+		return current, related, nil
+	}
+	t, found, err := s.loadTask(ctx, reads, binding.TaskID, s.p.through)
+	if err != nil {
+		return current, related, err
+	}
+	if found && t.record.Assignment != nil && listBinding(t.record) == *binding {
+		return t.record.Assignment.Assignee.ContextID, related, nil
+	}
+	want, through := *binding, s.p.through
+	selector := directoryHistoryKey{ID: want.TaskID, Selection: directoryReadSelection{Purpose: "list_assignment", PendingID: want.AssignmentID}}
+	current, err = readHistory(ctx, reads, 0, through, selector, func(ctx context.Context) (uuid.UUID, error) {
+		var id uuid.UUID
+		err := s.scan(ctx, 0, through, func(c ledger.Commit) error {
+			for _, record := range c.Records {
+				if record.Type != ledger.TypeRuntimeTaskChanged || validID(id) {
+					continue
+				}
+				change, err := ledger.DecodeRuntimeTaskChanged(record.Payload)
+				if err != nil {
+					return err
+				}
+				if change.Assignment != nil && listBinding(change) == want {
+					id = change.Assignment.Assignee.ContextID
+				}
+			}
+			return nil
+		})
+		return id, err
+	})
+	return current, related, err
+}
+
 // TaskListStatus is a trusted colony-owner query, not an agent entrance.
 func (s *Service) TaskListStatus(ctx context.Context, agentID uuid.UUID) (TaskListView, error) {
-	return queryHistory(ctx, s, nil, func(*historyReadSet) (TaskListView, error) {
+	return queryHistory(ctx, s, nil, func(reads *historyReadSet) (TaskListView, error) {
 		if _, ok := s.p.agents[agentID]; !ok {
 			return TaskListView{}, ErrNotBound
 		}
@@ -29,6 +76,21 @@ func (s *Service) TaskListStatus(ctx context.Context, agentID uuid.UUID) (TaskLi
 		if view.Change.TaskBinding != nil {
 			view.Change.TaskBinding = new(*view.Change.TaskBinding)
 		}
+		var err error
+		view.TaskContextID, view.RelatedContextID, err = s.listContexts(ctx, reads, view.Change.TaskBinding, view.Change.RelatedTaskID)
+		if err != nil {
+			return TaskListView{}, err
+		}
+		tasks := s.assignedTasks(agentID)
+		view.Unfinished = len(tasks)
+		for _, item := range tasks[:min(32, len(tasks))] {
+			t := item.record
+			state, wait, err := s.taskReadiness(ctx, reads, t, nil, true)
+			if err != nil {
+				return TaskListView{}, err
+			}
+			view.Tasks = append(view.Tasks, TaskListRow{t.TaskID, t.Assignment.Assignee.ContextID, state, wait})
+		}
 		if r := s.loop; r != nil {
 			r.mu.Lock()
 			live := r.lists[agentID]
@@ -39,6 +101,23 @@ func (s *Service) TaskListStatus(ctx context.Context, agentID uuid.UUID) (TaskLi
 		}
 		if w, ok := s.p.work[run.lastTurn.TurnID]; ok && !w.ended {
 			view.TurnRunning = true
+		}
+		if view.TurnRunning {
+			view.CurrentTaskID = run.lastTurn.TaskBinding.TaskID
+			view.CurrentContextID, _, err = s.listContexts(ctx, reads, &run.lastTurn.TaskBinding, uuid.UUID{})
+		} else if view.Armed && !view.Holding {
+			var next scopedTaskState
+			var last ledger.TaskBinding
+			if view.Change.Action == "turn" {
+				last = run.lastTurn.TaskBinding
+			}
+			next, _, err = s.loop.selectListTask(ctx, reads, tasks, last)
+			if next.record.Assignment != nil {
+				view.CurrentTaskID, view.CurrentContextID = next.record.TaskID, next.record.Assignment.Assignee.ContextID
+			}
+		}
+		if err != nil {
+			return TaskListView{}, err
 		}
 		return view, nil
 	})
@@ -104,7 +183,7 @@ func (s *Service) SetTaskList(ctx context.Context, req TaskListRequest) (TaskLis
 			return d, &TaskListRefusal{Code: "no_run"}
 		}
 		if req.Action == "off" || req.Action == "stop" {
-			if req.Action == "stop" && run.snapshot.Reason == "owner_off" {
+			if req.Action == "stop" && run.snapshot.State == "stopped" {
 				if w, ok := s.p.work[run.lastTurn.TurnID]; running || ok && !w.ended {
 					return listDecision{cancelOnly: true}, nil
 				}
@@ -134,9 +213,6 @@ func (s *Service) SetTaskList(ctx context.Context, req TaskListRequest) (TaskLis
 			return d, err
 		}
 		if req.Action == "on" {
-			if len(s.p.taskLists) == 0 && !req.NoticeShown {
-				return d, &TaskListRefusal{Code: "upgrade_notice_required"}
-			}
 			if req.Limits.DurationNS > math.MaxInt64-now {
 				return d, &TaskListRefusal{Code: "invalid_limits"}
 			}
@@ -146,28 +222,32 @@ func (s *Service) SetTaskList(ctx context.Context, req TaskListRequest) (TaskLis
 		if err := r.dryList(ctx, reads, trees, req.AgentID, run, now); err != nil {
 			return d, err
 		}
-		return listDecision{action: req.Action, arguments: args, limits: run.snapshot.Limits}, nil
+		return listDecision{action: req.Action, arguments: args, limits: run.snapshot.Limits, noticeShown: req.NoticeShown}, nil
 	})
 	if err != nil {
 		s.mu.Unlock()
 		return result, err
 	}
 	if d.prior != nil {
+		upgraded := d.prior.first == s.p.firstColonyUpgrade
 		s.mu.Unlock()
-		return TaskListResult{Receipt: d.prior.receipt, Change: d.prior.change, Duplicate: true}, nil
+		return TaskListResult{Receipt: d.prior.receipt, Change: d.prior.change, Duplicate: true, ColonyUpgraded: upgraded}, nil
 	}
+	run := s.p.taskLists[req.AgentID]
+	result.RemainingMicros = run.remaining().String()
 	r.mu.Lock()
 	var cancel *loopTurn
 	if d.clearHold {
 		if live := r.lists[req.AgentID]; live != nil {
 			live.hold = false
 		}
-		result.HoldCleared = true
+		result.Change, result.HoldCleared = run.snapshot, true
 	} else {
 		if d.cancelOnly {
 			result.Change = s.p.taskLists[req.AgentID].snapshot
 		} else {
 			result.Change, result.Receipt = group.change, group.receipt
+			result.ColonyUpgraded = group.first == s.p.firstColonyUpgrade
 		}
 		switch req.Action {
 		case "on", "resume":
@@ -348,7 +428,11 @@ func (r *loopRuntime) dryList(ctx context.Context, reads *historyReadSet, trees 
 		return err
 	}
 	refuse := func(e ledger.TaskListEndArguments) error {
-		return &TaskListRefusal{Code: "nothing_to_do", Reason: e.Reason, TaskBinding: e.TaskBinding, RelatedTaskID: e.RelatedTaskID}
+		task, related, err := r.service.listContexts(ctx, reads, e.TaskBinding, e.RelatedTaskID)
+		if err != nil {
+			return err
+		}
+		return &TaskListRefusal{Code: "nothing_to_do", Reason: e.Reason, TaskBinding: e.TaskBinding, RelatedTaskID: e.RelatedTaskID, TaskContextID: task, RelatedContextID: related}
 	}
 	if end.Reason != "" && end.Reason != "prerequisite_missing" {
 		return refuse(end)
@@ -383,7 +467,7 @@ func (r *loopRuntime) dryList(ctx context.Context, reads *historyReadSet, trees 
 	}
 	if needsTurn {
 		if reason := run.limit(now, false); reason != "" {
-			return &TaskListRefusal{Code: "limit_used", Reason: reason, TaskBinding: new(listBinding(choice.record))}
+			return &TaskListRefusal{Code: "limit_used", Reason: reason, TaskBinding: new(listBinding(choice.record)), TaskContextID: choice.record.Assignment.Assignee.ContextID, RemainingMicros: run.remaining().String(), AllowanceMicros: run.snapshot.Limits.AllowanceMicros}
 		}
 	}
 	return nil

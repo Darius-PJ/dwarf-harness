@@ -26,6 +26,8 @@ func (r *runner) advice(m *message, code string) string {
 // reports. The repair is part of each cause, not a generic retry suffix.
 func plainCause(code, service string, n uint64, turn bool) string {
 	switch code {
+	case "task_boundary", "money_limit":
+		return yieldText(code)
 	case "required_authority_missing", "eligibility_held", "request_unauthorized":
 		return "This work isn't permitted. /tools shows what the agent holds."
 	case "route_missing":

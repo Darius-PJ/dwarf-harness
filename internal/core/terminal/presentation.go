@@ -160,6 +160,10 @@ func (r *runner) help() {
   /land [Agent/Title]    land a context's change if its required checks pass
   /land cancel [Agent/Title]   ask to cancel a running landing
   /tools [Agent]         list rights, or /tools give|take Agent RIGHT [in PROJECT]
+  /continue on Agent 8 30m $2.50   work through assigned tasks within all three limits
+  /continue off Agent    finish this turn only; /continue stop Agent cancels it
+  /continue resume Agent   go on with what is left
+  /continue status [Agent]   show the list and limits; /continue uses the selected agent
   /service Agent         whether an agent's model service is available
   /outages               current provider outages
   /spend                 money spent and money still reserved
@@ -169,6 +173,8 @@ func (r *runner) help() {
   /reconnect             connect again after the connection is lost
   /shutdown              stop the host; running work is stopped
   /quit                  leave this window; the host keeps running
+  An agent allowed to assign tasks can steer what another agent does with that agent's existing rights.
+  Giving assignment authority is a trust decision; it does not transfer or increase the receiving agent's permissions or spending limits.
 `
 	if len(choices) != 0 {
 		text += "  Contexts: " + strings.Join(choices, ", ") + "\n"

@@ -92,7 +92,7 @@ type projection struct {
 	scopes               map[scopeKey]*scopeState
 	scratches            map[uuid.UUID]scratchState
 	authority            int64
-	firstToolRights      uint64
+	firstColonyUpgrade   uint64
 	grants               map[uuid.UUID]grantState
 	tasks                map[uuid.UUID]scopedTaskState
 	work                 map[uuid.UUID]scopedWorkState
