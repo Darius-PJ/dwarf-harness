@@ -71,6 +71,37 @@ func (s *Service) planScopedPrivate(ctx context.Context, reads *historyReadSet, 
 	return plan, chain, size, nil
 }
 
+// Under Service.mu (or exclusive Open), the projection proves every revision
+// from one through its head exists, including ones that left this slot alone.
+// The directory supplies only that slot's changes, not the existence proof.
+func (s *Service) privateChanges(ids submissionIDs, read ledger.PrivateReadRef, through uint64) ([]directoryRow, bool) {
+	st := s.p.scopes[keyFor(ids, read.Scope)]
+	if through != s.p.through || st == nil || read.Revision < 1 || uint64(read.Revision) > st.revision ||
+		st.ids.agent != ids.agent || st.ids.session != ids.session || read.Scope == "context" && st.ids.context != ids.context {
+		return nil, false
+	}
+	key := privateChangeKey(ids.agent, ids.context, read.Scope, read.Slot)
+	if key.kind == 0 {
+		return nil, false
+	}
+	rows, hit, err := s.history.occurrences(key, 0, through)
+	if !hit || err != nil {
+		return nil, false
+	}
+	var previous uint64
+	n := 0
+	for _, row := range rows {
+		if row.link != ids.session || row.linkSequence <= previous || row.linkSequence > st.revision {
+			return nil, false
+		}
+		previous = row.linkSequence
+		if row.linkSequence <= uint64(read.Revision) {
+			n++
+		}
+	}
+	return rows[:n], true
+}
+
 // Selection is historical metadata, not a body read. A transcript result is an
 // exact prefix after a real cursor. Its historical producer's chunk ceiling is
 // not replaced by today's Limits, so a bounded early stop is proved by cursor.
@@ -95,24 +126,14 @@ func (s *Service) validatePrivateSelection(ctx context.Context, reads *historyRe
 		}
 		return nil
 	}
-	usage = ledger.RuntimeLocalUsed{Read: &read, Selected: slices.Clone(usage.Selected), Bytes: usage.Bytes, NextCursor: usage.NextCursor}
-	if usage.NextCursor != nil {
-		usage.NextCursor = new(*usage.NextCursor)
-	}
-	key := scopeHistoryKey{ids.agent.String(), ids.session.String(), ids.context.String(), usage}
-	_, err := readHistory(ctx, reads, 0, through, key, func(ctx context.Context) (bool, error) {
+	changes, hit := s.privateChanges(ids, read, through)
+	validate := func(ctx context.Context) (bool, error) {
 		var head Head
 		index, used := 0, int64(0)
 		cursorFound, more := read.Cursor == 0, false
-		revision, err := s.scopeHistory(ctx, ids, read.Scope, through, uint64(read.Revision), func(slot string, next Head, mode string) error {
-			if slot != read.Slot {
-				return nil
-			}
+		visit := func(next Head) error {
 			if read.Slot != "transcript" {
 				head = next
-				if mode == "clear" {
-					head = Head{}
-				}
 				return nil
 			}
 			if !cursorFound {
@@ -132,11 +153,35 @@ func (s *Service) validatePrivateSelection(ctx context.Context, reads *historyRe
 			used += next.Bytes
 			index++
 			return nil
-		})
-		if err != nil {
-			return false, err
 		}
-		if revision != uint64(read.Revision) || !cursorFound {
+		if hit {
+			for _, row := range changes {
+				if err := ctx.Err(); err != nil {
+					return false, err
+				}
+				// Only clear has a zero digest, the absent-head sentinel.
+				if err := visit(Head{row.digest, int64(row.size), row.linkSequence, row.sequence}); err != nil {
+					return false, err
+				}
+			}
+		} else {
+			revision, err := s.scopeHistory(ctx, ids, read.Scope, through, uint64(read.Revision), func(slot string, next Head, mode string) error {
+				if slot != read.Slot {
+					return nil
+				}
+				if mode == "clear" {
+					next = Head{}
+				}
+				return visit(next)
+			})
+			if err != nil {
+				return false, err
+			}
+			if revision != uint64(read.Revision) {
+				return false, ErrInvalid
+			}
+		}
+		if !cursorFound {
 			return false, ErrInvalid
 		}
 		if read.Slot != "transcript" {
@@ -159,6 +204,16 @@ func (s *Service) validatePrivateSelection(ctx context.Context, reads *historyRe
 			return false, ErrInvalid
 		}
 		return true, nil
-	})
+	}
+	if hit {
+		_, err := validate(ctx)
+		return err
+	}
+	usage = ledger.RuntimeLocalUsed{Read: &read, Selected: slices.Clone(usage.Selected), Bytes: usage.Bytes, NextCursor: usage.NextCursor}
+	if usage.NextCursor != nil {
+		usage.NextCursor = new(*usage.NextCursor)
+	}
+	key := scopeHistoryKey{ids.agent.String(), ids.session.String(), ids.context.String(), usage}
+	_, err := readHistory(ctx, reads, 0, through, key, validate)
 	return err
 }

@@ -926,8 +926,8 @@ func (h *historyIndex) source(sequence int64, through uint64, colony uuid.UUID) 
 	case ledger.TypePrivateRevision, ledger.TypePrivateScopedRevision, ledger.TypePrivateTurnRevision:
 		return record, true
 	}
-	// Pending children also cite bodyless records. Only these checked v1
-	// witnesses, not every cached commit member, qualify as sources.
+	// Pending children and file tool results also cite bodyless records.
+	// Only these checked v1 witnesses qualify, not every cached member.
 	if record.TypeVersion != 1 {
 		return ledger.Record{}, false
 	}
@@ -939,6 +939,8 @@ func (h *historyIndex) source(sequence int64, through uint64, colony uuid.UUID) 
 		_, err = ledger.DecodeRuntimePaidReserved(record.Payload)
 	case ledger.TypeRuntimeWorkAdmitted:
 		_, err = ledger.DecodeRuntimeWorkAdmitted(record.Payload)
+	case ledger.TypeRuntimeScopedReceipt:
+		_, err = ledger.DecodeRuntimeScopedReceipt(record.Payload)
 	default:
 		return ledger.Record{}, false
 	}
@@ -972,12 +974,8 @@ func (h *historyIndex) acceptedRecord(sequence int64, through uint64, colony uui
 		sum := ledger.Digest(sha256.Sum256(record.JSON))
 		var err error
 		switch record.Type {
-		case ledger.TypePrivateRevision:
-			_, err = ledger.DecodePrivateRevision(record.Payload)
-		case ledger.TypePrivateScopedRevision:
-			_, err = ledger.DecodePrivateScopedRevision(record.Payload)
-		case ledger.TypePrivateTurnRevision:
-			_, err = ledger.DecodePrivateTurnRevision(record.Payload)
+		case ledger.TypePrivateRevision, ledger.TypePrivateScopedRevision, ledger.TypePrivateTurnRevision:
+			_, err = privateRevisionRecord(record)
 		case ledger.TypeRuntimeTaskChanged:
 			_, err = ledger.DecodeRuntimeTaskChanged(record.Payload)
 		}
@@ -1040,6 +1038,9 @@ const (
 	directoryContinuation
 	directoryPromisedCommand
 	directoryEligibility
+	// One occurrence per changed slot. Retain positions, revisions, digests
+	// and sizes, never private text. The link identifies the bound session.
+	directoryPrivateChange
 )
 
 type directoryKey struct {
@@ -1048,18 +1049,51 @@ type directoryKey struct {
 	version int64
 }
 
-// Rows retain only identity and position metadata. Their charge is 96 bytes;
-// map buckets, slice headers and spare capacity are additional container space.
+func privateRevisionRecord(r ledger.Record) (ledger.PrivateRevision, error) {
+	switch r.Type {
+	case ledger.TypePrivateRevision:
+		return ledger.DecodePrivateRevision(r.Payload)
+	case ledger.TypePrivateScopedRevision:
+		v, err := ledger.DecodePrivateScopedRevision(r.Payload)
+		return ledger.PrivateRevision(v), err
+	case ledger.TypePrivateTurnRevision:
+		v, err := ledger.DecodePrivateTurnRevision(r.Payload)
+		return ledger.PrivateRevision(v), err
+	default:
+		return ledger.PrivateRevision{}, ErrInvalid
+	}
+}
+
+// A slot selector uses the version field. Agent and context namespaces must
+// stay distinct even when their UUIDs (and slot names) coincide.
+func privateChangeKey(agent, context uuid.UUID, scope, slot string) directoryKey {
+	id := context
+	if scope == "agent" {
+		id = agent
+	}
+	for i, pair := range [...][2]string{
+		{"agent", "instructions"}, {"agent", "memory"},
+		{"context", "continuation"}, {"context", "handoff"}, {"context", "memory"}, {"context", "transcript"},
+	} {
+		if pair == [2]string{scope, slot} {
+			return directoryKey{kind: directoryPrivateChange, id: id, version: int64(i + 1)}
+		}
+	}
+	return directoryKey{}
+}
+
+// Rows charge 96 bytes; map buckets, slice headers and spare capacity are
+// additional container space.
 type directoryRow struct {
 	sequence, first, last  uint64
 	digest                 ledger.Digest
 	link                   uuid.UUID
 	linkSequence, boundary uint64
-	checksum               uint32
+	size, checksum         uint32
 }
 
 func (r directoryRow) sum(key directoryKey) uint32 {
-	var data [113]byte
+	var data [117]byte
 	data[0] = key.kind
 	copy(data[1:17], key.id[:])
 	binary.LittleEndian.PutUint64(data[17:25], uint64(key.version))
@@ -1069,7 +1103,8 @@ func (r directoryRow) sum(key directoryKey) uint32 {
 	copy(data[49:81], r.digest[:])
 	copy(data[81:97], r.link[:])
 	binary.LittleEndian.PutUint64(data[97:105], r.linkSequence)
-	binary.LittleEndian.PutUint64(data[105:], r.boundary)
+	binary.LittleEndian.PutUint64(data[105:113], r.boundary)
+	binary.LittleEndian.PutUint32(data[113:], r.size)
 	return crc32.ChecksumIEEE(data[:])
 }
 
@@ -1187,6 +1222,23 @@ func (d *commandDirectory) advance(c ledger.Commit, generation uint64) {
 			v, err = ledger.DecodeCommand(r.Payload)
 			key = directoryKey{kind: directoryCommand, id: v.CommandID}
 			row.digest = v.SubmissionSHA256
+		case ledger.TypePrivateRevision, ledger.TypePrivateScopedRevision, ledger.TypePrivateTurnRevision:
+			rev, err := privateRevisionRecord(r)
+			if err != nil {
+				d.known = false
+				return
+			}
+			change := row
+			change.link, change.linkSequence = r.ExecutionSessionID, uint64(rev.Revision)
+			for _, slot := range rev.Changes {
+				k := privateChangeKey(r.AgentID, r.ContextID, rev.Scope, slot.Slot)
+				if k.kind == 0 || slot.Bytes > maxObjectBytes {
+					d.known = false
+					return
+				}
+				change.digest, change.size = slot.SHA256, uint32(slot.Bytes)
+				d.add(k, change)
+			}
 		case ledger.TypeRuntimeTurnBound:
 			key = directoryKey{kind: directoryTurnBound, id: r.TurnID}
 			d.add(directoryKey{kind: directoryTurnStatus, id: r.TurnID}, row)

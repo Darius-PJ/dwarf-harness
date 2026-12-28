@@ -276,6 +276,61 @@ func TestHistoryIndexFamilyTransitions(t *testing.T) {
 
 func TestHistoryIndexHistoricalPrefix(t *testing.T) {
 	t.Parallel()
+	t.Run("private_selection", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		f, binding, agent, grant := scopedPrivateFixture(t, serviceDeps{}, scopedCapacity())
+		appendChunk := Change{Slot: "transcript", Mode: "append", Bytes: []byte("same")}
+		writePrivate(t, f.service, binding, 300, 1, Change{Slot: "continuation", Mode: "replace", Bytes: []byte("resume")}, appendChunk)
+		if _, err := agent.WritePrivate(ctx, ScopedPrivateWrite{
+			CommandID: privateID(301), GrantID: grant.GrantID, Scope: "context", ExpectedVersion: 2,
+			Changes: []Change{{Slot: "continuation", Mode: "clear"}, appendChunk},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		writePrivate(t, f.service, binding, 302, 3, Change{Slot: "memory", Mode: "replace", Bytes: []byte("later")})
+		writePrivate(t, f.service, binding, 303, 4, Change{Slot: "continuation", Mode: "replace", Bytes: []byte("new")}, appendChunk)
+		chunks := readPrivate(t, f.service, binding, 5, "transcript").Chunks
+		if len(chunks) != 3 {
+			t.Fatalf("complete transcript: %+v", chunks)
+		}
+		reopenScoped(t, f, DefaultLimits())
+		damageHistoryCache(f.service, "evicted")
+		f.service.mu.Lock()
+		defer f.service.mu.Unlock()
+		ids := submissionIDs{binding.AgentID, privateID(11), binding.ContextID}
+		validate := func(usage ledger.RuntimeLocalUsed, reads *historyReadSet) error {
+			return f.service.validatePrivateSelection(ctx, reads, ids, usage, f.store.Durable())
+		}
+		// Revision four exists but changed neither slot. A cold read would
+		// suspend. Neither the next append nor the replacement belongs here.
+		digest, _ := hashObject(chunks[1].Bytes)
+		page := ledger.RuntimeLocalUsed{
+			Read:     &ledger.PrivateReadRef{Scope: "context", Slot: "transcript", Revision: 4, Cursor: int64(chunks[0].Sequence), MaxBytes: 4},
+			Selected: []ledger.SelectedObject{{SHA256: digest, Bytes: 4, Revision: 3, Sequence: int64(chunks[1].Sequence)}}, Bytes: 4,
+		}
+		if err := validate(page, &historyReadSet{}); err != nil {
+			t.Errorf("historical page after a real cursor: %v", err)
+		}
+		empty := ledger.RuntimeLocalUsed{Read: &ledger.PrivateReadRef{Scope: "context", Slot: "continuation", Revision: 4, MaxBytes: 64}, Selected: []ledger.SelectedObject{}}
+		if err := validate(empty, &historyReadSet{}); err != nil {
+			t.Errorf("cleared continuation: %v", err)
+		}
+		page.Read.Cursor = 0
+		if err := validate(page, &historyReadSet{}); !errors.Is(err, ErrInvalid) {
+			t.Errorf("skipped equal-digest occurrence: %v", err)
+		}
+		empty.Read.Revision = 5
+		empty.Read.Slot = "transcript"
+		empty.Read.Cursor = int64(chunks[2].Sequence)
+		if err := validate(empty, &historyReadSet{}); err != nil {
+			t.Errorf("end of transcript: %v", err)
+		}
+		empty.Read.Revision++
+		if err := validate(empty, nil); !errors.Is(err, ErrInvalid) {
+			t.Errorf("borrowed future revision: %v", err)
+		}
+	})
 	ctx := context.Background()
 	f := newServiceFixture(t, serviceDeps{})
 	owner := registerPrivate(t, f.service, 100)
@@ -1590,7 +1645,7 @@ func TestHistoryIndexSourceEligibility(t *testing.T) {
 				sources[r.Type] = r
 			}
 		}
-		for _, kind := range []string{ledger.TypeRuntimeToolStarted, ledger.TypeRuntimePaidReserved, ledger.TypeRuntimeWorkAdmitted} {
+		for _, kind := range []string{ledger.TypeRuntimeToolStarted, ledger.TypeRuntimePaidReserved, ledger.TypeRuntimeWorkAdmitted, ledger.TypeRuntimeScopedReceipt} {
 			want := sources[kind]
 			if want.Seq == 0 || len(want.BodyRefs) != 0 {
 				t.Fatalf("missing bodyless %s witness", kind)
@@ -2686,6 +2741,7 @@ func testColdScope(t *testing.T) {
 	writePrivate(t, f.service, binding, 300, 1, Change{Slot: "transcript", Mode: "append", Bytes: []byte("first")})
 	writePrivate(t, f.service, binding, 301, 2, Change{Slot: "transcript", Mode: "append", Bytes: []byte("second")})
 	request := ScopedPrivateRead{CommandID: privateID(302), GrantID: grant.GrantID, Scope: "context", Slot: "transcript", Revision: 3, MaxBytes: 64}
+	damageCommandDirectory(f.service, "row")
 	arrived, release := stopColdHistory(f.service, needScope)
 	defer release()
 	type answer struct {
