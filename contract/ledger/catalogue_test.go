@@ -132,11 +132,16 @@ func TestNewCatalogue(t *testing.T) {
 		{"validation.midturn_receipt", 1}:        true,
 
 		{"workspace.promotion_receipt", 1}: true,
+
+		{"runtime.grant_issued", 2}:        true,
+		{"runtime.grant_revoked", 2}:       true,
+		{"runtime.tool_rights_receipt", 1}: true,
 	}
 	for tv := range want {
-		if !def.Contains(tv) || def.Contains(TypeVersion{tv.Type, 2}) {
-			t.Errorf("Defined() admission for %s: v1=%v v2=%v; want true, false",
-				tv.Type, def.Contains(tv), def.Contains(TypeVersion{tv.Type, 2}))
+		v2 := TypeVersion{tv.Type, 2}
+		if !def.Contains(tv) || def.Contains(v2) != want[v2] {
+			t.Errorf("Defined() admission for %v: %v, v2=%v; want true, %v",
+				tv, def.Contains(tv), def.Contains(v2), want[v2])
 		}
 	}
 	if len(def.set) != len(want) {

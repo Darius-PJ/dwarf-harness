@@ -186,7 +186,8 @@
 // F3-16 types, the two F3-90 types, the five F3-91 types, the two F3-150
 // types, the two F7-30 types, the eleven F4-17 types, the six F4-152
 // types and the one additive F2-20 type below, each at version 1
-// (90 types).
+// (90 types), plus F3-160's one new type at version 1 and two new
+// versions of earlier grant types (91 types, 93 type versions in all).
 // F2-05 joined by the owner's additive freeze (D115); it does not change F0
 // or format version 1. F2-06 is ticket 06's part of F2, frozen (D118),
 // also by addition to format version 1.
@@ -237,6 +238,8 @@
 // F2-20 is ticket 20's part of F2, frozen (D196), adding one
 // version-1 receipt and optional keys to two earlier F2 types; record
 // availability implies no operational producer, validation gate or landing.
+// F3-160 is ticket 160's part of F3, frozen (D207), also by addition
+// to format version 1; record availability implies no tool rights writer.
 // The type namespace "ledger." is reserved for F0
 // record types: no other record family may use it. The namespace "fixture."
 // is reserved for this contract's golden fixtures and tests: no record
@@ -4932,4 +4935,110 @@
 // witnessed intent and acceptance, a failing successor and dependent suffix,
 // a zero-head restart ending unavailable, cancellation and no-change.
 // TestGoldenF2_20 -update writes its log, bodies and private setup objects.
+//
+// # F3-160: tool rights by agent
+//
+// F3-160 is frozen (D207). C3 owns these payloads. Only internal/core/agents
+// may produce them through Core's ledger store. This freeze adds no writer.
+// The version-1 grant codecs, groups and goldens of F3-11 are unchanged.
+//
+// Members in compact wire and preimage order; ? means omitted when absent:
+//
+//	runtime.grant_issued v2
+//	  grant_id, expected_authority_version, authority_version,
+//	  grantee, operations, region
+//	  grantee: scope, agent_id
+//	  region: kind, workspace_id?
+//	runtime.grant_revoked v2
+//	  expected_authority_version, authority_version, agent_id, grants
+//	  each grant: grant_id, operations
+//	runtime.tool_rights_receipt v1
+//	  command_id, submission_sha256, submission, outcome, authority_version
+//	  submission: schema, actor, agent_id, action, right, workspace_id?
+//
+// Each complete input and compact output (including the whole receipt and
+// the submission separately) fits MaxScopedPayloadBytes, 65,536 bytes.
+// F0's strict JSON, canonical UUIDv7s, digests and unsigned decimal integers
+// through MaxInt64 apply. Objects for known variants are closed: no extra,
+// duplicate or null members. The schema is 15 and the actor is owner.
+// Grantee scope, region kind, action, right and outcome are open tokens
+// matching ^[a-z][a-z0-9_]*$. Operations use one or more such components
+// separated by dots. Each whole token fits 64 ASCII bytes. An unfamiliar
+// well-formed token returns ErrUnsupportedToolRights, not ErrInvalid. A
+// decoder does not judge a future scope's, kind's or right's own members
+// or recompute an unfamiliar submission's digest. Malformed common fields,
+// duplicate keys at any depth and malformed tokens are ErrInvalid.
+//
+// Each operations array has 1..32 strictly increasing strings in byte order.
+// The grants array is nonempty and strictly increasing by grant_id bytes.
+// A give's grantee has scope agent. Operations must belong to the region;
+// replay requires the exact bundle. The defined rights are:
+//
+//	right   region          operations
+//	read    workspace       file.read, file.search
+//	change  workspace       file.edit, file.write
+//	checks  workspace       checks.run
+//	tasks   assigned_task   task.cancel, task.inspect, task.resume,
+//	                        task.start, task.submit, task.wait
+//
+// A workspace region requires workspace_id and means the whole tree of the
+// calling context's own working copy of that project, never a sibling's.
+// An assigned_task region has no workspace_id and means the task assigned
+// to the calling context at the time of the call. The schema-15 submission
+// is embedded only in the receipt. Its action is give or take. For workspace
+// rights, workspace_id is required on give and optional on take (absence
+// means every project); tasks omits it for both. The outcome is applied.
+// submission_sha256 is SHA-256 of the canonical compact submission alone.
+//
+// Each change is exactly one commit in this order:
+//
+//	give  ledger.command v1, runtime.grant_issued v2, runtime.tool_rights_receipt v1
+//	take  ledger.command v1, runtime.grant_revoked v2, runtime.tool_rights_receipt v1
+//
+// Replay checks the group, command ID and digest against the receipt. All
+// three records have actor owner, operation_id equal to the command ID and
+// the subject agent, its session and General context as origin. None has
+// a turn, measurement_path or body_refs. The effect steps the current
+// expected_authority_version E to authority_version E+1 without overflow;
+// the receipt carries E+1. Command lookup and same-ID checks cover schema 15.
+//
+// A give issues a fresh grant ID to the submission's registered agent. Its
+// operations and region equal the right's bundle for the submitted project
+// (registered when required). It is a nondelegable owner root, with no
+// parent, recipients, depth, lifetime, task binding, context grantee or
+// limits. Its account has no ceiling of its own; existing colony, agent and
+// context ceilings still bind.
+//
+// A take names the submission's agent. Each named grant of either version
+// must exist, be unrevoked and belong to that agent. Each listed operation
+// must still be held (including derived checks.run) and belong to the
+// submitted bundle. The producer lists every matching grant and operation
+// in scope; completeness is not a replay check. Mask just those operations
+// on the existing IDs, revoking a grant left with no effect operation.
+// No account, consumed amount, hold or child is replaced or released.
+// Every chain member must still hold an operation for its use.
+//
+// Additive readings frozen with F3-160:
+//
+// (a) A grant named by F3-11, F3-12, F3-13, F3-15 or F4-152 may be an
+// F3-160 grant, held by every context of its agent, including later ones.
+//
+// (b) F4-152's read-grant join accepts a grant holding checks.run for the
+// request's project. A version-1 grant derives it from full-root file.read
+// only while neither file.read nor checks.run has been taken. A version-2
+// grant must hold checks.run explicitly. task.list still follows task.inspect.
+//
+// (c) F3-11 grant.issue and grant.revoke never name an F3-160 grant.
+// An F3-11 child may not list an operation taken from an ancestor.
+//
+// (d) Grant state consumes both families in ledger order. A consumer of
+// F3-11 grants alone must not read a log holding F3-160. A Reader consuming
+// only version 1 stops at the first version-2 grant effect before returning
+// its commit. Thus an older host cannot start agent work on such a log;
+// readers that consume neither grant type do not reconstruct authority.
+// A build that knows version 2 but not a later token must stop replay too.
+//
+// TestToolRightsRoundTrip -update writes testdata/f3/160/log's two example
+// commits: a read give in one project and a read take across all projects.
+// They illustrate the groups, not an agent and workspace registration log.
 package ledger
