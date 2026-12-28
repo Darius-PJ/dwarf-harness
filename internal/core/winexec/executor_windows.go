@@ -143,12 +143,18 @@ func openExecutor(ctx context.Context, root string, expected, commandID *uuid.UU
 			return nil, ErrInvalidRoot
 		}
 		data, err := readMarker(filepath.Join(root, "executor.json"))
-		if err != nil {
-			return nil, errors.Join(ErrInvalidRoot, err)
-		}
-		marker, err := decodeRoot(data, owner)
-		if err != nil || marker.RootID != expected.String() {
-			return nil, ErrInvalidRoot
+		if commandID != nil && errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+			if err := commandRemnants(root, "lock", "executor.json.tmp"); err != nil {
+				return nil, err
+			}
+		} else {
+			if err != nil {
+				return nil, errors.Join(ErrInvalidRoot, err)
+			}
+			marker, err := decodeRoot(data, owner)
+			if err != nil || marker.RootID != expected.String() {
+				return nil, ErrInvalidRoot
+			}
 		}
 	}
 	root = filepath.Clean(root)
@@ -196,6 +202,22 @@ func openExecutor(ctx context.Context, root string, expected, commandID *uuid.UU
 	}
 	markerPath := filepath.Join(e.root, "executor.json")
 	data, err := readMarker(markerPath)
+	if commandID != nil && expected != nil && errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+		// Only RecoverCommand constructs this path. Check the physical slot
+		// and its contents again with the lock held; never create a marker.
+		if filepath.Base(e.root) != commandID.String() || filepath.Base(filepath.Dir(e.root)) != "commands" {
+			return nil, ErrQuarantined
+		}
+		if err := commandRemnants(e.root, "lock", "executor.json.tmp"); err != nil {
+			return nil, err
+		}
+		if err := os.Remove(markerPath + ".tmp"); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, errors.Join(ErrCleanupPending, err)
+		}
+		e.rootID = *commandID
+		ok = true
+		return e, nil
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		if expected != nil {
 			return nil, ErrInvalidRoot
@@ -243,6 +265,13 @@ func openExecutor(ctx context.Context, root string, expected, commandID *uuid.UU
 		}
 	}
 	bound, err = openDirectory(runs, false)
+	if commandID != nil && expected != nil && errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+		if err := commandRemnants(e.root, "lock", "executor.json"); err != nil {
+			return nil, err
+		}
+		ok = true
+		return e, nil
+	}
 	if err != nil {
 		return nil, errors.Join(ErrQuarantined, err)
 	}
@@ -272,6 +301,18 @@ func openExecutor(ctx context.Context, root string, expected, commandID *uuid.UU
 			}
 			path := fencePath(e.root, entry.Name())
 			data, err := readMarker(path)
+			if commandID != nil && errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+				if err := commandRemnants(filepath.Dir(path), "fence.json.tmp"); err != nil {
+					return nil, err
+				}
+				if err := unlink(cleanupCtx, path+".tmp"); err != nil {
+					return nil, errors.Join(ErrCleanupPending, err)
+				}
+				if err := unlink(cleanupCtx, filepath.Dir(path)); err != nil {
+					return nil, errors.Join(ErrQuarantined, err)
+				}
+				continue
+			}
 			if err != nil {
 				return nil, errors.Join(ErrQuarantined, err)
 			}
@@ -628,12 +669,15 @@ func (r *nativeRun) setup() error {
 	if err := os.Mkdir(work, 0o700); err != nil {
 		return err
 	}
+	workRights := "FA"
 	if r.request.command == nil {
 		if err := stageFiles(r.ctx, work, r.request.WorkSeeds); err != nil {
 			return err
 		}
+	} else {
+		workRights = "0x1301bf" // Modify: read, write, execute and delete, not change permissions or owner.
 	}
-	if err := securePath(work, r.executor.owner, sid.String(), "FA"); err != nil {
+	if err := securePath(work, r.executor.owner, sid.String(), workRights); err != nil {
 		return err
 	}
 	workBinding, err := openDirectory(work, false)

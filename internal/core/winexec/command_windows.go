@@ -241,11 +241,27 @@ func (c Command) Run(ctx context.Context) (Receipt, error) {
 	return receipt, errors.Join(runErr, closeErr)
 }
 
+// A crash before a marker rename, or after its final unlink, can leave
+// only the temporary file and (for the root marker) the slot lock. Never
+// infer closure from a missing marker alongside a copy or other contents.
+func commandRemnants(dir string, allowed ...string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return errors.Join(ErrQuarantined, err)
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !slices.Contains(allowed, entry.Name()) {
+			return ErrQuarantined
+		}
+	}
+	return nil
+}
+
 // Only the empty slot and its three known entries remain after cleanup.
 // Never recursively delete a directory for which we have no fence.
 func removeCommandRoot(root string) error {
 	for _, path := range []string{"runs", "lock", "executor.json", ""} {
-		if err := os.Remove(filepath.Join(root, path)); err != nil {
+		if err := os.Remove(filepath.Join(root, path)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return errors.Join(ErrCleanupPending, err)
 		}
 	}

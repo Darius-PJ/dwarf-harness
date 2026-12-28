@@ -34,7 +34,8 @@
 // PrepareCommand instead checks colony storage permissions and resolves the
 // installed executable under Windows or Program Files. Command.Run starts it
 // in place, with a filtered system PATH, private home and temporary directories,
-// and an authorized writable copy. Its Job adds all eight UI limits and a
+// and an authorized writable copy. Its container gets Modify, not permission
+// or ownership changes, on work. Its Job adds all eight UI limits and a
 // protected session-local name. On natural exit (even nonzero), after Job
 // zero, complete I/O and durable closure, Collect gets bounded, untrusted
 // candidates from the copy in memory, before cleanup. It gets no partial
@@ -42,7 +43,8 @@
 // RecoverCommand requires Core's exclusive command slot. With the root locked
 // and the recorded session matched it may confirm an interrupted command by
 // terminating the named Job and observing zero, or by exact name absence.
-// Recovery never launches, collects or applies anything.
+// With no fence, only empty slots and known interrupted marker writes may
+// be removed. Recovery never launches, collects or applies anything.
 //
 // WorkSeeds and Variables are Core-assembled backend inputs, not model controls.
 // Directory and path-valued Variables are relative to the owned input/work tree.

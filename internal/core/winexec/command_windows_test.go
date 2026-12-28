@@ -175,6 +175,26 @@ func commandProfilePayload(t *testing.T) {
 	if err != nil || json.Unmarshal(b, &p) != nil || !strings.HasPrefix(p.Credential, "dwarf-test-") {
 		t.Fatalf("invalid command fixture: %v", err)
 	}
+	if err := os.WriteFile("created", []byte("test"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename("created", "moved"); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"..", ".", "fixture.json", "moved"} {
+		for _, access := range []uint32{windows.WRITE_DAC, windows.WRITE_OWNER} {
+			h, err := windows.CreateFile(windows.StringToUTF16Ptr(path), access, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+			if err == nil {
+				windows.CloseHandle(h)
+			}
+			if err != windows.ERROR_ACCESS_DENIED {
+				t.Errorf("permission change access %#x on %s: %v", access, path, err)
+			}
+		}
+	}
+	if err := os.Remove("moved"); err != nil {
+		t.Fatal(err)
+	}
 	_, private := os.ReadFile(p.Private)
 	if !errors.Is(private, windows.ERROR_ACCESS_DENIED) {
 		t.Errorf("owner-only read: %v", private)
@@ -332,6 +352,67 @@ func TestCommandHostLossIsConfirmed(t *testing.T) {
 		}
 		return
 	}
+	t.Run("no fence", func(t *testing.T) {
+		colony, id := t.TempDir(), uuid.NewV7()
+		c := testCommand(t, colony, id, "cmd")
+		ctx := context.Background()
+		e, err := c.open(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer e.Close()
+		dir := filepath.Join(e.root, "runs", uuid.NewV7().String())
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "fence.json.tmp"), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := RecoverCommand(ctx, colony, id); r.State != Quarantined || !errors.Is(err, ErrBusy) {
+			t.Fatalf("ignored active root lock: %+v, %v", r, err)
+		}
+		if err := e.Close(); err != nil {
+			t.Fatal(err)
+		}
+		removed := func() {
+			t.Helper()
+			r, err := RecoverCommand(ctx, colony, id)
+			if _, statErr := os.Lstat(e.root); err != nil || r.State != Closed || !r.ResourcesReusable || !os.IsNotExist(statErr) {
+				t.Fatalf("fenceless slot not removed: %+v, %v, stat=%v", r, err, statErr)
+			}
+		}
+		removed()
+		// The command root can also outlive the runs folder and then
+		// the root marker itself during final removal.
+		slot, err := c.open(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := slot.Close(); err != nil {
+			t.Fatal(err)
+		}
+		runs := filepath.Join(e.root, "runs")
+		if err := os.Remove(runs); err != nil {
+			t.Fatal(err)
+		}
+		removed()
+		if err := os.Mkdir(e.root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(e.root, "executor.json.tmp"), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(runs, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := RecoverCommand(ctx, colony, id); err == nil || r.State != Quarantined {
+			t.Fatalf("adopted runs without a root marker: %+v, %v", r, err)
+		}
+		if err := os.Remove(runs); err != nil {
+			t.Fatal(err)
+		}
+		removed()
+	})
 	for _, mode := range []string{"absent", "held"} {
 		t.Run(mode, func(t *testing.T) {
 			colony, id := t.TempDir(), uuid.NewV7()
