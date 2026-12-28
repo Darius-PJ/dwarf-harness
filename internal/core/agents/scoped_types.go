@@ -217,6 +217,90 @@ type TaskPage struct {
 	ThroughSequence uint64
 }
 
+// The host resolves project names. An omitted workspace on take means all
+// projects; give requires a resolved ID except for tasks.
+type ToolRightsChange struct {
+	CommandID            uuid.UUID
+	Agent, Action, Right string
+	WorkspaceID          uuid.UUID
+}
+
+type ToolRightsOutcome string
+
+const (
+	ToolsGiven              ToolRightsOutcome = "given"
+	ToolsTaken              ToolRightsOutcome = "taken"
+	ToolsAlreadyHeld        ToolRightsOutcome = "already_held"
+	ToolsNotHeld            ToolRightsOutcome = "not_held"
+	ToolsAgentUnknown       ToolRightsOutcome = "agent_unknown"
+	ToolsProjectUnknown     ToolRightsOutcome = "project_unknown"
+	ToolsGrantSpansProjects ToolRightsOutcome = "grant_spans_projects"
+	ToolsGrantLimit         ToolRightsOutcome = "grant_limit"
+	ToolsTooManyGrants      ToolRightsOutcome = "too_many_grants"
+)
+
+type ToolRightsContext struct {
+	ContextID uuid.UUID
+	Title     string
+}
+
+type ToolRightsCoverage struct {
+	Contexts     []ToolRightsContext
+	MoreContexts int
+}
+
+type ToolChecksStopped struct {
+	WorkspaceID, ContextID uuid.UUID
+	Title                  string // Empty for contexts not open in this host.
+}
+
+type ToolRightsResult struct {
+	Outcome              ToolRightsOutcome
+	AgentID, WorkspaceID uuid.UUID
+	AgentName, Right     string
+	Receipt              ledger.RuntimeToolRightsReceipt
+	Sequence             uint64
+	ColonyUpgraded       bool
+	// Replays return the original receipt, not today's context coverage
+	// or a reconstruction of the original display-only checks notice.
+	Replayed bool
+	ToolRightsCoverage
+	ChecksStopped []ToolChecksStopped
+}
+
+type ToolRightsList struct {
+	Agent           string
+	AfterAgentID    uuid.UUID
+	Limit           int
+	ThroughSequence *uint64
+	Attempt         uuid.UUID
+}
+
+type ToolRightsPage struct {
+	Agents                []ToolRightsAgent
+	NextAgentID           uuid.UUID
+	ThroughSequence       uint64
+	AgentUnknown, Applied bool
+}
+
+type ToolRightsAgent struct {
+	AgentID   uuid.UUID
+	AgentName string
+	ToolRightsCoverage
+	Rights          []ToolRightRow
+	OtherOperations []string
+}
+
+// A row describes one grant region. AgentWide uses the agent's coverage,
+// including contexts created later. Other rows carry the named context.
+type ToolRightRow struct {
+	GrantID, WorkspaceID, TaskID, ContextID, TargetContextID uuid.UUID
+	Right, PathPrefix                                        string
+	Operations                                               []string
+	AgentWide, Derived                                       bool
+	ToolRightsCoverage
+}
+
 type GrantAncestor struct {
 	GrantID         uuid.UUID
 	Current         bool
@@ -224,7 +308,11 @@ type GrantAncestor struct {
 }
 
 type GrantView struct {
+	// Grant and AgentGrant are the original, mutually exclusive v1 and v2
+	// issues. TakenOperations records subsequent masks on this ID.
 	Grant            ledger.RuntimeGrantIssued
+	AgentGrant       *ledger.RuntimeGrantIssuedV2
+	TakenOperations  []string
 	IssuerActor      string
 	Issuer           ledger.Origin
 	Revoked, Current bool

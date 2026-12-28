@@ -379,6 +379,19 @@
 // Hierarchy gives no implicit authority. Revocation and reassignment fence old
 // authority; an unfamiliar lifetime grants nothing.
 //
+// ChangeToolRights gives an owner root to all current and future contexts
+// of one registered agent. It covers only the caller's own workspace or
+// currently assigned task. The root cannot delegate and adds no ceiling of
+// its own. Taking a right masks operations by grant ID through every chain;
+// it changes neither the issued definition nor prior usage or reservations.
+// It affects subsequent calls, dispatch and disclosure, including in a
+// running turn. A completed effect keeps its receipt even if disclosure is
+// then denied. The first change writes a version 2 grant effect: a consumer
+// that understands only version 1 must stop before doing work. Unsupported
+// vocabulary also stops replay, with the effect judged before its receipt.
+// ListToolRights reports current holdings and optional command presence
+// at a single prefix, not readiness to run.
+//
 // Task mutations compare the task version and, after assignment, its assignment
 // ID and generation. Reassignment requires a fresh work context and clears the
 // previous assignment's transient state. Definitions and dependency IDs are
@@ -1470,8 +1483,11 @@
 //
 // # Model tools and catalogue
 //
-// The model sees ten fixed versioned functions, including tools_discover_v1
-// and tools_invoke_v1 over a closed ten-entry catalogue without promotion.
+// At render the model sees whole versioned functions for which the caller
+// holds at least one operation, without testing a target. tools_discover_v1
+// and tools_invoke_v1 are offered together when any operation in the closed
+// catalogue is held. No tools means no tool choice. The offer stays fixed
+// for the turn; it neither grants authority nor constrains later grants.
 // Every call is normalized first: a renderable correction is a static result
 // using one tool count and no model call, while unrenderable arguments stop
 // the turn. The authorizing chain is the byte-smallest qualifying current leaf;
@@ -1651,9 +1667,12 @@
 // guarded before their records; their rejection ends the run without those
 // records. Raw audit artifacts remain unavailable through the model tool.
 //
-// Admission requires the live turn's own root scratch and a current full-root
-// file.read grant. Prefix grants and foreign workspaces fail normal tool
-// authority before a recognized checks.run starts. The same grant chain,
+// Admission requires the live turn's own root scratch and checks.run, held
+// explicitly or derived from a current version 1 full-root file.read grant.
+// Taking checks leaves reading; taking read also stops checks derived from
+// that read. An agent-wide read alone grants no checks. Prefix grants and
+// foreign workspaces fail normal tool authority before a recognized
+// checks.run starts. The same grant chain,
 // continuation, eligibility and activated definitions are checked at admission,
 // capture and each Prepared notification. Disclosure checks current authority
 // again; a revoked grant gives the fixed denied result with the actual ending

@@ -359,6 +359,9 @@ func (s *Service) resolveScopedTarget(ctx context.Context, reads *historyReadSet
 		if !found {
 			return ErrUnavailable
 		}
+		if grant.agentGrant != nil {
+			return ErrDenied
+		}
 		sub.Target = grant.definition.Resources[0]
 	case ledger.CapacityArguments:
 		binding := ledger.Binding(bindingOf(sub.Origin))

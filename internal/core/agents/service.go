@@ -92,6 +92,7 @@ type projection struct {
 	scopes               map[scopeKey]*scopeState
 	scratches            map[uuid.UUID]scratchState
 	authority            int64
+	firstToolRights      uint64
 	grants               map[uuid.UUID]grantState
 	tasks                map[uuid.UUID]scopedTaskState
 	work                 map[uuid.UUID]scopedWorkState
@@ -394,7 +395,8 @@ func privateConsumption() ledger.Consumption {
 		ledger.TypeCommand: {1}, ledger.TypeBodyPin: {1}, ledger.TypeBodyUnpin: {1},
 		ledger.TypeRuntimeAgentRegistered: {1}, ledger.TypeRuntimeContextCreated: {1}, ledger.TypePrivateRevision: {1}, ledger.TypeRuntimeCommandReceipt: {1},
 		ledger.TypeWorkspaceRegistered: {1}, ledger.TypeScratchCreated: {1}, ledger.TypeScratchClosed: {1},
-		ledger.TypeRuntimeGrantIssued: {1}, ledger.TypeRuntimeGrantRevoked: {1}, ledger.TypeRuntimeTaskChanged: {1}, ledger.TypeRuntimeCapacityConfigured: {1},
+		ledger.TypeRuntimeGrantIssued: {1, 2}, ledger.TypeRuntimeGrantRevoked: {1, 2}, ledger.TypeRuntimeToolRightsReceipt: {1},
+		ledger.TypeRuntimeTaskChanged: {1}, ledger.TypeRuntimeCapacityConfigured: {1},
 		ledger.TypeRuntimeWorkAdmitted: {1}, ledger.TypeRuntimeWorkDispatched: {1}, ledger.TypeRuntimeWorkEnded: {1}, ledger.TypeRuntimeLocalUsed: {1},
 		ledger.TypePrivateScopedRevision: {1}, ledger.TypeRuntimeScopedReceipt: {1},
 		ledger.TypeRuntimeReviewRequested: {1}, ledger.TypeRuntimeReviewResult: {1}, ledger.TypeRuntimeReviewReceipt: {1},

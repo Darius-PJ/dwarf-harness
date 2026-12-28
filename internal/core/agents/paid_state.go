@@ -74,7 +74,7 @@ func (p *projection) installPaid(plan paidPlan) {
 	}
 	p.book.install(plan.local)
 	for _, grant := range plan.grants {
-		p.grants[grant.definition.GrantID] = grant
+		p.grants[grant.id()] = grant
 	}
 	for _, task := range plan.tasks {
 		p.tasks[task.record.TaskID] = task

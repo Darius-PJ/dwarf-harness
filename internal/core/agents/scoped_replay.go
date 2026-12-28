@@ -27,9 +27,11 @@ type scopedGroup struct {
 	effectIndex, receiptIndex int
 }
 
-func isScopedType(typ string) bool {
-	switch typ {
-	case ledger.TypeRuntimeGrantIssued, ledger.TypeRuntimeGrantRevoked, ledger.TypeRuntimeTaskChanged, ledger.TypeRuntimeCapacityConfigured,
+func isScopedType(d ledger.Draft) bool {
+	switch d.Type {
+	case ledger.TypeRuntimeGrantIssued, ledger.TypeRuntimeGrantRevoked:
+		return d.TypeVersion == 1
+	case ledger.TypeRuntimeTaskChanged, ledger.TypeRuntimeCapacityConfigured,
 		ledger.TypeRuntimeWorkAdmitted, ledger.TypeRuntimeWorkDispatched, ledger.TypeRuntimeWorkEnded, ledger.TypeRuntimeLocalUsed,
 		ledger.TypePrivateScopedRevision, ledger.TypeRuntimeScopedReceipt:
 		return true
@@ -44,7 +46,12 @@ func decodeFamily(drafts []ledger.Draft, first uint64) (*privateGroup, *scopedGr
 	var private, scoped, review, paid, registration, loop, continuation, eligibility, service, launcher, validation, midturn, promotion bool
 	for _, draft := range drafts {
 		private = private || isPrivateType(draft.Type)
-		scoped = scoped || isScopedType(draft.Type)
+		if isToolRightsDraft(draft) {
+			// decodeToolRightsFamily owns the entire commit, including
+			// rejection of any mixed group, before a plan can be installed.
+			return nil, nil, nil, nil, nil, nil, nil, nil, nil
+		}
+		scoped = scoped || isScopedType(draft)
 		review = review || isReviewType(draft.Type)
 		paid = paid || isPaidType(draft.Type)
 		registration = registration || isRegistrationType(draft.Type)

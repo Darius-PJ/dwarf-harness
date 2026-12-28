@@ -457,13 +457,15 @@ func (h *historyIndex) advance(after uint64, commit ledger.Commit) {
 			p, err = ledger.DecodeWorkspaceRegistered(draft.Payload)
 			h.removeLocked(historyKey{kind: historyWorkspace, id: p.WorkspaceID})
 		case ledger.TypeRuntimeGrantIssued:
-			var p ledger.RuntimeGrantIssued
-			p, err = ledger.DecodeRuntimeGrantIssued(draft.Payload)
-			h.removeLocked(historyKey{kind: historyGrant, id: p.GrantID})
+			var grant grantState
+			grant, err = decodeGrantDefinition(draft.TypeVersion, draft.Payload)
+			h.removeLocked(historyKey{kind: historyGrant, id: grant.id()})
 		case ledger.TypeRuntimeGrantRevoked:
-			var p ledger.RuntimeGrantRevoked
-			p, err = ledger.DecodeRuntimeGrantRevoked(draft.Payload)
-			h.removeLocked(historyKey{kind: historyGrant, id: p.GrantID})
+			var masks []ledger.ToolRightsMask
+			masks, err = decodeGrantMasks(draft)
+			for _, mask := range masks {
+				h.removeLocked(historyKey{kind: historyGrant, id: mask.GrantID})
+			}
 		case ledger.TypeRuntimeTaskChanged:
 			var p ledger.RuntimeTaskChanged
 			p, err = ledger.DecodeRuntimeTaskChanged(draft.Payload)
@@ -512,12 +514,33 @@ func (h *historyIndex) advance(after uint64, commit ledger.Commit) {
 // These wrappers add only state/sequence scalars to existing payload codecs.
 // No task, grant, work or review payload schema is duplicated here.
 type historyGrantValue struct {
+	Version    int
 	Definition json.RawMessage
+	Taken      []string
 	Issuer     string
 	Origin     ledger.Origin
 	Revoked    bool
 	Sequence   uint64
 }
+
+func (g grantState) historyValue() (historyGrantValue, error) {
+	v := historyGrantValue{Version: 1, Issuer: g.issuer, Origin: g.origin, Revoked: g.revoked, Sequence: g.sequence, Taken: g.taken}
+	var err error
+	if g.agentGrant != nil {
+		v.Version = 2
+		v.Definition, err = g.agentGrant.Encode()
+	} else {
+		v.Definition, err = g.definition.Encode()
+	}
+	return v, err
+}
+
+func (v historyGrantValue) grant() (grantState, error) {
+	g, err := decodeGrantDefinition(v.Version, v.Definition)
+	g.issuer, g.origin, g.revoked, g.sequence, g.taken = v.Issuer, v.Origin, v.Revoked, v.Sequence, v.Taken
+	return g, err
+}
+
 type historyTaskValue struct {
 	Record                        json.RawMessage
 	Sequence, DescriptionSequence uint64
@@ -609,9 +632,9 @@ func (h *historyIndex) grant(id uuid.UUID, through uint64) (grantState, bool, bo
 	}
 	var v historyGrantValue
 	if json.Unmarshal(e.data, &v) == nil && v.Sequence > 0 && v.Sequence <= e.from {
-		p, err := ledger.DecodeRuntimeGrantIssued(v.Definition)
-		if err == nil && p.GrantID == id && (v.Issuer == "owner" || v.Issuer == "agent") && validID(v.Origin.AgentID) && validID(v.Origin.SessionID) && validID(v.Origin.ContextID) {
-			return grantState{definition: p, issuer: v.Issuer, origin: v.Origin, revoked: v.Revoked, sequence: v.Sequence}, true, true
+		g, err := v.grant()
+		if err == nil && g.id() == id && (v.Issuer == "owner" || v.Issuer == "agent") && validID(v.Origin.AgentID) && validID(v.Origin.SessionID) && validID(v.Origin.ContextID) {
+			return g, true, true
 		}
 	}
 	h.discard(key)
@@ -621,11 +644,11 @@ func (h *historyIndex) grant(id uuid.UUID, through uint64) (grantState, bool, bo
 func (h *historyIndex) putGrant(id uuid.UUID, through uint64, state grantState, found bool) {
 	e := historyEntry{key: historyKey{kind: historyGrant, id: id}, from: through, found: found}
 	if found {
-		payload, err := state.definition.Encode()
+		value, err := state.historyValue()
 		if err != nil {
 			return
 		}
-		e.data, err = json.Marshal(historyGrantValue{payload, state.issuer, state.origin, state.revoked, state.sequence})
+		e.data, err = json.Marshal(value)
 		if err != nil {
 			return
 		}
@@ -837,6 +860,10 @@ func (h *historyIndex) command(id uuid.UUID, after, through uint64) (commandMatc
 				if promotionErr != nil {
 					err = promotionErr
 				}
+				rights, rightsErr := decodeToolRightsFamily(drafts, e.first)
+				if rightsErr != nil {
+					err = rightsErr
+				}
 				occurrences := 0
 				for _, draft := range drafts {
 					if draft.Type == ledger.TypeCommand {
@@ -848,8 +875,8 @@ func (h *historyIndex) command(id uuid.UUID, after, through uint64) (commandMatc
 						}
 					}
 				}
-				if err == nil && occurrences == 1 && (g != nil || scoped != nil || review != nil || paid != nil || registration != nil || loop != nil || continuation != nil || eligibility != nil || service != nil || launcher != nil || validation != nil || midturn != nil || promotion != nil) {
-					return commandMatch{found: true, command: command, group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation, midturn: midturn, promotion: promotion}, true
+				if err == nil && occurrences == 1 && (g != nil || scoped != nil || review != nil || paid != nil || registration != nil || loop != nil || continuation != nil || eligibility != nil || service != nil || launcher != nil || validation != nil || midturn != nil || promotion != nil || rights != nil) {
+					return commandMatch{found: true, command: command, group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation, midturn: midturn, promotion: promotion, rights: rights}, true
 				}
 			}
 		}
@@ -868,7 +895,7 @@ func (h *historyIndex) putCommand(id uuid.UUID, after, through uint64, match com
 		v := historyCommandValue{Command: command}
 		// Unconsumed families need only the F0 identity, not arbitrary
 		// payloads that this service neither interprets nor retains.
-		if match.group != nil || match.scoped != nil || match.review != nil || match.paid != nil || match.registration != nil || match.loop != nil || match.continuation != nil || match.eligibility != nil || match.service != nil || match.launcher != nil || match.validation != nil || match.midturn != nil || match.promotion != nil {
+		if match.group != nil || match.scoped != nil || match.review != nil || match.paid != nil || match.registration != nil || match.loop != nil || match.continuation != nil || match.eligibility != nil || match.service != nil || match.launcher != nil || match.validation != nil || match.midturn != nil || match.promotion != nil || match.rights != nil {
 			v.Drafts = historyDrafts(draftsOf(commit))
 		}
 		e.first, e.last = commit.First, commit.Last

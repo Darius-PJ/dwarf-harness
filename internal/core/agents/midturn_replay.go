@@ -304,11 +304,11 @@ func (s *Service) midTurnReadAuthority(ctx context.Context, reads *historyReadSe
 	if err != nil {
 		return err
 	}
-	if !found || int64(grant.sequence) != r.ReadGrantSequence || grant.definition.Grantee != ledger.Binding(bindingOf(origin)) {
+	if !found || int64(grant.sequence) != r.ReadGrantSequence || !grant.heldBy(bindingOf(origin)) {
 		return ErrDenied
 	}
 	target := ledger.Resource{Kind: "workspace", WorkspaceID: r.WorkspaceID, Binding: ledger.Binding(bindingOf(origin)), PathPrefix: ""}
-	_, err = s.authorize(ctx, reads, origin, r.ReadGrantID, "file.read", []ledger.Resource{target}, nil, 0, through)
+	_, err = s.authorize(ctx, reads, origin, r.ReadGrantID, "checks.run", []ledger.Resource{target}, nil, 0, through)
 	return err
 }
 

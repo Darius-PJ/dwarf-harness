@@ -587,7 +587,11 @@ func doctorAuthority(ctx context.Context, report *DoctorReport, state State, ins
 	}
 	for _, grant := range grants {
 		if grant.Current {
-			report.add(6, "grant", grant.Grant.GrantID, "grant_current", "info", "authority", "doctor")
+			id := grant.Grant.GrantID
+			if grant.AgentGrant != nil {
+				id = grant.AgentGrant.GrantID
+			}
+			report.add(6, "grant", id, "grant_current", "info", "authority", "doctor")
 		}
 	}
 	capacityScopes := map[ledger.ScopeKey]bool{{Kind: "colony"}: true}

@@ -42,12 +42,20 @@ func (s *Service) budgetHistory(ctx context.Context, reads *historyReadSet, scop
 				own := !selection.Filtered || selection.Origin == (ledger.Origin{AgentID: record.AgentID, SessionID: record.ExecutionSessionID, ContextID: record.ContextID})
 				switch record.Type {
 				case ledger.TypeRuntimeGrantIssued:
-					grant, err := ledger.DecodeRuntimeGrantIssued(record.Payload)
+					grant, err := decodeGrantDefinition(record.TypeVersion, record.Payload)
 					if err != nil {
 						return err
 					}
-					if scope == (ledger.ScopeKey{Kind: "grant", ID: grant.GrantID}) {
-						account.configured, account.version, account.limits = true, 1, grant.Limits
+					if scope == (ledger.ScopeKey{Kind: "grant", ID: grant.id()}) {
+						account.configured, account.version, account.limits = true, 1, grant.limits()
+					}
+				case ledger.TypeRuntimeGrantRevoked:
+					// A mask cannot release a reservation or reset usage.
+					// Still refuse an unreadable effect, even on a cold fold.
+					if record.TypeVersion == 2 {
+						if _, err := decodeGrantMasks(record.Draft); err != nil {
+							return err
+						}
 					}
 				case ledger.TypeRuntimeCapacityConfigured:
 					configuration, err := ledger.DecodeRuntimeCapacityConfigured(record.Payload)
@@ -175,9 +183,12 @@ func (s *Service) capacityBand(origin ledger.Origin, chain []grantRules) (string
 	if err != nil {
 		return "", err
 	}
-	turn := slices.Contains(chain[0].operations, "turn.start")
+	turn := chainHolds(chain, "turn.start")
 	local := false
 	for _, operation := range chain[0].operations {
+		if !chainHolds(chain, operation) {
+			continue
+		}
 		if operation != "grant.revoke" && operation != "context.inspect" && operation != "task.inspect" && operation != "turn.inspect" && operation != "turn.cancel" && operation != "turn.start" {
 			local = true
 		}

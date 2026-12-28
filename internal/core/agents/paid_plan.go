@@ -171,7 +171,10 @@ func (s *Service) planPaidSpend(ctx context.Context, reads *historyReadSet, g *p
 		}
 		plan.grants = append(plan.grants, grant)
 		if p.Terms.Enabled {
-			grantee := grant.definition.Grantee
+			grantee := grant.grantee()
+			if grant.agentGrant != nil {
+				grantee.ContextID = s.p.agents[grantee.AgentID].general
+			}
 			origin := ledger.Origin{AgentID: grantee.AgentID, ContextID: grantee.ContextID, SessionID: s.p.agents[grantee.AgentID].session}
 			chain, err := s.currentChain(ctx, reads, origin, p.Scope.ID, through)
 			if err != nil {

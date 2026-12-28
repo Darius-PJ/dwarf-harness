@@ -486,8 +486,14 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 	if err != nil {
 		return commandMatch{}, nil, err
 	}
-	match := commandMatch{group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation, midturn: midturn, promotion: promotion}
+	rights, err := decodeToolRightsFamily(d, c.First)
+	if err != nil {
+		return commandMatch{}, nil, err
+	}
+	match := commandMatch{group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation, midturn: midturn, promotion: promotion, rights: rights}
 	switch {
+	case rights != nil:
+		match.command, match.found = rights.command, true
 	case g != nil:
 		match.command, match.found = g.command, true
 	case scoped != nil:
@@ -548,6 +554,16 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 	if match.found {
 		if err := s.loopEffectAvailable(ctx, reads, match.command.CommandID, c.First-1); err != nil {
 			return commandMatch{}, nil, err
+		}
+	}
+	var rightsNext []grantState
+	if rights != nil {
+		rightsNext, err = s.planToolRights(ctx, reads, rights)
+		if err != nil {
+			if isHistoryNeed(err) || errors.Is(err, ledger.ErrUnsupportedToolRights) || ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+				return commandMatch{}, nil, err
+			}
+			return commandMatch{}, nil, inconsistent(c.First, "invalid tool rights transition")
 		}
 	}
 	var privateNext map[scopeKey]*scopeState
@@ -743,6 +759,9 @@ func (s *Service) stageCommitLocked(ctx context.Context, reads *historyReadSet, 
 		if scoped != nil {
 			s.p.installScoped(scopedNext)
 		}
+		if rights != nil {
+			s.p.installToolRights(rights, rightsNext)
+		}
 		if review != nil {
 			s.p.installReview(reviewNext)
 		}
@@ -817,6 +836,7 @@ type commandMatch struct {
 	validation   *validationGroup
 	midturn      *midTurnGroup
 	promotion    *promotionGroup
+	rights       *toolRightsGroup
 }
 
 func (s *Service) findCommand(ctx context.Context, reads *historyReadSet, id uuid.UUID, after, through uint64) (commandMatch, error) {
@@ -929,7 +949,11 @@ func (s *Service) commandFromCommit(ctx context.Context, reads *historyReadSet, 
 		if err != nil {
 			return commandMatch{}, err
 		}
-		match := commandMatch{found: true, command: cmd, group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation, midturn: midturn, promotion: promotion}
+		rights, err := decodeToolRightsFamily(draftsOf(c), c.First)
+		if err != nil {
+			return commandMatch{}, err
+		}
+		match := commandMatch{found: true, command: cmd, group: g, scoped: scoped, review: review, paid: paid, registration: registration, loop: loop, continuation: continuation, eligibility: eligibility, service: service, launcher: launcher, validation: validation, midturn: midturn, promotion: promotion, rights: rights}
 		if s.deps.beforeHistoryFill != nil {
 			s.deps.beforeHistoryFill(historyKey{kind: historyCommand, id: id})
 		}
