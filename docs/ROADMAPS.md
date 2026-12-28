@@ -203,7 +203,7 @@ The owner adopted release tiers (D182) and settled their open questions (D184, D
 
 **Sorting rules.**
 - **Release 1** holds only what is needed to run real work on one of the owner's repositories, to see what happened, or to troubleshoot it.
-- **Release 2** holds what makes daily use easier once Release 1 works: collaboration between agents, a desktop view, skills, recipes, moving a context to another provider.
+- **Release 2** holds what makes daily use easier once Release 1 works: collaboration between agents, a desktop view, skills, recipes, moving a context to another provider, and agents that read the web, work in ordinary folders, run commands, use online services and continue through a task list (D206).
 - **Release 3** holds the experimental layers, each behind its own go/no-go once use of Releases 1 and 2 shows whether persistent agents pay off.
 - **On trigger** holds scale, performance, hardening and qualification work. Each ticket names the symptom that schedules it and, where one exists, a cheaper first response.
 - **Park** holds research with no near-term use: the design stays and nothing is built.
@@ -211,7 +211,7 @@ The owner adopted release tiers (D182) and settled their open questions (D184, D
 
 **Release 1, the usable core on Windows and the terminal:** 91 (done), 17 (done), 18 (done), 20 (done), 30 (done), 31 (done), 150 (done), 151 (done), 152 (done), 155 (done) and 156 (done). Its exit test runs on one of the owner's repositories: set up a colony, add two agents, give each a task, close the terminal and reattach, land one passing change, see a failing change refused with its output, read the spend, recover from a killed host and from a provider outage, and explain one refusal from the terminal alone. Real work on his repositories starts when it passes (D182, amending D52): the owner runs the exit test, and his recorded pass ends the testing-only rule. **Passed:** he ran it on 2026-12-23, on a copy of one repository with a small unittest check added, and recorded the pass on 2026-12-26 (D204). Release 1 and 2 gates use his declared workload: about five agents, at most three paid model exchanges at once, one or two repositories. D78's 12- and 20-agent scenarios are Release 3's target (D185).
 
-**Release 2, collaboration and comfort,** scheduled from what Release 1 use shows: 19, 25, 26, 27, 34, 36, 39, 54, 55, 93, 158 and 159. Tickets 158, plain terminal messages, and 159, landing with one command, went first and are done (2026-12-27); 54 waited for 158 only and no longer waits (D205). The owner reviews the harness himself after Release 2, in place of the usefulness trial (D184).
+**Release 2, collaboration and comfort,** scheduled from what Release 1 use shows: 19, 25, 26, 27, 34, 36, 39, 54, 55, 93 and 158 to 166. Tickets 158, plain terminal messages, and 159, landing with one command, went first and are done (2026-12-27); 54 waited for 158 only and no longer waits (D205). Tickets 160 to 166 widen what agents can do, each right given agent by agent, and go next: 160 and 166 can start, 161 and 163 follow 160, and 162, 164 and 165 follow those (D206). The owner reviews the harness himself after Release 2, in place of the usefulness trial (D184).
 
 **Release 3, each layer behind its own go/no-go:**
 - the teams layer (teams, leaders, succession and workflows): 29, 32, 33, 35, 92, 94, 95, 97–102, 104–106, 130–135 and 153;

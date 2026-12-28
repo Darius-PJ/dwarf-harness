@@ -52,3 +52,5 @@ Canonical sections (resolved through the parent specification’s reading map):
 ## Comments
 
 2026-11-27 — Published by the owner's decision, split from ticket [27](27-use-the-complete-role-graph-and-communal-boards-without-context-leakage.md). The release tiers keep one shared board and owner-set message routes in Release 2 and move the Corps, Grand and Diplomat role matrix to Release 3's teams layer (D182), and he approved its publication (D186). Its criteria are ticket 27's role-matrix, Diplomat, Corps-board, role-drill, membership and notification criteria as published on 2026-10-06. Release tier: Release 3, teams layer. This grants no implementation, contract-freeze or release approval; the start and authority gates above stand.
+
+2026-12-28 — Consolidation cross-link: Ticket [166](166-let-an-agent-work-through-its-task-list-without-a-message-per-task.md) lets an agent continue through the tasks assigned to it, whoever assigned them, so tasks from an Orchestrator use it once this ticket's role exists. It adds no blocker or criterion to this ticket.
