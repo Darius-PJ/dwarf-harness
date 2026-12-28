@@ -4,11 +4,14 @@
 // outlives Read. The caller must recheck authority before disclosing the page.
 // A request already sent cannot be recalled.
 //
+// Exchange makes a single authenticated HTTPS request on the same verified
+// connection path. The caller owns the exact endpoint and protocol headers.
+//
 // Only an exact listing can reach a nonpublic literal or localhost (127.0.0.1).
 // Every other name, even an exact listing, must have only public answers. One
 // absolute lookup selects one numeric peer; there is no fallback, proxy, cookie
-// jar, credential, connection reuse or automatic redirect. The response must
-// be uncompressed text.
+// jar, connection reuse or automatic redirect. Read never sends credentials
+// and requires uncompressed text.
 //
 // Certificate verification must not contact an address named by a certificate.
 // On Windows we reject cross-certificate distribution points before calling
