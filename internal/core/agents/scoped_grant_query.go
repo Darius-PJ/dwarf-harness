@@ -7,6 +7,7 @@ import (
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/webread"
 )
 
 // Loop settings are immutable after enablement. Disabled contexts still
@@ -53,6 +54,23 @@ func (s *Service) changeCoverage(g *toolRightsGroup) ToolRightsCoverage {
 func (s *Service) toolRightsResult(result *ToolRightsResult, g *toolRightsGroup) {
 	result.Receipt, result.Sequence = g.receipt, g.first+2
 	result.ColonyUpgraded = g.first == s.p.firstColonyUpgrade
+	if g.receipt.Submission.Right == "web" {
+		result.ColonyUpgraded = g.first == s.p.firstWebUpgrade
+		if !result.Replayed {
+			for _, grant := range s.p.grants {
+				p := grant.agentGrant
+				if p == nil || p.Grantee.AgentID != g.origin.AgentID || grant.revoked || !grant.rules().holds("web.read") {
+					continue
+				}
+				switch p.Region.Access {
+				case "site":
+					result.SitesLeft++
+				case "all_public":
+					result.AllPublicHeld = true
+				}
+			}
+		}
+	}
 	if folder := g.receipt.Submission.Folder; folder.FolderID != (uuid.UUID{}) {
 		result.ColonyUpgraded = g.first == s.p.firstFolderUpgrade
 		result.Folder = folder
@@ -177,7 +195,7 @@ func (s *Service) toolRightsAgent(ctx context.Context, reads *historyReadSet, id
 		}
 		leaf := chain[0]
 		other := heldBundle(chain, leaf.operations)
-		for _, right := range []string{"read", "change", "checks", "tasks", "finish", "folder_read", "folder_change"} {
+		for _, right := range []string{"read", "change", "checks", "tasks", "finish", "folder_read", "folder_change", "web"} {
 			kind, bundle, _ := ledger.ToolRightsBundle(right)
 			if grant.agentGrant != nil && leaf.region.Kind != kind {
 				continue
@@ -190,6 +208,10 @@ func (s *Service) toolRightsAgent(ctx context.Context, reads *historyReadSet, id
 			row := ToolRightRow{GrantID: grantID, Right: right, Operations: ops}
 			if grant.agentGrant != nil {
 				row.AgentWide, row.WorkspaceID = true, leaf.region.WorkspaceID
+				if leaf.region.Access == "site" {
+					row.Site = webread.SiteText(leaf.region.Origin)
+				}
+				row.AllPublic = leaf.region.Access == "all_public"
 				row.Folder = leaf.region.Folder
 				row.FolderName = labels[row.Folder.FolderID]
 				view.Rights = append(view.Rights, row)

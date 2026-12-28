@@ -146,10 +146,12 @@ func (s *Service) InspectionFolderNotice(ctx context.Context, sequence, through 
 	if err != nil || len(events) == 0 {
 		return nil
 	}
-	notice := s.folderNotice(ctx, events[0], uint64(through))
-	if notice == nil {
+	s.toolNotice(ctx, &events[0], uint64(through))
+	folder, ok := events[0].Data.(session.FolderNotice)
+	if !ok {
 		return nil
 	}
+	notice := &folder
 	notice.FolderPath = ""
 	raw, err := json.Marshal(notice)
 	if err != nil || s.InspectionVeto(inspection.JSON, raw) != inspection.Clean {

@@ -217,29 +217,38 @@ type TaskPage struct {
 	ThroughSequence uint64
 }
 
-// The host resolves project names. Core resolves a folder only on give.
-// Omission on take means every project or folder for the selected right.
+// The host resolves project names. Core parses sites on give and take and
+// resolves a folder only on give. An omitted selector takes the whole right.
 type ToolRightsChange struct {
 	CommandID            uuid.UUID
 	Agent, Action, Right string
 	WorkspaceID          uuid.UUID
 	FolderPath           string
+	Web                  *ToolWebSelector
+	AllWebsitesConfirmed bool
+}
+
+type ToolWebSelector struct {
+	Site string
+	All  bool
 }
 
 type ToolRightsOutcome string
 
 const (
-	ToolsGiven              ToolRightsOutcome = "given"
-	ToolsTaken              ToolRightsOutcome = "taken"
-	ToolsAlreadyHeld        ToolRightsOutcome = "already_held"
-	ToolsNotHeld            ToolRightsOutcome = "not_held"
-	ToolsAgentUnknown       ToolRightsOutcome = "agent_unknown"
-	ToolsProjectUnknown     ToolRightsOutcome = "project_unknown"
-	ToolsGrantSpansProjects ToolRightsOutcome = "grant_spans_projects"
-	ToolsGrantLimit         ToolRightsOutcome = "grant_limit"
-	ToolsTooManyGrants      ToolRightsOutcome = "too_many_grants"
-	ToolsFolderPathInvalid  ToolRightsOutcome = "folder_path_invalid"
-	ToolsFolderNotAllowed   ToolRightsOutcome = "folder_not_allowed"
+	ToolsGiven                ToolRightsOutcome = "given"
+	ToolsTaken                ToolRightsOutcome = "taken"
+	ToolsAlreadyHeld          ToolRightsOutcome = "already_held"
+	ToolsNotHeld              ToolRightsOutcome = "not_held"
+	ToolsAgentUnknown         ToolRightsOutcome = "agent_unknown"
+	ToolsProjectUnknown       ToolRightsOutcome = "project_unknown"
+	ToolsGrantSpansProjects   ToolRightsOutcome = "grant_spans_projects"
+	ToolsGrantLimit           ToolRightsOutcome = "grant_limit"
+	ToolsTooManyGrants        ToolRightsOutcome = "too_many_grants"
+	ToolsFolderPathInvalid    ToolRightsOutcome = "folder_path_invalid"
+	ToolsFolderNotAllowed     ToolRightsOutcome = "folder_not_allowed"
+	ToolsSiteInvalid          ToolRightsOutcome = "site_invalid"
+	ToolsConfirmationRequired ToolRightsOutcome = "confirmation_required"
 )
 
 type ToolRightsContext struct {
@@ -264,6 +273,9 @@ type ToolRightsResult struct {
 	Folder               ledger.ToolRightsFolder
 	FolderName           string
 	FolderReason         string // protected or unsupported for folder_not_allowed
+	Site, SuggestedSite  string
+	AllPublicHeld        bool
+	SitesLeft            int
 	Receipt              ledger.RuntimeToolRightsReceipt
 	Sequence             uint64
 	ColonyUpgraded       bool
@@ -306,6 +318,8 @@ type ToolRightRow struct {
 	AgentWide, Derived                                       bool
 	Folder                                                   ledger.ToolRightsFolder
 	FolderName                                               string
+	Site                                                     string
+	AllPublic                                                bool
 	ToolRightsCoverage
 }
 

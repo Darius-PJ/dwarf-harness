@@ -13,18 +13,21 @@ import (
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/webread"
 )
 
 // modelToolCorrection contains static schema vocabulary, or declared names
 // selected under the workspace's current full-root read authority. Allowed
 // never carries model input or another workspace's names.
 // Folder holds a closed cause and at most the caller's relative path.
+// Web carries only a closed cause, canonical site and optional HTTP status.
 // Renderable distinguishes a schema error from arguments unsafe to replay.
 type modelToolCorrection struct {
 	Code       string         `json:"code"`
 	Field      string         `json:"field,omitempty"`
 	Allowed    string         `json:"allowed,omitempty"`
 	Folder     *folderFailure `json:"folder,omitempty"`
+	Web        *webFailure    `json:"web,omitempty"`
 	Renderable bool           `json:"-"`
 }
 
@@ -49,6 +52,8 @@ type modelToolInvocation struct {
 	Arguments       json.RawMessage  `json:"arguments"`
 	Bytes           json.RawMessage  `json:"-"`
 	SHA256          ledger.Digest    `json:"-"`
+	webAddress      webread.Address
+	webStart        int
 }
 
 // normalizeModelTool establishes syntax and meaning only. Core must still
@@ -99,7 +104,17 @@ func normalizeModelTool(name string, raw []byte, origin ledger.Binding, maxArgum
 		return out, correction
 	}
 	target := modelTarget(leaf.target, concrete, origin)
-	out = modelToolInvocation{Schema: 1, ToolName: name, OperationSchema: 1, Operation: leaf.operation, Target: target, Arguments: modelCanonical(schema, args)}
+	if leaf.operation == "web.read" {
+		address, ok := webread.Parse(args["url"].(string))
+		if !ok {
+			return out, modelCorrection("url", "absolute HTTP or HTTPS page address", true)
+		}
+		args["url"] = address.Full()
+		start, _ := args["start"].(int64)
+		out.webAddress, out.webStart = address, int(start)
+	}
+	out.Schema, out.ToolName, out.OperationSchema, out.Operation = 1, name, 1, leaf.operation
+	out.Target, out.Arguments = target, modelCanonical(schema, args)
 	// Resource.MarshalJSON checks the frozen target grammar before hashing.
 	if target != nil {
 		if _, err := target.MarshalJSON(); err != nil {

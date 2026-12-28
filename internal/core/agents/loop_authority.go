@@ -12,6 +12,9 @@ import (
 )
 
 func (s *Service) loopPassiveAuthority(ctx context.Context, reads *historyReadSet, origin ledger.Origin, start ledger.RuntimeToolStarted, through uint64) error {
+	if start.Operation == "web.read" {
+		return s.authorizeWeb(ctx, reads, origin, start.GrantID, nil, through)
+	}
 	if start.Operation == "folder.read" || start.Operation == "folder.search" {
 		// The passive record carries the selected grant, not a resource.
 		// Only the producer has the request and checks its ID against this grant.

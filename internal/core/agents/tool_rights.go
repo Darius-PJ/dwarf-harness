@@ -75,7 +75,7 @@ func decodeToolRightsFamily(d []ledger.Draft, first uint64) (*toolRightsGroup, e
 	sub := receipt.Submission
 	if p := g.issue; p != nil {
 		kind, operations, _ := ledger.ToolRightsBundle(sub.Right)
-		if sub.Action != "give" || p.AuthorityVersion != receipt.AuthorityVersion || p.Grantee.AgentID != sub.AgentID || p.Region.Kind != kind || p.Region.WorkspaceID != sub.WorkspaceID || p.Region.Folder != sub.Folder || !slices.Equal(p.Operations, operations) {
+		if sub.Action != "give" || p.AuthorityVersion != receipt.AuthorityVersion || p.Grantee.AgentID != sub.AgentID || p.Region != toolRegion(kind, sub) || !slices.Equal(p.Operations, operations) {
 			return bad("tool rights give")
 		}
 	} else if sub.Action != "take" || g.take.AuthorityVersion != receipt.AuthorityVersion || g.take.AgentID != sub.AgentID {
@@ -153,6 +153,9 @@ func (p *projection) installToolRights(g *toolRightsGroup, next []grantState) {
 	p.noteColonyUpgrade(g.first)
 	p.authority = g.receipt.AuthorityVersion
 	if g.issue != nil {
+		if g.issue.Region.Kind == "web" && p.firstWebUpgrade == 0 {
+			p.firstWebUpgrade = g.first
+		}
 		if folder := g.issue.Region.Folder; folder.FolderID != (uuid.UUID{}) {
 			p.folders[folder.FolderID] = folder
 			if p.firstFolderUpgrade == 0 {
@@ -220,17 +223,21 @@ func heldBundle(chain []grantRules, bundle []string) []string {
 	return held
 }
 
+func toolRegion(kind string, sub ledger.ToolRightsSubmission) ledger.ToolRightsRegion {
+	return ledger.ToolRightsRegion{Kind: kind, WorkspaceID: sub.WorkspaceID, ToolRightsWeb: sub.Web, Folder: sub.Folder}
+}
+
 // toolRightsEffect selects the complete mask before building a single
 // commit. Refusals and already-satisfied requests never claim a command ID.
 func (s *Service) toolRightsEffect(ctx context.Context, reads *historyReadSet, origin ledger.Origin, sub ledger.ToolRightsSubmission, grantID uuid.UUID) (paidEncoding, ToolRightsOutcome, error) {
 	kind, bundle, _ := ledger.ToolRightsBundle(sub.Right)
-	region := ledger.ToolRightsRegion{Kind: kind, WorkspaceID: sub.WorkspaceID, Folder: sub.Folder}
+	region := toolRegion(kind, sub)
 	var masks []ledger.ToolRightsMask
 	for id, grant := range s.p.grants {
 		if grant.grantee().AgentID != sub.AgentID || grant.revoked {
 			continue
 		}
-		if sub.Action == "give" && (grant.agentGrant == nil || grant.agentGrant.Region != region) {
+		if (sub.Action == "give" || sub.Web.Access != "") && (grant.agentGrant == nil || grant.agentGrant.Region != region) {
 			continue
 		}
 		chain, err := s.toolRightsChain(ctx, reads, origin, grant, s.p.through)
@@ -344,12 +351,22 @@ func (s *Service) ChangeToolRights(ctx context.Context, request ToolRightsChange
 			}
 			result.AgentID, result.AgentName = origin.AgentID, s.p.agents[origin.AgentID].directory
 			sub := ledger.ToolRightsSubmission{Schema: 15, Actor: "owner", AgentID: origin.AgentID, Action: request.Action, Right: request.Right, WorkspaceID: request.WorkspaceID}
+			if err := selectWeb(request, &sub, &result); err != nil || result.Outcome != "" {
+				if match.found {
+					return ErrCommandMismatch
+				}
+				return err
+			}
 			if match.found {
 				if match.rights == nil || !sameToolRequest(match.rights.receipt.Submission, sub, request.FolderPath) {
 					return ErrCommandMismatch
 				}
 				result.Replayed = true
 				s.toolRightsResult(&result, match.rights)
+				return nil
+			}
+			if sub.Action == "give" && sub.Web.Access == "all_public" && !request.AllWebsitesConfirmed {
+				result.Outcome = ToolsConfirmationRequired
 				return nil
 			}
 			kind, _, _ := ledger.ToolRightsBundle(sub.Right)

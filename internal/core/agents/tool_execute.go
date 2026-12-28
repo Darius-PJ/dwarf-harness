@@ -12,6 +12,7 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/providers"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/webread"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/workspace"
 )
 
@@ -53,6 +54,16 @@ func (r *loopRuntime) passiveGrant(t *loopTurn, inv *loopInvocation) (uuid.UUID,
 	return grant, err
 }
 func (r *loopRuntime) toolAuthority(t *loopTurn, inv *loopInvocation) error {
+	if inv.normalized.Operation == "web.read" {
+		site := inv.normalized.webAddress.Site()
+		grant, err := r.service.webGrant(t.ctx, t.origin, site)
+		if errors.Is(err, errWebUnlisted) {
+			inv.correction = webCorrection(&webread.Failure{Cause: webread.SiteUnlisted, Site: site})
+			return ErrDenied
+		}
+		inv.grant = grant
+		return err
+	}
 	if inv.normalized.Operation == "checks.run" {
 		return r.service.midTurnToolAuthority(t, inv)
 	}
@@ -100,7 +111,7 @@ func (r *loopRuntime) tool(t *loopTurn) error {
 		return r.deliverTool(t, inv)
 	}
 	denied := false
-	if inv.correction != nil && (inv.correction.Code == "unrecognized" || inv.name == "tools_invoke_v1" && inv.correction.Field == "tool_path") {
+	if inv.correction != nil && (inv.correction.Web != nil || inv.correction.Code == "unrecognized" || inv.name == "tools_invoke_v1" && inv.correction.Field == "tool_path") {
 		denied = true
 	}
 	for inv.started == nil {
@@ -168,7 +179,7 @@ func (r *loopRuntime) tool(t *loopTurn) error {
 		}
 		start := ledger.RuntimeToolStarted{ToolID: inv.id, ParentTurnID: t.id, AttemptID: inv.attempt, ProviderCallID: inv.callID, ToolName: name, ToolSchema: 1, RequestObject: ref, RequestSHA256: ref.SHA256, Operation: operation, Target: target, GrantID: grant, EffectCommandID: effect}
 		g, err := r.service.commitLoop(t.ctx, uuid.NewV7(), ledger.LoopSubmission{Schema: 6, Actor: "agent", Origin: t.origin, TurnID: t.id, Operation: "tool.begin", Arguments: ledger.LoopToolBeginArguments(start)}, nil)
-		if !denied && inv.folder.FolderID != (uuid.UUID{}) && errors.Is(err, ErrDenied) {
+		if !denied && (inv.folder.FolderID != (uuid.UUID{}) || operation == "web.read") && errors.Is(err, ErrDenied) {
 			// The grant was taken between selection and the start's commit.
 			// Only the unrecognized form may now be recorded.
 			denied = true
@@ -196,6 +207,9 @@ func (r *loopRuntime) tool(t *loopTurn) error {
 	var correction *modelToolCorrection
 	if denied {
 		outcome, correction = "denied", &modelToolCorrection{Code: "denied"}
+		if inv.correction != nil && inv.correction.Web != nil {
+			correction = inv.correction
+		}
 	} else if inv.correction != nil {
 		outcome, correction = "invalid_argument", inv.correction
 	} else {
@@ -211,6 +225,8 @@ func (r *loopRuntime) tool(t *loopTurn) error {
 			}
 			if inv.normalized.Operation == "checks.run" {
 				data, receipt, err = r.checks(t, inv)
+			} else if inv.normalized.Operation == "web.read" {
+				data, correction, err = r.readWeb(t, inv)
 			} else if isFolderChange(inv.normalized.Operation) {
 				data, receipt, correction, err = r.changeFolder(t, inv)
 				if errors.Is(err, ErrRecoveryPending) {
@@ -261,7 +277,7 @@ func (r *loopRuntime) tool(t *loopTurn) error {
 		data, receipt, outcome, correction = inv.executed.data, inv.executed.receipt, inv.executed.outcome, inv.executed.correction
 		// Native effects and reads already checked their own authority. This
 		// final gate also covers unlocked result formatting/catalogue disclosure.
-		if outcome == "ok" || correction != nil && correction.Folder != nil {
+		if outcome == "ok" || correction != nil && (correction.Folder != nil || correction.Web != nil) {
 			if e := r.recheckTool(t, inv); e != nil {
 				data = nil
 				outcome, correction = "denied", &modelToolCorrection{Code: "denied"}
@@ -341,6 +357,9 @@ func (r *loopRuntime) recheckTool(t *loopTurn, inv *loopInvocation) error {
 
 func (r *loopRuntime) toolResultAuthority(ctx context.Context, t *loopTurn, inv *loopInvocation) error {
 	s := r.service
+	if inv.normalized.Operation == "web.read" {
+		return s.webDisclosure(ctx, t, inv)
+	}
 	if inv.normalized.Operation == "checks.run" {
 		bound := submissionIDs{t.origin.AgentID, t.origin.SessionID, t.origin.ContextID}
 		release, err := s.acquireScope(ctx, keyFor(bound, "context"))
@@ -424,7 +443,7 @@ func (r *loopRuntime) recordToolResult(t *loopTurn, inv *loopInvocation, outcome
 	if correction != nil {
 		fixed.Error.Code = correction.Code
 	}
-	if correction != nil && correction.Folder == nil && correction.Field == "" && correction.Allowed == "" && loopMetadata(fixed) {
+	if correction != nil && correction.Folder == nil && correction.Web == nil && correction.Field == "" && correction.Allowed == "" && loopMetadata(fixed) {
 		raw = modelJSON(fixed)
 		ref, err = r.service.publishLoopMetadata(context.Background(), t.origin, t.credential, fixed)
 	} else {
@@ -444,7 +463,9 @@ func (r *loopRuntime) recordToolResult(t *loopTurn, inv *loopInvocation, outcome
 	if err != nil {
 		return nil, err
 	}
-	if correction == nil && outcome == "ok" || correction != nil && (correction.Folder != nil || correction.Allowed != "" && inv.normalized.Operation == "checks.run") {
+	if correction == nil && outcome == "ok" || correction != nil && (correction.Folder != nil ||
+		correction.Web != nil && inv.started.start.Operation == "web.read" ||
+		correction.Allowed != "" && inv.normalized.Operation == "checks.run") {
 		if e := r.toolResultAuthority(context.Background(), t, inv); e != nil {
 			outcome = "denied"
 			fixed := loopRefusal{Schema: 1, ToolID: id, Status: "error", Error: loopFixedError{Code: outcome}}

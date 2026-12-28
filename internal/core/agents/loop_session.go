@@ -12,6 +12,7 @@ import (
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/webread"
 )
 
 type loopSession struct {
@@ -522,19 +523,66 @@ func (v *loopSession) cancelTurn(ctx context.Context, reads *historyReadSet, ids
 	return session.CommandResult{CommandID: command, Outcome: outcome, TurnID: id, ReceiptSequence: receipt.Sequence, EffectSequence: receipt.EffectSequence, Data: receipt}, nil
 }
 
-// Keep the generic line when an object is unavailable. Neither a current
-// grant nor today's contents of the given folder are evidence of a past call.
-func (s *Service) folderNotice(ctx context.Context, event session.Event, through uint64) *session.FolderNotice {
+// Project only durable evidence. If an object is unavailable keep the generic
+// line; neither today's grants nor the contents of a site or folder tell us
+// what happened during the call.
+func (s *Service) toolNotice(ctx context.Context, event *session.Event, through uint64) {
 	result := event.Data.(ledger.RuntimeToolResult)
 	record, found, err := s.sourceRecord(ctx, nil, result.StartedSequence, through)
 	if err != nil || !found || record.Type != ledger.TypeRuntimeToolStarted {
-		return nil
+		return
 	}
 	start, err := ledger.DecodeRuntimeToolStarted(record.Payload)
-	if err != nil || start.ToolID != result.ToolID || !strings.HasPrefix(start.Operation, "folder.") {
-		return nil
+	if err != nil || start.ToolID != result.ToolID {
+		return
 	}
 	origin := ledger.Origin{AgentID: event.AgentID, SessionID: event.ExecutionSessionID, ContextID: event.ContextID}
+	if strings.HasPrefix(start.Operation, "folder.") {
+		if notice := s.folderNotice(ctx, origin, start, result, through); notice != nil {
+			event.Type, event.Data = "folder.finished", *notice
+		}
+	} else if result.Outcome != "ok" && (start.Operation == "web.read" || start.Operation == "unrecognized") {
+		if notice := s.webNotice(ctx, origin, start, result); notice != nil {
+			event.Type, event.Data = "web.refused", *notice
+		}
+	}
+}
+
+func (s *Service) webNotice(ctx context.Context, origin ledger.Origin, start ledger.RuntimeToolStarted, result ledger.RuntimeToolResult) *session.WebNotice {
+	raw, err := s.readLoopObject(ctx, origin, result.ResultObject)
+	var output loopToolEnvelope
+	if err != nil || decodeLoopJSON(raw, &output) != nil || output.Schema != 1 || output.ToolID != start.ToolID ||
+		output.Status != "error" || output.Data != nil || output.Error == nil || output.Error.Code != result.Outcome {
+		return nil
+	}
+	notice := &session.WebNotice{ToolID: start.ToolID, Outcome: result.Outcome}
+	failure := output.Error.Web
+	if failure == nil {
+		if start.Operation != "web.read" || output.Error.Field != "" || output.Error.Allowed != "" || output.Error.Folder != nil {
+			return nil
+		}
+		switch result.Outcome {
+		case "denied":
+			notice.Cause.Code = "web_right_taken"
+		case "unavailable":
+			notice.Cause.Code = "web_stopped"
+		default:
+			return nil
+		}
+		return notice
+	}
+	site, ok := webread.ParseSite(failure.Site)
+	if !ok || webread.SiteText(site) != failure.Site || webOutcome(failure.Cause) != result.Outcome ||
+		(start.Operation == "unrecognized") != (failure.Cause == webread.SiteUnlisted) ||
+		(failure.Cause == webread.HTTPStatus) != (failure.HTTPStatus != nil) ||
+		failure.HTTPStatus != nil && (*failure.HTTPStatus < 0 || *failure.HTTPStatus > 999) {
+		return nil
+	}
+	notice.Cause = session.WebCause{Code: failure.Cause, Site: failure.Site, HTTPStatus: failure.HTTPStatus}
+	return notice
+}
+
+func (s *Service) folderNotice(ctx context.Context, origin ledger.Origin, start ledger.RuntimeToolStarted, result ledger.RuntimeToolResult, through uint64) *session.FolderNotice {
 	raw, err := s.readLoopObject(ctx, origin, start.RequestObject)
 	var request modelToolInvocation
 	var args folderFileArgs
@@ -606,7 +654,7 @@ func (v *loopSession) Since(ctx context.Context, cursor uint64, limit int) (sess
 		s.mu.Unlock()
 		return session.EventPage{}, err
 	}
-	through, firstFolder := s.p.through, s.p.firstFolderUpgrade
+	through, firstFolder, firstWeb := s.p.through, s.p.firstFolderUpgrade, s.p.firstWebUpgrade
 	ids, err := s.bindingLocked(Binding{v.ids.agent, v.ids.context}, false)
 	s.mu.Unlock()
 	if err != nil || ids.session != v.ids.session {
@@ -659,10 +707,9 @@ func (v *loopSession) Since(ctx context.Context, cursor uint64, limit int) (sess
 			if err != nil {
 				return err
 			}
-			if record.Type == ledger.TypeRuntimeToolResult && firstFolder != 0 && record.Seq > firstFolder {
-				if notice := s.folderNotice(ctx, events[0], through); notice != nil {
-					events[0].Type, events[0].Data = "folder.finished", *notice
-				}
+			if record.Type == ledger.TypeRuntimeToolResult && (firstFolder != 0 && record.Seq > firstFolder ||
+				firstWeb != 0 && record.Seq > firstWeb && events[0].Data.(ledger.RuntimeToolResult).Outcome != "ok") {
+				s.toolNotice(ctx, &events[0], through)
 			}
 			next = append(next, events...)
 		}

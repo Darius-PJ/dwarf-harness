@@ -43,6 +43,19 @@ type FolderNotice struct {
 	Created    bool      `json:"created,omitempty"`
 }
 
+// WebNotice carries a refusal, never a page address, query or response text.
+type WebNotice struct {
+	ToolID  uuid.UUID `json:"tool_id"`
+	Outcome string    `json:"outcome"`
+	Cause   WebCause  `json:"cause"`
+}
+
+type WebCause struct {
+	Code       string `json:"code"`
+	Site       string `json:"site,omitempty"`
+	HTTPStatus *int   `json:"http_status,omitempty"`
+}
+
 // ChecksCause contains only Core-selected tokens and validated identities;
 // diagnostic output and native errors never enter the owner notice channel.
 type ChecksCause struct {

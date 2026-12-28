@@ -77,7 +77,7 @@ func (s *Service) authorize(ctx context.Context, reads *historyReadSet, origin l
 	if err != nil {
 		return nil, err
 	}
-	if len(targets) == 0 || chain[0].region.Kind == "folder" {
+	if len(targets) == 0 || chain[0].region.Kind == "folder" || chain[0].region.Kind == "web" {
 		return nil, ErrDenied
 	}
 	request := authorityRequest{grant: grant, origin: bindingOf(origin), operation: operation, dataClass: resourceClass(targets[0].Kind), targets: targets, recipients: recipients, bytes: size, task: chain[0].task}
@@ -115,6 +115,26 @@ func (s *Service) authorizeFolder(ctx context.Context, reads *historyReadSet, or
 		return ErrDenied
 	}
 	return s.checkBoundTask(ctx, reads, origin, through)
+}
+
+// Replay checks the recorded grant only. Producers additionally check the
+// parsed origin, with locality established outside every Core lock.
+func (s *Service) authorizeWeb(ctx context.Context, reads *historyReadSet, origin ledger.Origin, grant uuid.UUID, site *webSiteCheck, through uint64) error {
+	chain, err := s.currentChain(ctx, reads, origin, grant, through)
+	if err != nil {
+		return err
+	}
+	region := chain[0].region
+	if region.Kind != "web" || !chainHolds(chain, "web.read") {
+		return ErrDenied
+	}
+	if err := s.checkBoundTask(ctx, reads, origin, through); err != nil {
+		return err
+	}
+	if site == nil || region.Access == "site" && region.Origin == site.origin || region.Access == "all_public" && !site.local {
+		return nil
+	}
+	return errWebUnlisted
 }
 
 func chainScopes(origin ledger.Origin, chain []grantRules) ([]ledger.ScopeKey, error) {

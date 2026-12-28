@@ -145,6 +145,10 @@ func TestContinuationCrashChild(t *testing.T) {
 			t.Fatal("kill barrier unexpectedly released")
 		})
 	}
+	if site, ok := strings.CutPrefix(boundary, "web_read:"); ok {
+		webCrashChild(t, site, func(child *turnFixture, id uuid.UUID) { f, turn = child, id; barrier() })
+		return
+	}
 	if boundary == "local_claim" || boundary == "local_effect" {
 		continuationLocalCrashChild(t, boundary, func(local *turnFixture, id uuid.UUID) { f, turn = local, id; barrier() })
 		return

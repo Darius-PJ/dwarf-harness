@@ -381,7 +381,7 @@
 //
 // ChangeToolRights gives an owner root to all current and future contexts
 // of one registered agent. It covers the caller's own workspace, currently
-// assigned task or a given folder. The root cannot delegate and adds no ceiling of
+// assigned task, a given folder or websites. The root cannot delegate and adds no ceiling of
 // its own. Taking a right masks operations by grant ID through every chain;
 // it changes neither the issued definition nor prior usage or reservations.
 // It affects subsequent calls, dispatch and disclosure, including in a
@@ -391,6 +391,13 @@
 // vocabulary also stops replay, with the effect judged before its receipt.
 // ListToolRights reports current holdings and optional command presence
 // at a single prefix, not readiness to run.
+//
+// A web grant covers one exact origin or, after confirmation, all public
+// websites. A passive GET uses no local units and holds no Core lock during
+// network I/O. Core checks authority before start, at each hop and before
+// disclosure. The result marks the website's text as untrusted. A request
+// already sent cannot be recalled; an interrupted read is never retried.
+// HTML is not yet supported and is refused as web_not_text.
 //
 // An ordinary folder is identified by its resolved path, volume and file ID.
 // The folder table outlives grants. Takes match recorded paths without opening
@@ -1501,7 +1508,8 @@
 // and tools_invoke_v1 are offered together when any operation in the closed
 // catalogue is held. No tools means no tool choice. The offer stays fixed
 // for the turn; it neither grants authority nor constrains later grants.
-// For agent-wide workspace rights only, the matching descriptions name the
+// The web description lists exact sites in byte order and any public access.
+// For agent-wide workspace rights, the matching descriptions name the
 // registered folders and workspace IDs in ID order. The provider gets no
 // parent paths, even for duplicate names. Missing registrations are omitted.
 // Each description has a conservative 1,024-byte bound; a count replaces
@@ -1509,7 +1517,8 @@
 //
 // Every call is normalized first: a renderable correction is a static result
 // using one tool count and no model call, while unrenderable arguments stop
-// the turn. The authorizing chain is the byte-smallest qualifying current leaf;
+// the turn. The authorizing chain is the byte-smallest qualifying current leaf
+// (an exact web grant takes precedence over all public websites);
 // it is rechecked after unlocked work and immediately before disclosure, so a
 // revoked chain yields the fixed denied result even after its native effect
 // committed. Unknown or inaccessible operations and targets, and passive

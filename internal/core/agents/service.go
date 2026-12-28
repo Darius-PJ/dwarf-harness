@@ -96,6 +96,7 @@ type projection struct {
 	authority            int64
 	firstColonyUpgrade   uint64
 	firstFolderUpgrade   uint64
+	firstWebUpgrade      uint64
 	folders              map[uuid.UUID]ledger.ToolRightsFolder // Lifetime identities, independent of live grants.
 	grants               map[uuid.UUID]grantState
 	tasks                map[uuid.UUID]scopedTaskState

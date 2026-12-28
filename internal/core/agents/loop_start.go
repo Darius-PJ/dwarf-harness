@@ -16,6 +16,7 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/providers"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/webread"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/workspace"
 )
 
@@ -498,7 +499,9 @@ func (s *Service) offerTools(ctx context.Context, ids submissionIDs, ws *workspa
 	var given map[uuid.UUID]map[string]bool
 	var folders map[uuid.UUID]map[string]bool
 	var labels map[uuid.UUID]string
+	var web webOffer
 	held, err := queryHistory(ctx, s, &ids, func(reads *historyReadSet) (map[string]bool, error) {
+		web = webOffer{}
 		given = make(map[uuid.UUID]map[string]bool)
 		folders = make(map[uuid.UUID]map[string]bool)
 		origin := originOf(ids)
@@ -518,6 +521,14 @@ func (s *Service) offerTools(ctx context.Context, ids submissionIDs, ws *workspa
 					continue
 				}
 				held[op] = true
+				if leaf.region.Kind == "web" {
+					if leaf.region.Access == "all_public" {
+						web.allPublic = true
+					} else {
+						web.sites = append(web.sites, webread.SiteText(leaf.region.Origin))
+					}
+					continue
+				}
 				dest, id := given, leaf.region.WorkspaceID
 				if leaf.region.Kind == "folder" {
 					dest, id = folders, leaf.region.Folder.FolderID
@@ -566,7 +577,9 @@ func (s *Service) offerTools(ctx context.Context, ids submissionIDs, ws *workspa
 			projects[op] = append(projects[op], entry)
 		}
 	}
-	request.Tools, request.ToolChoice = offeredDefinitions(held, projects), nil
+	slices.Sort(web.sites)
+	web.sites = slices.Compact(web.sites)
+	request.Tools, request.ToolChoice = offeredDefinitions(held, projects, web), nil
 	if len(request.Tools) != 0 {
 		request.ToolChoice = &providers.ToolChoice{Type: "auto"}
 	}

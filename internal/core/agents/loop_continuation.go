@@ -65,6 +65,7 @@ type loopInvocation struct {
 	callID, name     string
 	normalized       modelToolInvocation
 	folder           ledger.ToolRightsFolder
+	webSites         []ledger.WebSite // contacted origins, only for disclosure
 	correction       *modelToolCorrection
 	rawSHA256        ledger.Digest
 	started          *loopGroup
