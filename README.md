@@ -332,7 +332,9 @@ If all your contexts use Anthropic, omit `--context`, bind OpenAI on
 a separate `scope_id`, and add `origin`, a fresh `route_id` and that
 scope as `credential_scope_id` to the route input (see **Input forms**).
 On startup the host loads credentials for enabled search routes even when
-no agent uses that account for its regular model.
+no agent uses that account for its regular model. As with a model's key, a
+saved credential that is missing or unreadable stops the start: repair it,
+or switch the search route off with `route set` and `"enabled": false`.
 
 **Give and take search.** Start the host again. For example:
 
