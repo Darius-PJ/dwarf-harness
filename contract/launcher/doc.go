@@ -209,6 +209,8 @@
 // notice refusal changes nothing; the same command may then carry notice_shown.
 // task_list.status reports the current run and at most 32 unfinished tasks;
 // it neither looks up a lost command nor arms the list.
+// On status, off and stop, turn_running includes unended list work. If
+// recovery_needed is also true, recovery must settle it, not a live turn.
 //
 // promotion.prepare returns a nonnegative context_revision, working and
 // landing_running flags, and scratch_state none, one or several. Only one has

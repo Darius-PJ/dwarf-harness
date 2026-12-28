@@ -183,9 +183,9 @@ unless another grant allows them. A new `read` right doesn't give `checks`.
 
 **The first change upgrades the colony.** Older versions of dwarf-harness
 can no longer open it. Listing rights doesn't upgrade it. The first time
-you give `finish`, versions that don't know `finish` can no longer open
-the colony either. If an earlier `/tools` or `/continue` change already
-upgraded the colony, there's no second warning.
+you give or take `finish`, versions that don't know `finish` can no longer
+open the colony either. If an earlier `/tools` or `/continue` change
+already upgraded the colony, there's no second warning.
 
 If a reply is lost, type `/reconnect` in the same window. It checks what
 happened without sending the change again.
@@ -208,9 +208,10 @@ its assigned tasks without a message for each turn:
 
 `/continue` and `/continue status` use the selected agent. Status shows
 the current task, turns and time left, money spent, reserved and left, and
-up to 32 unfinished tasks. Use `/tasks` for the rest. If a reply is lost,
-`/reconnect` and `/continue status Scout` show the present state; the
-window doesn't send the change again.
+up to 32 unfinished tasks. Use `/tasks` for the rest. A refused change
+leaves the list as it was. If a reply is lost, `/reconnect` and
+`/continue status Scout` show the present state; the window doesn't
+send the change again.
 
 Supply all three limits in any order, each above zero:
 
@@ -225,8 +226,10 @@ Supply all three limits in any order, each above zero:
 Scout works in `/tasks` order, each task in its own work context. New
 assignments join a running list but don't restart a stopped one. Scout
 needs the settings and rights to do the work, submit it and mark it done.
-Use `/tools give Scout tasks` to let it start and submit its tasks and
-`/tools give Scout finish` to let it mark submitted tasks done.
+Use `/tools give Scout tasks` to let it read its task descriptions,
+start and submit tasks, and `/tools give Scout finish` to let it mark
+submitted tasks done. If something is missing, `on` and `resume` list
+what Scout needs, with up to eight affected contexts per item.
 
 `/continue` gives no rights and raises no spending ceiling. The first
 change here or in `/tools` upgrades the colony: older versions can no
@@ -240,9 +243,11 @@ permissions or spending limits.
 Your message takes priority over the next list turn. If Scout is busy
 and the host refuses it for that reason, this window keeps one message
 and sends it once when the turn ends. A second isn't kept. Closing the
-window, losing the connection or using `/continue stop Scout` drops the
-kept message. If the list is waiting for it, send a message or use
-`/continue resume Scout` to go on without it.
+window, losing the connection or using `/continue stop Scout` or
+`/continue resume Scout` drops the kept message. `off` keeps it only
+if this window has seen the turn start. If the list is waiting for your
+message, send it or use `/continue resume Scout` to clear the hold and
+go on without it.
 
 The list stops when the tasks are done, none is ready, a limit prevents
 more work, or a task needs your answer, a decision, a review or a
@@ -252,10 +257,12 @@ An answer in a waiting task's context resumes and starts that task, even
 if the message is then refused. Check the reply before you resume the list.
 
 `off` lets the current list turn finish and starts no other. `stop` asks
-to cancel it now; work already sent may still finish. After a restart the
-list stays paused. `resume` uses the remaining limits and doesn't repeat
-interrupted turns. Start a new run with `on` and all three limits when
-one is used up.
+to cancel it now; work already sent may still finish. If a turn needs
+recovery, restart the host, then use `/continue resume Scout` to go on.
+After a restart the list stays paused. Opening a window doesn't repeat
+old task boundary notices. `resume` uses the remaining limits and doesn't
+repeat interrupted turns. Start a new run with `on` and all three limits
+when one is used up.
 
 **Done is the agent's word, not a check result. Continuing lands nothing.**
 Use `/land` for each change you want on main. A landing runs the project's

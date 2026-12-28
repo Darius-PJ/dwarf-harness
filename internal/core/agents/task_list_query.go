@@ -96,11 +96,13 @@ func (s *Service) TaskListStatus(ctx context.Context, agentID uuid.UUID) (TaskLi
 			live := r.lists[agentID]
 			view.Armed = live != nil && !r.stopping
 			view.Holding = view.Armed && live.hold
-			view.TurnRunning = r.turns[run.lastTurn.TurnID] != nil
+			if t := r.turns[run.lastTurn.TurnID]; t != nil {
+				view.TurnRunning, view.RecoveryNeeded = true, t.state == "recovery_pending"
+			}
 			r.mu.Unlock()
 		}
-		if w, ok := s.p.work[run.lastTurn.TurnID]; ok && !w.ended {
-			view.TurnRunning = true
+		if w, ok := s.p.work[run.lastTurn.TurnID]; !view.TurnRunning && ok && !w.ended {
+			view.TurnRunning, view.RecoveryNeeded = true, true
 		}
 		if view.TurnRunning {
 			view.CurrentTaskID = run.lastTurn.TaskBinding.TaskID
@@ -264,6 +266,7 @@ func (s *Service) SetTaskList(ctx context.Context, req TaskListRequest) (TaskLis
 			t := r.turns[id]
 			w, found := s.p.work[id]
 			result.TurnRunning = t != nil || found && !w.ended
+			result.RecoveryNeeded = result.TurnRunning && (t == nil || t.state == "recovery_pending")
 			if req.Action == "stop" && t != nil && t.state != "admitted" {
 				cancel = t
 			}
@@ -274,7 +277,11 @@ func (s *Service) SetTaskList(ctx context.Context, req TaskListRequest) (TaskLis
 	s.mu.Unlock()
 	r.notify()
 	if cancel != nil {
-		_, _, err = s.stopContinuation(context.Background(), cancel.origin, cancel.id, uuid.NewV7(), "cancelled", "owner")
+		var outcome string
+		_, outcome, err = s.stopContinuation(context.Background(), cancel.origin, cancel.id, uuid.NewV7(), "cancelled", "owner")
+		if outcome == "too_late" {
+			result.TurnRunning, result.RecoveryNeeded = false, false
+		}
 	}
 	return result, err
 }

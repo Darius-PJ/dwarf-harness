@@ -320,7 +320,9 @@ func (r *runner) historical(ids lineIDs, last *session.SnapshotTurn, opening boo
 	}
 	switch last.Result.Outcome {
 	case "yielded":
-		r.report(m, yieldText(last.Result.Reason))
+		if !opening {
+			r.report(m, yieldText(last.Result.Reason))
+		}
 	case "finished":
 		for _, ack := range r.messages.accepted {
 			if ack.ids == ids {
@@ -549,7 +551,7 @@ func (r *runner) toolResult(m message, v ledger.RuntimeToolResult) {
 	}
 	text := "couldn't " + action
 	if v.Outcome == "denied" && v.EffectReceiptSequence != 0 {
-		r.report(m, fmt.Sprintf("%s: it was refused after it started, because the agent's rights, the turn or the working copy changed meanwhile. It may already have run; anything it changed stays changed. See /cause @%d.", text, n))
+		r.report(m, fmt.Sprintf("%s: it was refused after it started. It may already have run; anything it changed stays changed. See /cause @%d.", text, n))
 		return
 	}
 	if start.Operation == "checks.run" {

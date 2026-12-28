@@ -64,6 +64,7 @@ func (c *connection) taskList(r launcher.Request) (launcher.TaskListResult, erro
 		out.EffectSequence, out.Duplicate = result.Receipt.EffectSequence, result.Duplicate
 		out.ColonyUpgraded, out.HoldCleared = result.ColonyUpgraded, result.HoldCleared
 		out.TurnRunning, out.RemainingMicros = result.TurnRunning, result.RemainingMicros
+		out.RecoveryNeeded = result.RecoveryNeeded
 	case launcher.TaskListStatus:
 		view, err := s.TaskListStatus(c.ctx, a.AgentID)
 		if err != nil {
@@ -71,6 +72,7 @@ func (c *connection) taskList(r launcher.Request) (launcher.TaskListResult, erro
 		}
 		change, out.Outcome, out.ThroughSeq = view.Change, "status", int64(view.ThroughSequence)
 		out.Armed, out.Holding, out.TurnRunning = view.Armed, view.Holding, view.TurnRunning
+		out.RecoveryNeeded = view.RecoveryNeeded
 		out.TaskContextID, out.RelatedContextID = view.TaskContextID, view.RelatedContextID
 		out.CurrentTaskID, out.CurrentContextID = view.CurrentTaskID, view.CurrentContextID
 		if view.TurnRunning && (change.Action == "off" || change.Action == "stop") {

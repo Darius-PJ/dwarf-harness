@@ -96,7 +96,7 @@ func (r *runner) listLine(fields []string) {
 		r.window("This window is already changing a task list. Wait for the reply; nothing new was sent.")
 		return
 	}
-	if q.Action == "stop" {
+	if q.Action == "stop" || q.Action == "resume" {
 		r.dropKept(q.AgentID)
 	}
 	r.pending = append(r.pending, job{ids: lineIDs{agent: q.AgentID}, listDuration: duration, command: session.Command{Operation: "task_list.set", CommandID: uuid.NewV7(), Arguments: q}})
@@ -141,19 +141,49 @@ func (r *runner) listResult(j job, result session.CommandResult, err error) {
 	}
 	if j.passive {
 		if err == nil && v.State == "on" && !v.Armed {
-			r.report(m, "Continuing for "+a+" is paused because the host stopped. No interrupted turn runs again by itself. /continue resume "+a+" goes on with what was left.")
+			if v.RecoveryNeeded {
+				r.report(m, a+"'s last list turn needs recovery. Restart the host, then /continue resume "+a+".")
+			} else {
+				r.report(m, "Continuing for "+a+" is paused because the host stopped. No interrupted turn runs again by itself. /continue resume "+a+" goes on with what was left.")
+			}
 		}
 		return
 	}
 	if err != nil {
 		if errors.Is(err, ErrConfig) {
 			r.report(m, "This command isn't available here; nothing was sent. Open a new terminal window.")
-		} else if change && launcher.Code(r.code(err)) != launcher.NotReady {
-			r.lostList(j)
-		} else {
-			r.report(m, r.advice(&m, r.code(err)))
+			return
 		}
+		code := launcher.Code(r.code(err))
+		var refusal interface {
+			OwnerRefusal() (launcher.Code, launcher.RefusalDetail, string)
+		}
+		if errors.As(err, &refusal) {
+			code, _, _ = refusal.OwnerRefusal()
+		}
+		advice := r.advice(&m, string(code))
+		switch code {
+		case launcher.InvalidBinding:
+			advice = "The host doesn't know that agent. Use /reconnect to refresh the names."
+		case launcher.InvalidCommand:
+			advice = "The host doesn't support this /continue command. Use matching versions of dwarf-harness."
+		case launcher.Busy, launcher.NotReady, launcher.Unauthorized, launcher.Incompatible, launcher.WrongColony, launcher.CommandMismatch, launcher.TooLarge, launcher.Closed:
+			// Definite refusals; the ordinary host advice applies.
+		default:
+			// In particular, unavailable can mean an uncertain ledger write.
+			if change {
+				r.lostList(j)
+				return
+			}
+		}
+		if change {
+			advice += " Nothing changed."
+		}
+		r.report(m, advice)
 		return
+	}
+	if v.Outcome == "applied" && q.Action == "off" {
+		r.offKept(agent)
 	}
 	if v.Outcome == "upgrade_notice_required" && q.Action == "on" && !q.NoticeShown {
 		r.report(m, "This change upgrades the colony: older versions of dwarf-harness will no longer open it, but nothing in the colony is lost.")
@@ -186,17 +216,27 @@ func (r *runner) listResult(j job, result session.CommandResult, err error) {
 		deadline := time.Unix(0, v.DeadlineUTCNS)
 		switch q.Action {
 		case "on":
-			r.report(m, fmt.Sprintf("Continuing is on for %s: at most %d turns, no new turn after %s (%s), at most %s for its list turns. Existing rights and spending ceilings still apply. /continue off %s lets the current turn finish and starts no other; /continue stop %s stops now.", a, v.MaxTurns, deadline.Format("15:04"), j.listDuration, listAllowance(v), a, a))
+			r.report(m, fmt.Sprintf("Continuing is on for %s: at most %s, no new turn after %s (%s), at most %s for its list turns. Existing rights and spending ceilings still apply. /continue off %s lets the current turn finish and starts no other; /continue stop %s stops now.", a, quantity(v.MaxTurns, "turn", "turns"), deadline.Format("15:04"), j.listDuration, listAllowance(v), a, a))
 		case "resume":
-			r.report(m, fmt.Sprintf("Continuing is on again for %s with what was left: %d turns, %s, %s. No interrupted turn is run again by itself.", a, v.MaxTurns-v.TurnsStarted, listTime(v), listLeft(v.RemainingMicros)))
+			if v.HoldCleared {
+				r.report(m, "The message hold for "+a+" is cleared. Its list can go on without your message.")
+				return
+			}
+			r.report(m, fmt.Sprintf("Continuing is on again for %s with what was left: %s, %s, %s. No interrupted turn is run again by itself.", a, quantity(v.MaxTurns-v.TurnsStarted, "turn", "turns"), listTime(v), listLeft(v.RemainingMicros)))
 		case "off":
 			text := "Continuing is off for " + a + "."
-			if v.TurnRunning {
+			if v.RecoveryNeeded {
+				text += " Its last turn needs recovery. Restart the host."
+			} else if v.TurnRunning {
 				text += " Its current turn will finish; no other will start."
 			}
 			r.report(m, text)
 		case "stop":
 			text := "Continuing stopped for " + a + "."
+			if v.RecoveryNeeded {
+				r.report(m, text+" Its last turn needs recovery. Restart the host; there is no live turn to cancel.")
+				return
+			}
 			if v.CancelFailed {
 				r.report(m, text+" The cancellation of its current turn is uncertain.")
 				r.lostList(j)
@@ -211,19 +251,28 @@ func (r *runner) listResult(j job, result session.CommandResult, err error) {
 	case "already_on":
 		r.report(m, "Continuing is already on for "+a+"; nothing changed.")
 	case "turn_unended":
-		r.report(m, a+"'s last list turn has not ended yet; nothing changed. Try again when it ends.")
+		r.report(m, a+"'s last list turn has not ended yet; nothing changed. Wait for it to end. If it needs recovery, restart the host, then /continue resume "+a+".")
 	case "no_run":
 		r.report(m, a+" has no continuing run; nothing changed.")
 	case "invalid_limits":
-		r.report(m, "The limits were refused. Nothing started for "+a+".")
+		r.report(m, "The limits were refused. Nothing changed for "+a+".")
+	case "unsupported":
+		r.report(m, "This version cannot read the continuing state for "+a+". Nothing changed. Open the colony with a matching version of dwarf-harness.")
 	case "prerequisite_missing":
 		r.listNeeds(m, agent, v.Missing, q.Action == "resume")
 	default:
 		_, reason, next := r.listReason(agent, v)
-		if q.Action == "resume" {
+		switch q.Action {
+		case "resume":
 			r.report(m, "Continuing for "+a+" cannot resume: "+reason+". "+next)
-		} else {
-			r.report(m, "Nothing started for "+a+": "+reason+".")
+		case "on":
+			text := "Nothing started for " + a + ": " + reason + "."
+			if v.Reason == "prerequisite_missing" || v.Reason == "start_refused" {
+				text += " " + next
+			}
+			r.report(m, text)
+		default:
+			r.report(m, "Nothing changed for "+a+": "+reason+". "+next)
 		}
 	}
 }
@@ -250,6 +299,8 @@ func (r *runner) listStatus(m message, agent uuid.UUID, v launcher.TaskListResul
 	}
 	var state string
 	switch {
+	case v.RecoveryNeeded:
+		state = "stopped: its last turn needs recovery. Restart the host, then /continue resume " + a + " if you want it to go on"
 	case v.State == "on" && !v.Armed:
 		state = "paused: the host stopped or a turn was interrupted"
 	case v.State == "on" && v.Holding:
@@ -316,64 +367,87 @@ func listItem(cause string) string {
 		return "the right to start a turn"
 	case "right_model_call":
 		return "the right to call the model"
-	case "right_task_start":
-		return "the right to start its task"
-	case "right_task_submit":
-		return "the right to submit its task"
+	case "right_task_start", "right_task_submit":
+		return "the right to start and submit its tasks"
 	case "right_task_complete":
-		return "the right to mark its submitted task done"
+		return "the right to mark its submitted tasks done"
 	case "right_description_read":
 		return "the right to read the task description"
 	case "eligibility_held":
 		return "permission to work"
-	case "unavailable":
-		return "a service that is unavailable"
 	default:
-		return "a prerequisite this build cannot identify"
+		return ""
 	}
 }
 
 func listGive(a, cause string) string {
 	switch cause {
 	case "right_task_start", "right_task_submit":
-		return "/tools give " + a + " tasks gives the right to start and submit its tasks."
+		return "/tools give " + a + " tasks"
 	case "right_task_complete":
-		return "/tools give " + a + " finish lets " + a + " mark its submitted tasks done."
+		return "/tools give " + a + " finish"
 	}
 	return ""
 }
 
 func (r *runner) listNeeds(m message, agent uuid.UUID, rows []launcher.TaskListNeed, resume bool) {
 	a := r.agentName(agent)
-	var tasks, finish, setup bool
+	header := "Nothing started for " + a + "; it needs:"
+	if resume {
+		header = "Continuing for " + a + " cannot resume; it needs:"
+	}
+	lines := []string{header}
+	type group struct {
+		seen  map[uuid.UUID]bool
+		names []string
+	}
+	var tasks, finish bool
+	var items []string
+	groups := make(map[string]*group)
 	for _, need := range rows {
-		prefix := "Nothing started for " + a + ". "
-		if resume {
-			prefix = "Continuing for " + a + " cannot resume: "
-		}
-		r.report(m, prefix+r.listSelector(lineIDs{agent: agent, context: need.ContextID})+" needs "+listItem(need.Cause)+".")
 		switch need.Cause {
 		case "right_task_start", "right_task_submit":
 			tasks = true
+			continue
 		case "right_task_complete":
 			finish = true
-		default:
-			setup = true
+			continue
 		}
+		item := listItem(need.Cause)
+		g := groups[item]
+		if g == nil {
+			g = &group{seen: make(map[uuid.UUID]bool)}
+			groups[item] = g
+			items = append(items, item)
+		}
+		if !g.seen[need.ContextID] && len(g.names) < 8 {
+			g.names = append(g.names, r.listSelector(lineIDs{agent: agent, context: need.ContextID}))
+		}
+		g.seen[need.ContextID] = true
 	}
 	if tasks {
-		r.report(m, listGive(a, "right_task_start"))
+		lines = append(lines, listItem("right_task_start")+": "+listGive(a, "right_task_start"))
 	}
 	if finish {
-		r.report(m, listGive(a, "right_task_complete"))
+		lines = append(lines, listItem("right_task_complete")+": "+listGive(a, "right_task_complete"))
 	}
-	if setup {
-		rest := ""
-		if tasks || finish {
-			rest = " the rest"
+	for _, item := range items {
+		// A grant of tasks covers the description as well as start and submit.
+		if tasks && item == listItem("right_description_read") {
+			continue
 		}
-		r.report(m, "Give or repair"+rest+" with the setup commands while the host is stopped.")
+		g := groups[item]
+		where := strings.Join(g.names, ", ")
+		if more := len(g.seen) - len(g.names); more > 0 {
+			where += fmt.Sprintf(" and %d more", more)
+		}
+		text := item + ". Give or repair it with the setup commands while the host is stopped."
+		if item == "" {
+			text = fmt.Sprintf("a cause this window can't name. See /cause @%d.", r.messages.count+1)
+		}
+		lines = append(lines, where+": "+text)
 	}
+	r.report(m, strings.Join(lines, "\n"))
 	r.report(m, "Nothing was given.")
 }
 
@@ -403,7 +477,7 @@ func (r *runner) listReason(agent uuid.UUID, v launcher.TaskListResult) (word, r
 		reason = t + map[string]string{"task_failed": " failed", "task_cancelled": " was cancelled", "assignment_changed": " is no longer assigned to " + a + " here"}[v.Reason]
 		next = resume + " goes on with the next task."
 	case "turn_failed":
-		reason, next = "its turn on "+t+" failed", fmt.Sprintf("See /cause @%d, then %s.", r.messages.count+1, resume)
+		reason, next = "its turn on "+t+" failed", fmt.Sprintf("See /cause @%d. If the turn hasn't ended, restart the host for recovery. Then %s.", r.messages.count+1, resume)
 	case "turn_cancelled":
 		word, reason, next = "paused", "you cancelled its turn on "+t, resume+" when it should go on."
 	case "no_progress":
@@ -422,14 +496,21 @@ func (r *runner) listReason(agent uuid.UUID, v launcher.TaskListResult) (word, r
 			}
 			next += " Money already reserved stays reserved until its outcome is known."
 		}
-	case "prerequisite_missing":
-		word, reason = "paused", t+" cannot start: "+listItem(v.Cause)
-		next = "Give or repair it with the setup commands while the host is stopped, then " + resume + ". Nothing was given."
-		if advice := listGive(a, v.Cause); advice != "" {
-			next = advice + " Then " + resume + ". Nothing was given."
+	case "prerequisite_missing", "start_refused":
+		word = "paused"
+		item := listItem(v.Cause)
+		if item == "" {
+			reason = t + " could not start: a cause this window can't name"
+			next = fmt.Sprintf("See /cause @%d.", r.messages.count+1)
+		} else if v.Reason == "start_refused" {
+			reason, next = t+"'s turn was refused before it started ("+item+")", "Repair it, then "+resume+"."
+		} else {
+			reason = t + " needs " + item
+			next = "Give or repair it with the setup commands while the host is stopped, then " + resume + ". Nothing was given."
+			if command := listGive(a, v.Cause); command != "" {
+				next = "Use " + command + ", then " + resume + ". Nothing was given."
+			}
 		}
-	case "start_refused":
-		word, reason, next = "paused", t+"'s turn was refused before it started ("+listItem(v.Cause)+")", "Repair it, then "+resume+"."
 	case "dependency_unlanded", "dependency_stale":
 		d := r.listSelector(lineIDs{agent: r.owners[v.RelatedContextID], context: v.RelatedContextID})
 		word = "paused"
@@ -445,7 +526,7 @@ func (r *runner) listReason(agent uuid.UUID, v launcher.TaskListResult) (word, r
 }
 
 func (r *runner) logList(m message, action string, v launcher.TaskListResult) {
-	r.logMessage(m, m.ids, "continue", fmt.Sprintf("run=%s agent=%s task=%s turn=%s action=%s outcome=%s state=%s reason=%s cause=%s turns=%d max_turns=%d deadline_utc_ns=%d allowance_micros=%d settled_micros=%s held_micros=%s remaining_micros=%s armed=%t holding=%t turn_running=%t cancel_failed=%t", v.RunID, m.ids.agent, v.TaskID, v.TurnID, action, v.Outcome, v.State, v.Reason, v.Cause, v.TurnsStarted, v.MaxTurns, v.DeadlineUTCNS, v.AllowanceMicros, v.SettledMicros, v.HeldMicros, v.RemainingMicros, v.Armed, v.Holding, v.TurnRunning, v.CancelFailed))
+	r.logMessage(m, m.ids, "continue", fmt.Sprintf("run=%s agent=%s task=%s turn=%s action=%s outcome=%s state=%s reason=%s cause=%s turns=%d max_turns=%d deadline_utc_ns=%d allowance_micros=%d settled_micros=%s held_micros=%s remaining_micros=%s armed=%t holding=%t turn_running=%t cancel_failed=%t recovery_needed=%t", v.RunID, m.ids.agent, v.TaskID, v.TurnID, action, v.Outcome, v.State, v.Reason, v.Cause, v.TurnsStarted, v.MaxTurns, v.DeadlineUTCNS, v.AllowanceMicros, v.SettledMicros, v.HeldMicros, v.RemainingMicros, v.Armed, v.Holding, v.TurnRunning, v.CancelFailed, v.RecoveryNeeded))
 	for _, row := range v.Missing {
 		r.logMessage(m, m.ids, "continue", fmt.Sprintf("task=%s context=%s cause=%s", row.TaskID, row.ContextID, row.Cause))
 	}
@@ -456,9 +537,12 @@ func (r *runner) logList(m message, action string, v launcher.TaskListResult) {
 
 func (r *runner) listEvent(m message, notice session.TaskListChange) {
 	change, agent := notice.Change, m.ids.agent
-	if change.Action == "stop" {
+	switch change.Action {
+	case "stop", "resume":
 		r.dropKept(agent)
-	} else if change.Action == "end" {
+	case "off":
+		r.offKept(agent)
+	case "end":
 		delete(r.listStarts, agent)
 		if k := r.kept[agent]; k != nil && !k.sending {
 			// A broken turn can stop the list without a native ending.
@@ -516,7 +600,21 @@ func (r *runner) secondMessage(ids lineIDs) {
 func (r *runner) dropKept(agent uuid.UUID) {
 	if k := r.kept[agent]; k != nil {
 		delete(r.kept, agent)
-		r.report(message{ids: k.ids}, "This window dropped your kept message for "+r.listSelector(k.ids)+". It was not sent.")
+		text := "This window dropped your kept message for " + r.listSelector(k.ids) + ". It was not sent."
+		if r.disconnected {
+			text += " After /reconnect, if continuing is still on, the list waits for your message or /continue resume " + r.agentName(agent) + "."
+		}
+		r.report(message{ids: k.ids}, text)
+	}
+}
+
+// Off prevents another list step. Only a bound turn can still deliver
+// the ending this window is waiting for.
+func (r *runner) offKept(agent uuid.UUID) {
+	if k := r.kept[agent]; k != nil && !k.sending {
+		if t := r.turns[k.wait]; t == nil || t.bound == 0 {
+			r.dropKept(agent)
+		}
 	}
 }
 
@@ -544,7 +642,7 @@ func (r *runner) keepMessage(j job, err error) bool {
 	r.kept[agent] = k
 	if r.exit || slices.ContainsFunc(r.pending, func(p job) bool {
 		q, ok := p.command.Arguments.(launcher.TaskListSet)
-		return ok && q.AgentID == agent && q.Action == "stop"
+		return ok && q.AgentID == agent && (q.Action == "stop" || q.Action == "resume")
 	}) {
 		r.dropKept(agent)
 		return true
@@ -567,12 +665,16 @@ func (r *runner) keptStatus(k *keptMessage, v launcher.TaskListResult, err error
 	if r.kept[k.ids.agent] != k || k.sending {
 		return
 	}
-	if err != nil || v.Outcome != "status" || v.Reason == "owner_stop" || v.Reason == "turn_failed" && v.TurnRunning {
+	if err != nil || v.Outcome != "status" || v.Reason == "owner_stop" || v.RecoveryNeeded || v.Reason == "turn_failed" && v.TurnRunning {
 		r.dropKept(k.ids.agent)
 		return
 	}
 	k.wait = v.TurnID
-	if !v.TurnRunning || k.ended[k.wait] {
+	if k.ended[k.wait] {
+		r.sendKept(k)
+	} else if v.Reason == "owner_off" {
+		r.offKept(k.ids.agent)
+	} else if !v.TurnRunning {
 		r.sendKept(k)
 	}
 }

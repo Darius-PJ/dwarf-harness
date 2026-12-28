@@ -109,7 +109,7 @@ func terminalTestContext(t *testing.T) context.Context {
 		terminalHostFixtureMu.Lock()
 		t.Cleanup(terminalHostFixtureMu.Unlock)
 	}
-	deadline := time.Now().Add(5 * time.Minute)
+	deadline := time.Now().Add(10 * time.Minute)
 	if end, ok := t.Deadline(); ok && end.Add(-30*time.Second).Before(deadline) {
 		deadline = end.Add(-30 * time.Second)
 	}

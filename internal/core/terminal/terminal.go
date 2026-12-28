@@ -370,7 +370,11 @@ func Run(ctx context.Context, cfg Config) error {
 			r.pending = r.pending[1:]
 			if next.kept != nil && next.command.Operation == "message.send" {
 				delete(r.kept, next.ids.agent)
-				r.report(turnMessage(next.ids), r.agentName(next.ids.agent)+"'s turn ended. Sending your message for "+r.listSelector(next.ids)+" now.")
+				text := "Sending your message for " + r.listSelector(next.ids) + " now."
+				if next.kept.ended[next.kept.wait] {
+					text = r.agentName(next.ids.agent) + "'s turn ended. " + text
+				}
+				r.report(turnMessage(next.ids), text)
 			}
 			r.running = next
 			r.inflight++

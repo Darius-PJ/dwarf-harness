@@ -195,12 +195,6 @@ func TestContinueCommand(t *testing.T) {
 	root, settings, binding := compositionFixture(t)
 	model := submittedList(t, root, &settings, binding)
 	h := listHost(t, root, settings)
-	// The host binds the environment credential during startup.
-	for _, scope := range []ledger.PaidScope{{Kind: "colony"}, {Kind: "agent", ID: binding.AgentID}, {Kind: "credential", ID: settings.Contexts[0].CredentialScopeID}, {Kind: "grant", ID: model}} {
-		if _, err := h.composition.Service.ConfigureSpend(ctx, binding, agents.SpendConfiguration{CommandID: uuid.NewV7(), Scope: scope, Terms: agents.SpendTermsInput{Enabled: true, Mode: "finite", USD: "0.000000", PeriodKind: "utc_day"}}); err != nil {
-			t.Fatal(scope, err)
-		}
-	}
 	run := func(script string) string {
 		t.Helper()
 		client := inspectionClient(t, h, root)
@@ -225,6 +219,16 @@ func TestContinueCommand(t *testing.T) {
 		return out.String()
 	}
 	before := h.composition.Store.Durable()
+	if got := run("/continue on Scout-0 1 30m $2.50"); !strings.Contains(got, "Scout-0/Plan: a spending ceiling") || !strings.Contains(got, "host is stopped") || strings.Contains(got, "/tools give") || h.composition.Store.Durable() != before {
+		t.Fatalf("missing setup was not identified before upgrading: %s", got)
+	}
+	// The host binds the environment credential during startup.
+	for _, scope := range []ledger.PaidScope{{Kind: "colony"}, {Kind: "agent", ID: binding.AgentID}, {Kind: "credential", ID: settings.Contexts[0].CredentialScopeID}, {Kind: "grant", ID: model}} {
+		if _, err := h.composition.Service.ConfigureSpend(ctx, binding, agents.SpendConfiguration{CommandID: uuid.NewV7(), Scope: scope, Terms: agents.SpendTermsInput{Enabled: true, Mode: "finite", USD: "0.000000", PeriodKind: "utc_day"}}); err != nil {
+			t.Fatal(scope, err)
+		}
+	}
+	before = h.composition.Store.Durable()
 	if got := run("/continue on Scout-0 8 30m"); !strings.Contains(got, "all three are required") || h.composition.Store.Durable() != before {
 		t.Fatalf("missing money was not refused locally: %s", got)
 	}

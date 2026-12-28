@@ -42,23 +42,23 @@ type TaskListResult struct {
 	Receipt                             ledger.RuntimeCommandReceiptV2
 	Change                              ledger.RuntimeTaskListChanged
 	Duplicate, HoldCleared, TurnRunning bool
-	ColonyUpgraded                      bool
+	ColonyUpgraded, RecoveryNeeded      bool
 	RemainingMicros                     string
 }
 
 // TaskListView separates the last durable change from permission to run in
 // this host. Money is exact decimal micros, including any overrun.
 type TaskListView struct {
-	AgentID                                    uuid.UUID
-	Change                                     ledger.RuntimeTaskListChanged
-	LastTurn                                   ledger.TaskListTurnArguments
-	Armed, Holding, TurnRunning                bool
-	SettledMicros, HeldMicros, RemainingMicros string
-	ThroughSequence                            uint64
-	TaskContextID, RelatedContextID            uuid.UUID
-	CurrentTaskID, CurrentContextID            uuid.UUID
-	Tasks                                      []TaskListRow
-	Unfinished                                 int
+	AgentID                                     uuid.UUID
+	Change                                      ledger.RuntimeTaskListChanged
+	LastTurn                                    ledger.TaskListTurnArguments
+	Armed, Holding, TurnRunning, RecoveryNeeded bool
+	SettledMicros, HeldMicros, RemainingMicros  string
+	ThroughSequence                             uint64
+	TaskContextID, RelatedContextID             uuid.UUID
+	CurrentTaskID, CurrentContextID             uuid.UUID
+	Tasks                                       []TaskListRow
+	Unfinished                                  int
 }
 
 type TaskListRow struct {

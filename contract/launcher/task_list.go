@@ -46,6 +46,7 @@ type TaskListResult struct {
 	AllowanceMicros  int64          `json:"allowance_micros,omitempty"`
 	RemainingMicros  string         `json:"remaining_micros,omitempty"`
 	TurnRunning      bool           `json:"turn_running,omitempty"`
+	RecoveryNeeded   bool           `json:"recovery_needed,omitempty"`
 	Missing          []TaskListNeed `json:"missing,omitempty"`
 	EffectSequence   int64          `json:"effect_sequence,omitempty"`
 	Duplicate        bool           `json:"duplicate,omitempty"`
