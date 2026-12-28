@@ -202,6 +202,30 @@ func TestWebRightsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSearchRightsRoundTrip(t *testing.T) {
+	if !*update {
+		t.Parallel()
+	}
+	agent, grant := fid("a1"), fid("66")
+	search := ToolRightsSearch{RouteID: fid("67")}
+	give := ToolRightsSubmission{Schema: 15, Actor: "owner", AgentID: agent, Action: "give", Right: "search", Search: search}
+	take := ToolRightsSubmission{Schema: 15, Actor: "owner", AgentID: agent, Action: "take", Right: "search"}
+	kind, ops, _ := ToolRightsBundle(give.Right)
+	issue := RuntimeGrantIssuedV2{grant, 0, 1, ToolRightsGrantee{"agent", agent}, ops, ToolRightsRegion{Kind: kind, ToolRightsSearch: search}}
+	revoke := RuntimeGrantRevokedV2{1, 2, agent, []ToolRightsMask{{grant, ops}}}
+	commits := roundTripToolRights(t, "testdata/f3/162/log", []goldenCommit{
+		toolRightsGroup(fid("c8"), fid("f8"), 1, give, TypeRuntimeGrantIssued, issue),
+		toolRightsGroup(fid("c9"), fid("f9"), 2, take, TypeRuntimeGrantRevoked, revoke),
+	})
+
+	// Use a valid operation for the other kind so only route_id is wrong.
+	other := bytes.Replace(commits[0].Records[1].Payload, []byte(`"web.search"`), []byte(`"task.complete"`), 1)
+	other = bytes.Replace(other, []byte(`"kind":"search"`), []byte(`"kind":"assigned_task"`), 1)
+	if _, err := DecodeRuntimeGrantIssuedV2(other); !errors.Is(err, ErrInvalid) {
+		t.Errorf("route_id in assigned_task region: %v", err)
+	}
+}
+
 func TestToolRightsReaderFence(t *testing.T) {
 	t.Parallel()
 	opts := ReadOptions{Colony: fid("60"), Through: ToEnd, Consume: Consumption{

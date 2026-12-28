@@ -30,6 +30,7 @@ var toolRightsBundles = map[string]struct {
 	"tasks":  {"assigned_task", []string{"task.cancel", "task.inspect", "task.resume", "task.start", "task.submit", "task.wait"}},
 	"finish": {"assigned_task", []string{"task.complete"}},
 	"web":    {"web", []string{"web.read"}},
+	"search": {"search", []string{"web.search"}},
 
 	"folder_read":   {"folder", []string{"folder.read", "folder.search"}},
 	"folder_change": {"folder", []string{"folder.delete", "folder.edit", "folder.rename", "folder.write"}},
@@ -94,6 +95,12 @@ type ToolRightsWeb struct {
 	Origin WebSite `json:"origin,omitzero"`
 }
 
+// ToolRightsSearch pins a route in a search region and is nested under
+// search in a schema-15 submission. The zero value means no selector.
+type ToolRightsSearch struct {
+	RouteID uuid.UUID `json:"route_id,omitzero"`
+}
+
 // ToolRightsFolder binds a recorded path to the directory's native identity.
 // It is the same value in a grant region and a schema-15 selector.
 type ToolRightsFolder struct {
@@ -108,6 +115,7 @@ type ToolRightsRegion struct {
 	Kind        string    `json:"kind"`
 	WorkspaceID uuid.UUID `json:"workspace_id,omitzero"`
 	ToolRightsWeb
+	ToolRightsSearch
 	Folder ToolRightsFolder `json:"folder,omitzero"`
 }
 
@@ -137,7 +145,8 @@ type RuntimeGrantRevokedV2 struct {
 // ToolRightsSubmission is the canonical schema-15 preimage. A workspace
 // take without WorkspaceID applies across projects. A web take without
 // Web applies to all of the agent's web grants. A folder take without
-// Folder applies to every folder grant of that right.
+// Folder applies to every folder grant of that right. A search take
+// without Search applies to all of the agent's search grants.
 type ToolRightsSubmission struct {
 	Schema      int64            `json:"schema"`
 	Actor       string           `json:"actor"`
@@ -146,6 +155,7 @@ type ToolRightsSubmission struct {
 	Right       string           `json:"right"`
 	WorkspaceID uuid.UUID        `json:"workspace_id,omitzero"`
 	Web         ToolRightsWeb    `json:"web,omitzero"`
+	Search      ToolRightsSearch `json:"search,omitzero"`
 	Folder      ToolRightsFolder `json:"folder,omitzero"`
 }
 
@@ -314,6 +324,8 @@ func (p RuntimeGrantIssuedV2) check() error {
 		return errors.New("invalid tool grant region")
 	} else if region != "web" && p.Region.ToolRightsWeb != (ToolRightsWeb{}) {
 		return errors.New("web access outside web region")
+	} else if region == "search" && !isV7(p.Region.RouteID) || region != "search" && p.Region.RouteID != (uuid.UUID{}) {
+		return errors.New("invalid tool grant search route")
 	} else if region != "folder" && p.Region.Folder != (ToolRightsFolder{}) {
 		return errors.New("folder outside folder region")
 	}
@@ -361,6 +373,9 @@ func DecodeRuntimeGrantIssuedV2(js json.RawMessage) (RuntimeGrantIssuedV2, error
 			r := ToolRightsRegion{Kind: b.text("kind")}
 			if r.Kind == "web" {
 				r.ToolRightsWeb = readToolRightsWeb(b, "kind")
+			} else if r.Kind == "search" {
+				validationClosed(b, "kind", "route_id")
+				r.RouteID = b.id("route_id")
 			} else if r.Kind == "folder" {
 				validationClosed(b, "kind", "folder")
 				r.Folder = graphObject(b, "folder", readToolRightsFolder)
@@ -431,6 +446,13 @@ func (p ToolRightsSubmission) check() error {
 	if !ok {
 		return ErrUnsupportedToolRights
 	}
+	if b.region == "search" {
+		if (p.Action == "give" || p.Search != (ToolRightsSearch{})) && !isV7(p.Search.RouteID) {
+			return errors.New("invalid search route")
+		}
+	} else if p.Search != (ToolRightsSearch{}) {
+		return errors.New("search selector outside search submission")
+	}
 	if b.region == "folder" {
 		if p.WorkspaceID != (uuid.UUID{}) || p.Web != (ToolRightsWeb{}) {
 			return errors.New("folder submission forbids a workspace or web selector")
@@ -490,6 +512,14 @@ func readToolRightsSubmission(m *members) ToolRightsSubmission {
 			validationClosed(m, "schema", "actor", "agent_id", "action", "right", "folder")
 			if _, ok := m.get("folder", false); ok {
 				p.Folder = graphObject(m, "folder", readToolRightsFolder)
+			}
+		} else if b.region == "search" {
+			validationClosed(m, "schema", "actor", "agent_id", "action", "right", "search")
+			if _, ok := m.get("search", false); ok {
+				p.Search = graphObject(m, "search", func(b *members) ToolRightsSearch {
+					validationClosed(b, "route_id")
+					return ToolRightsSearch{RouteID: b.id("route_id")}
+				})
 			}
 		} else if b.region == "command" {
 			validationClosed(m, "schema", "actor", "agent_id", "action", "right")

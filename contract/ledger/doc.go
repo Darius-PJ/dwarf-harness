@@ -245,6 +245,8 @@
 // tool rights, including finish, to format version 1.
 // F3-161 is ticket 161's part of F3, frozen (D209), adding web variants
 // to F3-160 and a passive operation to F3-15 without a new record type.
+// F3-162 is ticket 162's part of F3, frozen (D214), adding search grants
+// to F3-160 without a new record type.
 // F3-163 is ticket 163's part of F3, frozen (D211), adding folder variants
 // to F3-160, six F3-15 operations and two types for folder changes.
 // F3-166 is ticket 166's part of F3, frozen (D208), adding task list
@@ -5200,6 +5202,35 @@
 //
 // TestWebRightsRoundTrip -update writes testdata/f3/161/log: a site give,
 // an all_public give and a take of the site. Earlier goldens are unchanged.
+//
+// # F3-162: search rights by agent
+//
+// F3-162 is frozen (D214). It adds the right search and region kind search
+// to F3-160, with the sole operation web.search. The same groups, versions,
+// schema 15, bounds and strict codec rules apply. No type or receipt is added.
+//
+// New variants in compact wire and preimage order:
+//
+//	runtime.grant_issued v2 region: kind=search, route_id
+//	runtime.tool_rights_receipt v1 submission:
+//	  schema=15, actor=owner, agent_id, action, right=search, search?
+//	  search: route_id
+//
+// These objects are closed. Each route_id is a canonical UUIDv7. A search
+// give requires the selector. A take without it selects every search grant
+// of the agent. Neither workspace_id, web nor folder is allowed in a search
+// submission. Other known rights forbid search and other known region kinds
+// forbid route_id.
+//
+// Replay of a give requires a fresh grant ID, the submission's registered
+// agent, exactly web.search and a search region whose route_id equals the
+// submitted selector's. A take follows F3-160. The producer checks that
+// the route exists, allows only one current search grant per agent and
+// selects the grants matching a take. A build without these variants stops
+// at the first search give, effect first, before any search can run.
+//
+// TestSearchRightsRoundTrip -update writes testdata/f3/162/log: a give and
+// a take without a selector. Earlier goldens are unchanged.
 //
 // # F3-163: folder rights and changes
 //
