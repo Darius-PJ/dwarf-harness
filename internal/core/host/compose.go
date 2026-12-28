@@ -53,23 +53,24 @@ type Configuration struct {
 // A direct owner command may stop after any stage, before EnableTurnLoop.
 // Methods are called serially; only the ready Service is shared with dispatch.
 type Composition struct {
-	Dir             string
-	Settings        terminal.Settings
-	Output          io.Writer
-	Store           *ledgerstore.Store
-	Service         *agents.Service
-	Workspace       *workspace.Service
-	Report          agents.Reconciliation
-	WorkspaceReport workspace.Reconciliation
-	FolderRecovery  []session.FolderRecovery
-	CommandRecovery []session.CommandRecovery
-	Bound           []terminal.ScopeBinding
-	Conditions      []string
-	stage           int
-	configuration   Configuration
-	managed         bool
-	validation      *launcher.ValidationStartup
-	midTurn         *launcher.MidTurnStartup
+	Dir              string
+	Settings         terminal.Settings
+	Output           io.Writer
+	Store            *ledgerstore.Store
+	Service          *agents.Service
+	Workspace        *workspace.Service
+	Report           agents.Reconciliation
+	WorkspaceReport  workspace.Reconciliation
+	FolderRecovery   []session.FolderRecovery
+	CommandRecovery  []session.CommandRecovery
+	DisabledServices []launcher.ServiceConnection
+	Bound            []terminal.ScopeBinding
+	Conditions       []string
+	stage            int
+	configuration    Configuration
+	managed          bool
+	validation       *launcher.ValidationStartup
+	midTurn          *launcher.MidTurnStartup
 }
 
 func NewComposition(dir string, configuration Configuration, output io.Writer) *Composition {
@@ -370,6 +371,20 @@ func (c *Composition) BindCredentials(ctx context.Context) *Failure {
 	}
 	if err := c.Service.BindOnlineServices(ctx); err != nil {
 		return c.failure("online credential binding", err)
+	}
+	connections, err := connectedServices(ctx, c.Service)
+	if err != nil {
+		return c.failure("online credential binding", err)
+	}
+	for _, row := range connections {
+		if row.Disabled == "" {
+			continue
+		}
+		if c.Output == nil || c.Output == io.Discard {
+			c.DisabledServices = append(c.DisabledServices, row)
+		} else if err := terminal.WriteDisabledService(c.Output, row); err != nil {
+			return c.failure("online credential binding", err)
+		}
 	}
 	c.stage = 7
 	return nil

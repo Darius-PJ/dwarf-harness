@@ -36,6 +36,7 @@ type OnlineNotice struct {
 	Kind             string        `json:"kind"`
 	Revision         int64         `json:"revision"`
 	DescriptorSHA256 ledger.Digest `json:"descriptor_sha256"`
+	ArgumentsSHA256  ledger.Digest `json:"arguments_sha256,omitzero"`
 	Target           string        `json:"target"`
 	RequestSequence  uint64        `json:"request_sequence,omitempty"`
 	EndSequence      uint64        `json:"end_sequence,omitempty"`

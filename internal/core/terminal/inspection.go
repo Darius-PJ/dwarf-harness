@@ -435,6 +435,10 @@ func (r *runner) inspectionResult(reply inspectionReply, err error) {
 		if errors.As(err, &cause) && inspectionCauses[cause.InspectionCause()].Next != "" {
 			code = cause.InspectionCause()
 		}
+		if m.output.Artifact == "service" && code == "inspection_output_not_recorded" {
+			r.servicesNotice(m, "cause="+code, "There is no stored service answer to show.")
+			return
+		}
 		if r.cfg.Format == Plain {
 			r.lastRefusal = &launcher.TimelineRow{Kind: "cause", AgentID: m.ids.agent, ContextID: m.ids.context, TurnID: m.ids.turn, Cause: &launcher.InspectionCause{Class: "refused", Code: code, Evidence: "live"}}
 			r.report(m, r.inspectionAdvice(code, r.messages.count+1, m))

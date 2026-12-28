@@ -494,6 +494,14 @@ func nativeEvent(event launcher.Event) (any, error) {
 			return nil, launcher.ErrProtocol
 		}
 		return session.TaskListChange{Change: change, TaskContextID: p.TaskContextID, RelatedContextID: p.RelatedContextID, RemainingMicros: p.RemainingMicros}, nil
+	case launcher.OnlineNotice:
+		n := session.OnlineNotice{ToolID: p.ToolID, ServiceID: p.ServiceID, BindingID: p.BindingID, Name: p.Name, Action: p.Action, Kind: p.Kind, Revision: p.Revision,
+			Target: p.Target, RequestSequence: p.RequestSequence, EndSequence: p.EndSequence, Outcome: p.Outcome, Cause: p.Cause, RemoteError: p.RemoteError, Withheld: p.Withheld}
+		n.DescriptorSHA256, _ = ledger.ParseDigest(string(p.DescriptorSHA256))
+		if p.RequestSequence != 0 {
+			n.ArgumentsSHA256, _ = ledger.ParseDigest(string(p.ArgumentsSHA256))
+		}
+		return n, nil
 	case launcher.CommandNotice:
 		return session.CommandNotice(p), nil
 	case launcher.WebNotice:

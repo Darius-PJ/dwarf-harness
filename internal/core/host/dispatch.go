@@ -319,6 +319,8 @@ func (c *connection) listSessions(r launcher.Request) {
 		c.host.composition.FolderRecovery = nil
 		commands := c.host.composition.CommandRecovery
 		c.host.composition.CommandRecovery = nil
+		out.DisabledServices = c.host.composition.DisabledServices
+		c.host.composition.DisabledServices = nil
 		c.host.mu.Unlock()
 		for _, v := range commands {
 			out.CommandRecovery = append(out.CommandRecovery, launcher.CommandRecovery(v))
@@ -904,6 +906,8 @@ func wireEvent(e session.Event) (any, error) {
 			return nil, err
 		}
 		return launcher.TaskListNotice{Change: launcher.RecordPayload{RecordType: ledger.TypeRuntimeTaskListChanged, RecordVersion: 1, Payload: raw}, TaskContextID: v.TaskContextID, RelatedContextID: v.RelatedContextID, RemainingMicros: v.RemainingMicros}, nil
+	case session.OnlineNotice:
+		return wireOnlineNotice(v), nil
 	case session.CommandNotice:
 		return launcher.CommandNotice(v), nil
 	case session.FolderNotice:

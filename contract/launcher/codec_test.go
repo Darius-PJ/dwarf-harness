@@ -123,6 +123,8 @@ func TestRoundTrip(t *testing.T) {
 	payload := RecordPayload{"runtime.turn_result", 1, []byte(`{"turn_id":"01000000-0000-7000-8000-000000000008","bound_sequence":10,"outcome":"finished","reason":"natural_stop","model_calls":1,"tool_dispatches":0,"ending_sequence":11}`)}
 	httpStatus := 404
 	exit := int64(0)
+	pin := ServiceAction{Name: "check", Revision: 2, DescriptorSHA256: digest, ReadOnlyHint: true}
+	give := ToolsChange{Agent: "Scout", Action: "give", Right: "service_read", Service: &ToolsService{Name: "Inbox", ServiceID: testID(15), AgentID: testID(4), Action: "*", Catalogue: digest, Actions: []ServiceAction{pin}}}
 	events := []Event{
 		{Sequence: 11, Type: "turn.finished", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), TurnID: testID(8), Data: payload},
 		{Sequence: 12, Type: "tool.output", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), Data: object},
@@ -137,6 +139,7 @@ func TestRoundTrip(t *testing.T) {
 		{Sequence: 17, Type: "web.refused", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), TurnID: testID(8), Data: WebNotice{ToolID: testID(7), Outcome: "unavailable", Cause: WebCause{Code: "web_http_status", Site: "https://example.org", HTTPStatus: &httpStatus}}},
 		{Sequence: 18, Type: "command.started", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), TurnID: testID(8), Data: CommandNotice{Sequence: 18, ToolID: testID(7), Agent: "Scout", Workspace: "Notes", Containment: "appcontainer", Command: "echo ok", LimitMS: 120000}},
 		{Sequence: 22, Type: "command.finished", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), TurnID: testID(8), Data: CommandNotice{Sequence: 18, ToolID: testID(7), Agent: "Scout", Workspace: "Notes", Containment: "appcontainer", LimitMS: 120000, Outcome: "exited", ExitCode: &exit, Closure: "closed", Cleanup: "removed"}},
+		{Sequence: 27, Type: "service.finished", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), TurnID: testID(8), Data: OnlineNotice{ToolID: testID(7), ServiceID: testID(15), BindingID: testID(16), Name: "Inbox", Action: pin.Name, Kind: "read", Revision: 2, DescriptorSHA256: digest, ArgumentsSHA256: digest, Target: "message", RequestSequence: 24, EndSequence: 26, Outcome: "returned", Withheld: true}},
 	}
 	mutation := MutationResult{RequestID: testID(9), BindingSequence: 12, State: "resolved", Outcome: "applied", TurnID: testID(8)}
 	snapshot := SnapshotPart{ThroughSeq: 17, Contexts: []SnapshotContext{{
@@ -169,6 +172,10 @@ func TestRoundTrip(t *testing.T) {
 			},
 			ThroughSeq: 10,
 		}, ""},
+		{"services.list", ServicesList{Attempt: &ToolsAttempt{CommandID: testID(9), ConnectionID: testID(7)}, ServiceID: testID(15)}, ServicesListResult{AttemptState: "applied", Rows: []ServiceConnection{{ServiceID: testID(15), Name: "Inbox"}}}, ""},
+		{"services.change", ServicesChange{Action: "look", Name: "Inbox", ServiceID: testID(15), Tool: pin.Name}, ServicesChangeResult{Sequence: 17, Entries: []ServiceAction{pin}, Catalogue: digest, Descriptor: `{"name":"check"}`}, ""},
+		{"tools.preview", ToolsPreview{Agent: "Scout", Right: "service_read", Name: "Inbox"}, ToolsPreviewResult{Give: &give}, ""},
+		{"tools.change", give, ToolsChangeResult{Outcome: "given", AgentName: "Scout", AgentID: testID(4), Right: give.Right, Service: give.Service, Projects: []string{}, ToolsCoverage: ToolsCoverage{Contexts: []ToolsContext{}}, ChecksStopped: []ToolsChecksStopped{}}, ""},
 		{"tools.list", ToolsList{Limit: 1, Attempt: &ToolsAttempt{CommandID: testID(9), ConnectionID: testID(7)}}, ToolsListResult{
 			Agents: []ToolsAgent{{
 				AgentID: testID(4), AgentName: "Scout", OtherOperations: []string{"model.call"},
@@ -443,7 +450,7 @@ func TestRefusals(t *testing.T) {
 		{"unpaired_surrogate", strings.Replace(hello, `"base"`, `"\ud800"`, 1)},
 		{"depth_33", `{"kind":"hello","extra":` + strings.Repeat(`[`, 32) + `0` + strings.Repeat(`]`, 32) + `}`},
 		{"unknown_kind", strings.Replace(hello, `"hello"`, `"future"`, 1)},
-		{"other_version", strings.Replace(hello, `"versions":[4]`, `"versions":[3]`, 1)},
+		{"other_version", strings.Replace(hello, `"versions":[5]`, `"versions":[4]`, 1)},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {

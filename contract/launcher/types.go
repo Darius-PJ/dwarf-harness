@@ -6,7 +6,7 @@ import (
 )
 
 const (
-	DraftVersion  = 4
+	DraftVersion  = 5
 	MaxFrameBytes = 1_048_576
 	MaxTextBytes  = 65_536
 	MaxJSONDepth  = 32
@@ -199,22 +199,23 @@ type ToolsCoverage struct {
 	MoreContexts int            `json:"more_contexts"`
 }
 type ToolsRight struct {
-	Provider        string       `json:"provider,omitempty"`
-	Model           string       `json:"model,omitempty"`
-	Folder          *ToolsFolder `json:"folder,omitempty"`
-	Site            string       `json:"site,omitempty"`
-	AllPublic       bool         `json:"all_public,omitempty"`
-	GrantID         uuid.UUID    `json:"grant_id"`
-	WorkspaceID     uuid.UUID    `json:"workspace_id,omitzero"`
-	TaskID          uuid.UUID    `json:"task_id,omitzero"`
-	ContextID       uuid.UUID    `json:"context_id,omitzero"`
-	TargetContextID uuid.UUID    `json:"target_context_id,omitzero"`
-	Right           string       `json:"right"`
-	Project         string       `json:"project,omitempty"`
-	PathPrefix      string       `json:"path_prefix,omitempty"`
-	Operations      []string     `json:"operations"`
-	AgentWide       bool         `json:"agent_wide"`
-	Derived         bool         `json:"derived"`
+	Service         *ToolsService `json:"service,omitempty"`
+	Provider        string        `json:"provider,omitempty"`
+	Model           string        `json:"model,omitempty"`
+	Folder          *ToolsFolder  `json:"folder,omitempty"`
+	Site            string        `json:"site,omitempty"`
+	AllPublic       bool          `json:"all_public,omitempty"`
+	GrantID         uuid.UUID     `json:"grant_id"`
+	WorkspaceID     uuid.UUID     `json:"workspace_id,omitzero"`
+	TaskID          uuid.UUID     `json:"task_id,omitzero"`
+	ContextID       uuid.UUID     `json:"context_id,omitzero"`
+	TargetContextID uuid.UUID     `json:"target_context_id,omitzero"`
+	Right           string        `json:"right"`
+	Project         string        `json:"project,omitempty"`
+	PathPrefix      string        `json:"path_prefix,omitempty"`
+	Operations      []string      `json:"operations"`
+	AgentWide       bool          `json:"agent_wide"`
+	Derived         bool          `json:"derived"`
 	ToolsCoverage
 }
 type WebSelector struct {
@@ -225,6 +226,7 @@ type SearchSelector struct {
 	Model string `json:"model,omitempty"`
 }
 type ToolsChange struct {
+	Service              *ToolsService   `json:"service,omitempty"`
 	Folder               *FolderSelector `json:"folder,omitempty"`
 	Web                  *WebSelector    `json:"web,omitempty"`
 	Search               *SearchSelector `json:"search,omitempty"`
@@ -241,6 +243,9 @@ type ToolsChecksStopped struct {
 	Title       string    `json:"title"`
 }
 type ToolsChangeResult struct {
+	Service        *ToolsService        `json:"service,omitempty"`
+	ServiceCause   string               `json:"service_cause,omitempty"`
+	Collateral     []ServiceAction      `json:"collateral,omitempty"`
 	Provider       string               `json:"provider,omitempty"`
 	Model          string               `json:"model,omitempty"`
 	Candidates     []string             `json:"candidates,omitempty"`
@@ -475,13 +480,14 @@ type SessionHealth struct {
 	ChecksFault               string `json:"checks_fault"`
 }
 type SessionListResult struct {
-	FolderRecovery  []FolderRecovery  `json:"folder_recovery,omitempty"`
-	CommandRecovery []CommandRecovery `json:"command_recovery,omitempty"`
-	Rows            []SessionRow      `json:"rows"`
-	Health          SessionHealth     `json:"health"`
-	ThroughSeq      int64             `json:"through_seq"`
-	NextAgentID     uuid.UUID         `json:"next_agent_id,omitzero"`
-	NextContextID   uuid.UUID         `json:"next_context_id,omitzero"`
+	DisabledServices []ServiceConnection `json:"disabled_services,omitempty"`
+	FolderRecovery   []FolderRecovery    `json:"folder_recovery,omitempty"`
+	CommandRecovery  []CommandRecovery   `json:"command_recovery,omitempty"`
+	Rows             []SessionRow        `json:"rows"`
+	Health           SessionHealth       `json:"health"`
+	ThroughSeq       int64               `json:"through_seq"`
+	NextAgentID      uuid.UUID           `json:"next_agent_id,omitzero"`
+	NextContextID    uuid.UUID           `json:"next_context_id,omitzero"`
 }
 type MutationResult struct {
 	RequestID             uuid.UUID `json:"request_id"`

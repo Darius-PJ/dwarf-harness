@@ -164,7 +164,10 @@ func (r *runner) help() {
   /tools give Agent read|change folder PATH   give access to an ordinary folder
   /tools take Agent read|change folder [PATH]   omit PATH to take it in every folder
   /tools give Agent web SITE|all   list one site or ask for all public websites
-  /tools confirm | /tools cancel   answer the all-websites warning in this window
+  /services [list] | /services connect NAME HTTPS_ENDPOINT CREDENTIAL_TARGET
+  /services look NAME [ACTION] | /services disconnect NAME
+  /tools give|take Agent read|change service NAME [ACTION]   name one action to give change
+  /tools confirm | /tools cancel   answer the service or all-websites warning in this window
   /tools take Agent web [SITE|all]   omit SITE or all to take every web right
   /tools give Agent search [using MODEL]   search the agent's sites
   /tools take Agent search   take away search, not the sites

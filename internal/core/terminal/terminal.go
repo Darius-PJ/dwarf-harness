@@ -40,20 +40,22 @@ type Context struct {
 // Connection owns all views on one host transport. Run closes it on replacement,
 // loss or exit; closing a view alone never closes a shared transport.
 type Connection struct {
-	Inspector       Inspector
-	Tools           ToolOwner
-	TaskLists       TaskListOwner
-	Folders         FolderOwner
-	FolderRecovery  []launcher.FolderRecovery
-	CommandRecovery []launcher.CommandRecovery
-	HostID          uuid.UUID
-	ConnectionID    uuid.UUID // original transport for unanswered owner commands
-	Agents          []Agent
-	Done            <-chan struct{}
-	Err             func() error
-	Stopping        func() bool // optional; the host has announced quiescing or stopped
-	Shutdown        func(context.Context, func(string)) error
-	Close           func()
+	Inspector        Inspector
+	Tools            ToolOwner
+	Services         ServiceOwner
+	DisabledServices []launcher.ServiceConnection
+	TaskLists        TaskListOwner
+	Folders          FolderOwner
+	FolderRecovery   []launcher.FolderRecovery
+	CommandRecovery  []launcher.CommandRecovery
+	HostID           uuid.UUID
+	ConnectionID     uuid.UUID // original transport for unanswered owner commands
+	Agents           []Agent
+	Done             <-chan struct{}
+	Err              func() error
+	Stopping         func() bool // optional; the host has announced quiescing or stopped
+	Shutdown         func(context.Context, func(string)) error
+	Close            func()
 	// Code returns a safe wire error token, or empty for a native error.
 	Code func(error) string
 	// HostLines is the executable's rendered host state and startup summary.
@@ -122,7 +124,9 @@ type runner struct {
 	cursors              map[cursorKey]eventCursor
 	promotions           map[uuid.UUID]*promotionTracking
 	unknownTools         *launcher.ToolsList
-	pendingWebAgent      string // Only this window can confirm its all-public warning.
+	pendingGive          *launcher.ToolsChange
+	giveEpoch            uint64 // invalidates in-flight previews as well as displayed warnings
+	unknownService       *launcher.ServicesList
 	unknownRestore       *launcher.ToolsAttempt
 	kept                 map[uuid.UUID]*keptMessage
 	listStarts           map[uuid.UUID]ledger.RuntimeTaskListChanged
@@ -231,6 +235,8 @@ type outageListing struct {
 }
 
 type job struct {
+	giveEpoch        uint64
+	serviceLookup    *launcher.ServicesChange
 	kept             *keptMessage
 	listDuration     string
 	details          *message
@@ -293,11 +299,12 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	r.folderRecovery(cfg.Connection.FolderRecovery)
 	r.commandRecovery(cfg.Connection.CommandRecovery)
+	r.disabledServices(cfg.Connection.DisabledServices)
 	for i := range cfg.Connection.Agents {
 		r.start(&cfg.Connection.Agents[i])
 	}
 	if cfg.Format == Log {
-		r.logMessage(message{ids: r.selected}, lineIDs{}, "ready", "selected "+r.selected.label()+" "+r.titles[r.selected.context]+"; commands: /context <agent> <context>, /status <turn>, /final <turn>, /cancel <turn>, /tools, /changes [Agent] [before @N], /changes clear, /restore @N, /send <command JSON>, /timeline, /output, /cause, /spend, /tasks, /storage, /export, /more, /diagnostic, /help inspect, /reconnect, /shutdown, /quit")
+		r.logMessage(message{ids: r.selected}, lineIDs{}, "ready", "selected "+r.selected.label()+" "+r.titles[r.selected.context]+"; commands: /context <agent> <context>, /status <turn>, /final <turn>, /cancel <turn>, /tools, /services, /changes [Agent] [before @N], /changes clear, /restore @N, /send <command JSON>, /timeline, /output, /cause, /spend, /tasks, /storage, /export, /more, /diagnostic, /help inspect, /reconnect, /shutdown, /quit")
 	}
 	// Finish already-read commands and final answers unless another interrupt
 	// forces detachment. Connection loss retires their epoch without waiting.
@@ -341,7 +348,7 @@ func Run(ctx context.Context, cfg Config) error {
 		select {
 		case <-r.connectionDone:
 			r.connectionDone = nil
-			r.dropWeb()
+			r.dropGive()
 			var err error
 			if r.connection.Err != nil {
 				err = r.connection.Err()
@@ -558,7 +565,7 @@ func (j job) mutation() bool {
 		return false
 	}
 	switch j.command.Operation {
-	case "turn.status", "context.status", "service.status", "service.outages", "validation.status", "promotion.status", "promotion.prepare", "tools.list", "task_list.status", "folder.changes":
+	case "turn.status", "context.status", "service.status", "service.outages", "validation.status", "promotion.status", "promotion.prepare", "tools.list", "tools.preview", "services.list", "task_list.status", "folder.changes":
 		return false
 	default:
 		return true
@@ -573,7 +580,7 @@ func (r *runner) lost(err error) {
 	if r.disconnected {
 		return
 	}
-	r.dropWeb()
+	r.dropGive()
 	r.cause(lineIDs{}, "host_connection_lost", "")
 	r.flushLandingChecks()
 	for _, j := range r.pending {
@@ -591,6 +598,8 @@ func (r *runner) lost(err error) {
 			r.lostFolder(*j)
 		} else if j.taskList() && j.mutation() {
 			r.lostList(*j)
+		} else if j.command.Operation == "services.change" {
+			r.lostService(*j)
 		} else if j.tools() && j.mutation() {
 			r.lostTools(*j)
 		} else if j.land != 0 && j.mutation() {
@@ -813,16 +822,18 @@ func (r *runner) logLine(ids lineIDs, kind, text string) {
 	if r.written != nil || r.cfg.Output == nil {
 		return
 	}
-	if _, err := io.WriteString(r.cfg.Output, render(label, kind, text)); err != nil {
-		r.written, r.exit, r.forced = err, true, true
-	}
+	r.writeService(render(label, kind, text))
 }
 
 func (r *runner) writeService(text string) {
 	if r.written != nil || r.cfg.Output == nil || text == "" {
 		return
 	}
-	if _, err := io.WriteString(r.cfg.Output, text); err != nil {
+	n, err := io.WriteString(r.cfg.Output, text)
+	if err == nil && n != len(text) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
 		r.written, r.exit, r.forced = err, true, true
 	}
 }
@@ -942,7 +953,7 @@ func readLine(br *bufio.Reader) (string, error) {
 func (r *runner) input(in input) {
 	switch {
 	case in.tooLarge:
-		r.dropWeb()
+		r.dropGive()
 		if r.cfg.Format == Plain {
 			r.window("Input exceeds 2 MiB; nothing was sent. Send a shorter message.")
 			return
@@ -978,8 +989,10 @@ func (r *runner) line(line string) {
 		return
 	}
 	name, rest, _ := strings.Cut(line, " ")
-	if r.pendingWebAgent != "" && (name != "/tools" || strings.TrimSpace(rest) != "confirm" && strings.TrimSpace(rest) != "cancel") {
-		r.dropWeb()
+	if name == "/tools" && (strings.TrimSpace(rest) == "confirm" || strings.TrimSpace(rest) == "cancel") {
+		r.giveEpoch++
+	} else {
+		r.dropGive()
 	}
 	if name == "/details" {
 		r.detailsLine(strings.TrimSpace(rest))
@@ -1079,6 +1092,8 @@ func (r *runner) line(line string) {
 		r.landLine(rest, fields)
 	case "/tools":
 		r.toolsLine(rest, fields)
+	case "/services":
+		r.servicesLine(rest)
 	case "/changes", "/restore":
 		r.folderLine(name, fields)
 	case "/continue":
@@ -1143,7 +1158,7 @@ func (r *runner) line(line string) {
 			r.window("Unknown command; nothing was sent. Type /help.")
 			return
 		}
-		r.say(lineIDs{}, "refused:", "unknown command; use /context, /status, /final, /cancel, /tools, /changes, /restore, /service, /outages, /send, /timeline, /output, /cause, /spend, /tasks, /storage, /export, /more, /diagnostic, /help inspect, /reconnect, /shutdown or /quit")
+		r.say(lineIDs{}, "refused:", "unknown command; use /context, /status, /final, /cancel, /tools, /services, /changes, /restore, /service, /outages, /send, /timeline, /output, /cause, /spend, /tasks, /storage, /export, /more, /diagnostic, /help inspect, /reconnect, /shutdown or /quit")
 	}
 }
 
@@ -1518,7 +1533,7 @@ func (r *runner) reconnected(answer reconnectAnswer, err error) {
 		return
 	}
 	oldHost := r.connection.HostID
-	r.dropWeb()
+	r.dropGive()
 	r.leave()
 	r.finals = 0
 	r.install(answer.connection)
@@ -1539,6 +1554,10 @@ func (r *runner) reconnected(answer reconnectAnswer, err error) {
 	}
 	r.folderRecovery(answer.connection.FolderRecovery)
 	r.commandRecovery(answer.connection.CommandRecovery)
+	r.disabledServices(answer.connection.DisabledServices)
+	if r.unknownService != nil {
+		r.pending = slices.Insert(r.pending, 0, serviceListJob(*r.unknownService))
+	}
 	r.resumeLandings()
 	if r.unknownRestore != nil {
 		q := launcher.FolderChanges{Attempt: r.unknownRestore}
@@ -1952,7 +1971,7 @@ func (r *runner) turnView(ids lineIDs, v session.TurnView) {
 		m.record = uint64(v.Result.EndingSequence)
 	}
 	if v.State == "recovery_pending" {
-		r.reply(m, "unresumable", fmt.Sprintf("recovery pending; saved_phase=%s wait_reason=%s owner_version=%d generation=%d; no resume is offered", v.SavedPhase, v.WaitReason, v.OwnerVersion, v.Generation))
+		r.reply(m, "unresumable", fmt.Sprintf("recovery pending; saved_phase=%s wait_reason=%s owner_version=%d generation=%d; no resume is offered%s", v.SavedPhase, v.WaitReason, v.OwnerVersion, v.Generation, r.onlineRecovery(ids)))
 		return
 	}
 	r.reply(m, "status", fmt.Sprintf("state=%s reason=%s model_calls=%d tool_dispatches=%d", v.State, v.Reason, v.ModelCalls, v.ToolDispatches))
@@ -2003,7 +2022,7 @@ func (r *runner) activeSelected() bool {
 }
 
 func (r *runner) interrupt() {
-	r.dropWeb()
+	r.dropGive()
 	if r.disconnected {
 		if r.cfg.Format == Plain {
 			r.window("Leaving this disconnected view; no cancellation was sent.")
@@ -2143,6 +2162,8 @@ func (r *runner) event(e session.Event) {
 	switch v := e.Data.(type) {
 	case session.TaskListChange:
 		r.listEvent(m, v)
+	case session.OnlineNotice:
+		r.onlineEvent(toolMessage(m, r.finishTool(ids, v.ToolID).start, v.ToolID), v)
 	case session.CommandNotice:
 		r.commandEvent(m, v)
 	case session.FolderNotice:
@@ -2232,19 +2253,20 @@ func (r *runner) event(e session.Event) {
 		}
 		r.logMessage(m, ids, "event", e.Type+" "+e.TurnID.String())
 	case ledger.RuntimeToolStarted:
-		if r.cfg.Format == Plain {
-			if t := r.turns[ids.turn]; t != nil && t.ids == ids {
+		if t := r.turns[ids.turn]; t != nil && t.ids == ids {
+			if r.cfg.Format == Plain {
 				r.speak(t, true)
-				t.display.speech = 0
+			}
+			t.display.speech = 0
+			if r.cfg.Format == Plain || onlineAction(v.Operation) {
 				if t.display.tools == nil {
 					t.display.tools = make(map[uuid.UUID]displayTool)
 				}
 				t.display.tools[v.ToolID] = displayTool{start: v, webSite: e.WebSite}
 			}
-			return
 		}
-		if t := r.turns[ids.turn]; t != nil {
-			t.display.speech = 0
+		if r.cfg.Format == Plain {
+			return
 		}
 		r.logMessage(toolMessage(m, v, v.ToolID), ids, "event", e.Type+" "+v.ToolName+" "+v.Operation)
 	case ledger.RuntimeToolResult:

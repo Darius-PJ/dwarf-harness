@@ -22,7 +22,7 @@ type ToolOwner interface {
 }
 
 var toolsRightsLine = "Rights: " + strings.Join(launcher.ToolRights(), ", ") + "."
-var toolsUsage = "Use /tools, /tools Agent, /tools give Agent RIGHT [in PROJECT] or /tools take Agent RIGHT [in PROJECT]. " + toolsRightsLine + " Nothing was sent. For a folder: /tools give Agent read folder PATH, or change folder PATH. For web: /tools give Agent web SITE, or web all. For search: /tools give Agent search [using MODEL] or /tools take Agent search."
+var toolsUsage = "Use /tools, /tools Agent, /tools give Agent RIGHT [in PROJECT] or /tools take Agent RIGHT [in PROJECT]. " + toolsRightsLine + " Nothing was sent. For a folder: /tools give Agent read folder PATH, or change folder PATH. For web: /tools give Agent web SITE, or web all. For search: /tools give Agent search [using MODEL] or /tools take Agent search. For a service: /tools give|take Agent read|change service NAME [ACTION]. Name one action to give change."
 
 func parseToolsChange(rest string, fields []string) (launcher.ToolsChange, bool) {
 	var a launcher.ToolsChange
@@ -53,6 +53,9 @@ func parseToolsChange(rest string, fields []string) (launcher.ToolsChange, bool)
 		}
 		a.Search = &launcher.SearchSelector{Model: fields[4]}
 		return a, true
+	}
+	if fields[3] == "service" && (a.Right == "read" || a.Right == "change") {
+		return serviceRightChange(rest, a)
 	}
 	if fields[3] == "folder" && (a.Right == "read" || a.Right == "change") {
 		a.Right = "folder_" + a.Right
@@ -87,7 +90,6 @@ func toolsListJob(q launcher.ToolsList) job {
 }
 
 func (r *runner) webWarning(m message, agent string) {
-	r.pendingWebAgent = agent
 	a := escape(agent)
 	text := "Allow " + a + " to read all public websites? Nothing has changed yet.\n" +
 		"- A page can carry hostile instructions. Its text is marked as untrusted, which lowers this risk and does not remove it.\n" +
@@ -96,12 +98,20 @@ func (r *runner) webWarning(m message, agent string) {
 		"This computer and the local network stay closed unless you list them.\n" +
 		"Type /tools confirm to allow it, or /tools cancel to leave things as they are."
 	r.toolsNotice(m, "outcome=confirmation_required "+text, text)
+	if r.written == nil {
+		r.pendingGive = &launcher.ToolsChange{Action: "give", Agent: agent, Right: "web", Web: &launcher.WebSelector{All: true}, AllWebsitesConfirmed: true}
+	}
 }
 
-func (r *runner) dropWeb() {
-	if r.pendingWebAgent != "" {
-		r.pendingWebAgent = ""
-		r.toolsNotice(message{}, "outcome=dropped", "The all-websites request was dropped; nothing was sent.")
+func (r *runner) dropGive() {
+	r.giveEpoch++
+	if p := r.pendingGive; p != nil {
+		r.pendingGive = nil
+		if p.Service != nil {
+			r.toolsNotice(message{}, "outcome=dropped", "The service selection was dropped; no right was given.")
+		} else {
+			r.toolsNotice(message{}, "outcome=dropped", "The all-websites request was dropped; nothing was sent.")
+		}
 	}
 }
 
@@ -113,16 +123,15 @@ func (r *runner) toolsLine(rest string, fields []string) {
 	var a launcher.ToolsChange
 	switch strings.TrimSpace(rest) {
 	case "cancel":
-		r.pendingWebAgent = ""
+		r.pendingGive = nil
 		r.toolsNotice(message{}, "outcome=cancelled", "Nothing changed; nothing was sent.")
 		return
 	case "confirm":
-		if r.pendingWebAgent == "" {
+		if r.pendingGive == nil {
 			r.toolsNotice(message{}, "outcome=no_confirmation", "Nothing is waiting for confirmation. To allow all websites: /tools give AGENT web all. Nothing was sent.")
 			return
 		}
-		a = launcher.ToolsChange{Action: "give", Agent: r.pendingWebAgent, Right: "web", Web: &launcher.WebSelector{All: true}, AllWebsitesConfirmed: true}
-		r.pendingWebAgent = ""
+		a, r.pendingGive = *r.pendingGive, nil
 	default:
 		if len(fields) <= 1 {
 			r.pending = append(r.pending, toolsListJob(launcher.ToolsList{Agent: strings.TrimSpace(rest)}))
@@ -144,6 +153,11 @@ func (r *runner) toolsLine(rest string, fields []string) {
 		r.toolsNotice(message{}, "outcome=busy", "This window is already changing tool rights. Wait for the reply; nothing new was sent.")
 		return
 	}
+	if a.Action == "give" && a.Service != nil && a.Service.ServiceID == (uuid.UUID{}) {
+		q := launcher.ToolsPreview{Agent: a.Agent, Right: a.Right, Name: a.Service.Name, Action: a.Service.Action}
+		r.pending = append(r.pending, job{giveEpoch: r.giveEpoch, command: session.Command{Operation: "tools.preview", Arguments: q}})
+		return
+	}
 	if a.Action == "give" && a.Web != nil && a.Web.All && !a.AllWebsitesConfirmed {
 		if r.running != nil && r.running.reconnect || slices.ContainsFunc(r.pending, func(j job) bool { return j.reconnect }) {
 			r.toolsNotice(message{}, "outcome=busy", "This window is reconnecting. Wait for the reply; nothing was sent.")
@@ -157,13 +171,16 @@ func (r *runner) toolsLine(rest string, fields []string) {
 
 func (j job) tools() bool {
 	switch j.command.Arguments.(type) {
-	case launcher.ToolsChange, launcher.ToolsList:
+	case launcher.ToolsChange, launcher.ToolsList, launcher.ToolsPreview, launcher.ServicesList, launcher.ServicesChange:
 		return true
 	}
 	return false
 }
 
 func (j job) runTools(ctx context.Context) (any, error) {
+	if j.serviceJob() {
+		return j.runService(ctx)
+	}
 	owner := j.connection.Tools
 	if owner == nil {
 		return nil, ErrConfig
@@ -202,6 +219,10 @@ func (r *runner) toolsLookupFailed(a *launcher.ToolsAttempt, code launcher.Code,
 }
 
 func (r *runner) toolsResult(j job, result session.CommandResult, err error) {
+	if j.serviceJob() {
+		r.serviceResult(j, result, err)
+		return
+	}
 	m := j.metadata(result)
 	q, listing := j.command.Arguments.(launcher.ToolsList)
 	if err != nil {
@@ -319,6 +340,16 @@ func (r *runner) showTools(a launcher.ToolsAgent) {
 	var block strings.Builder
 	fmt.Fprintf(&block, "%s:", escape(a.AgentName))
 	for _, row := range a.Rights {
+		if s := row.Service; s != nil {
+			m.id("service_id", s.ServiceID)
+			label := serviceKind(row.Right) + " at " + escape(s.Name) + " (untrusted action names): " + serviceSelection(s.Actions)
+			if r.cfg.Format == Log {
+				r.logMessage(m, lineIDs{}, "tools", fmt.Sprintf("agent=%q agent_id=%s grant_id=%s service_id=%s right=%s %s", a.AgentName, a.AgentID, row.GrantID, s.ServiceID, row.Right, label))
+			} else {
+				block.WriteString("\n" + label)
+			}
+			continue
+		}
 		if r.cfg.Format == Log {
 			extra := toolsFolderLog(row.Folder)
 			if row.Right == "commands" {
@@ -402,6 +433,9 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 	if v.Folder != nil {
 		m.id("folder_id", v.Folder.FolderID)
 	}
+	if request.Service != nil && r.serviceRightsChanged(m, request, v) {
+		return
+	}
 	if v.Outcome == "confirmation_required" {
 		r.webWarning(m, v.AgentName)
 		return
@@ -436,6 +470,12 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 	}
 	a := escape(v.AgentName)
 	right := toolRegion(v.Right, v.Project)
+	if request.Service != nil {
+		right = serviceKind(v.Right) + " access to " + escape(request.Service.Name)
+		if x := request.Service.Action; x != "" && x != "*" {
+			right += " for untrusted action " + serviceQuote(x, 128)
+		}
+	}
 	if v.Right == "web" && request.Web != nil {
 		if request.Web.All {
 			right = "web all"
@@ -587,7 +627,7 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 		} else {
 			text += " "
 		}
-		text += "This change upgraded the colony: older versions of dwarf-harness will no longer open it, but nothing in the colony is lost."
+		text += colonyUpgrade
 	}
 	r.report(m, a+": "+text)
 }

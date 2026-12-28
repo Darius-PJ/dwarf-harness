@@ -47,3 +47,31 @@ func (c *Client) ChangeTools(ctx context.Context, id uuid.UUID, change launcher.
 	}
 	return call.parts[0].Result.(launcher.ToolsChangeResult), nil
 }
+
+func (c *Client) PreviewTools(ctx context.Context, q launcher.ToolsPreview) (launcher.ToolsPreviewResult, error) {
+	call, err := c.call(ctx, launcher.Request{Operation: "tools.preview", Arguments: q}, nil)
+	if err != nil {
+		return launcher.ToolsPreviewResult{}, err
+	}
+	return call.parts[0].Result.(launcher.ToolsPreviewResult), nil
+}
+
+func (c *Client) ListServices(ctx context.Context, q launcher.ServicesList) (launcher.ServicesListResult, error) {
+	call, err := c.call(ctx, launcher.Request{Operation: "services.list", Arguments: q}, nil)
+	if err != nil {
+		return launcher.ServicesListResult{}, err
+	}
+	page := call.parts[0].Result.(launcher.ServicesListResult)
+	if (page.AttemptState != "") != (q.Attempt != nil) {
+		return launcher.ServicesListResult{}, &Refusal{Code: launcher.ProtocolError}
+	}
+	return page, nil
+}
+
+func (c *Client) ChangeServices(ctx context.Context, id uuid.UUID, q launcher.ServicesChange) (launcher.ServicesChangeResult, error) {
+	call, err := c.call(ctx, launcher.Request{Operation: "services.change", CommandID: id, Arguments: q}, nil)
+	if err != nil {
+		return launcher.ServicesChangeResult{}, err
+	}
+	return call.parts[0].Result.(launcher.ServicesChangeResult), nil
+}

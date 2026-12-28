@@ -50,11 +50,12 @@ No test-only dependency is recorded yet.
 | `internal/core/durable` | Core's narrow adapter to the operating system's file locking and directory durability (B3), and on Windows NTFS to a given folder: it opens the folder by its recorded identity, walks inside it without following links, reads and lists within bounds, and makes each change as one atomic rename or delete after a last check. On other systems the folder operations refuse. |
 | `internal/core/gitprocess` | Owns the workspace's Git child processes, each in its own Windows Job; not an agent execution capability. |
 | `internal/core/graphfoundation` | The explicit Core-to-graph wiring boundary: its artifact reader reads Git objects through the workspace service, and its appender is the ledger store itself. |
-| `internal/core/host` | Composes and owns one colony's detached Core, holding the ledger writer's claim before it publishes an owner-authenticated endpoint. Owner inspection queries, `tools.*`, `task_list.*`, `folder.*` and diagnostic mode belong to each connection, outside the Session command union; quiesce drains their readers before closing the Store. At start it recovers interrupted folder changes before the turn loop, and the first window that asks gets their report. |
+| `internal/core/host` | Composes and owns one colony's detached Core, holding the ledger writer's claim before it publishes an owner-authenticated endpoint. Owner inspection queries, `tools.*`, `services.*`, `task_list.*`, `folder.*` and diagnostic mode belong to each connection, outside the Session command union; quiesce drains their readers before closing the Store. At start it recovers interrupted folder changes before the turn loop, and the first window that asks gets their report. |
 | `internal/core/inspection` | Read-only owner inspection: the timeline, retained-output, cause, spend, task, storage and export queries behind the terminal's owner commands. The ledger queries read at one fixed durable height in bounded forward passes and pages; record rows keep recorded provenance and B5 sealing and pass one allow-listed projection, with Core's credential veto before any local detail or body text. It reads bodies without pinning them, takes private objects, money, task facts and the storage roots only through Core's owner adapter, walks storage read-only through `winexec`'s passive helpers, and has no appender, provider or check launcher. |
-| `internal/core/launcherclient` | A Session and separate typed owner calls (inspection, `tools.*`, `task_list.*`, `folder.*`) over one authenticated owner-local connection to the host; bounded scan continuations do not depend on the event stream, and closing it detaches only. |
+| `internal/core/launcherclient` | A Session and separate typed owner calls (inspection, `tools.*`, `services.*`, `task_list.*`, `folder.*`) over one authenticated owner-local connection to the host; bounded scan continuations do not depend on the event stream, and closing it detaches only. |
 | `internal/core/ledgerstore` | Core's store for one colony's ledger (D50): the colony directory and its `colony.json`, the writer lock, the sequencer, the writer and recovery behind `appender.Appender`, the body store with its pins and explicit collection, and command identities. |
 | `internal/core/localipc` | The owner-local native endpoints, peer checks, advisory discovery and detached spawning; only the colony claim holder may listen or publish. |
+| `internal/core/online` | A bounded MCP tools exchange over `webread`'s verified HTTPS connections: fresh session, complete catalogue and at most one authorized call. It owns no grants, credential sources or ledger records. |
 | `internal/core/providers` | Record-free Anthropic and OpenAI profiles, sealed requests, exact pricing, one-shot HTTPS transport and bounded response interpretation. |
 | `internal/core/session` | Core's in-process Session seam (ticket 15): a closed command union with durable-sequence results, `Since`/`Wake` events carrying recorded identities, bounded live text and `FinalText` for a finished turn's durable answer. Closing a Session detaches its views; it neither cancels turns nor stops Core. |
 | `internal/core/setup` | The owner's reviewed configuration operations and the F3-150 configuration fold; it grants no authority and never calls a provider. |
@@ -66,6 +67,16 @@ No test-only dependency is recorded yet.
 | `tools/check` | The check (D42), run as `go run ./tools/check`. |
 | `tools/artgen` | Renders the DwarfHarness art sample from text pixel maps. A development tool: it never ships and makes no model call. |
 | `helpers/go-analyzer` | The separate, pinned Go dependency resolver (D132). The harness builds it; an analyzed repository or a test never does. |
+
+Online service connections and rights are distinct. The owner names a
+Windows credential target with `/services`; `/tools` previews the exact
+action versions and returns that selection on confirmation. `agents`
+checks the grant and refreshed catalogue before committing a request and
+consuming its single send permit. A recorded end joins the tool result;
+recovery closes an unmatched request as unknown without network traffic.
+The launcher (draft 5) carries the same receipt to the live window and
+owner history. Only an owner inspection of the verified result can request
+the stored sanitized answer independently of the agent's right to see it.
 
 A sandboxed command needs both the agent's `commands` right and read access to
 the chosen directory. Core admits one at a time per colony. `agents` records

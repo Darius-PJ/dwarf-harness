@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"uuid"
 
@@ -22,9 +23,11 @@ type inspectionQuery interface {
 	Close() error
 }
 
-// Command output is already bounded to what the agent received. Check the
-// complete content before every fragment, including on a later /more.
-type commandOutput struct {
+// Recheck complete content before every fragment, including on /more.
+// Service output keeps both the sanitized JSON and its line rendering.
+type ownerOutput struct {
+	online            *launcher.TimelineRow
+	source            []byte
 	id                uuid.UUID
 	sequence, through int64
 	diagnostic        bool
@@ -33,21 +36,27 @@ type commandOutput struct {
 	offset            int
 }
 
-func (q *commandOutput) ID() uuid.UUID { return q.id }
-func (q *commandOutput) Close() error {
+func (q *ownerOutput) ID() uuid.UUID { return q.id }
+func (q *ownerOutput) Close() error {
 	q.text = ""
+	q.source, q.online = nil, nil
 	return nil
 }
 
-func (q *commandOutput) Next(ctx context.Context) (launcher.InspectionPage, error) {
+func (q *ownerOutput) Next(ctx context.Context) (launcher.InspectionPage, error) {
 	mode := "ordinary"
 	if q.diagnostic {
 		mode = "diagnostic"
 	}
 	row := launcher.TimelineRow{Kind: "output", Sequence: q.sequence, Subrow: int64(q.offset),
 		Output: &launcher.InspectionOutput{SourceSequence: q.sequence, Artifact: "command", Availability: "available", Bytes: int64(len(q.text))}}
+	if q.online != nil {
+		row.Output.Artifact = "service"
+	}
 	if q.veto == nil {
 		row.Withheld = "credential_guard_unavailable"
+	} else if q.online != nil && (q.veto(inspection.JSON, q.source) != inspection.Clean || !q.noticeClean()) {
+		row.Withheld = "content_withheld"
 	} else {
 		switch q.veto(inspection.Text, []byte(q.text)) {
 		case inspection.Clean:
@@ -66,9 +75,44 @@ func (q *commandOutput) Next(ctx context.Context) (launcher.InspectionPage, erro
 	}
 	if row.Withheld != "" {
 		row.Output.Availability = row.Withheld
+	} else if v := q.online; v != nil {
+		row.Online, row.Operation, row.ToolID = v.Online, v.Operation, v.ToolID
+		row.AgentID, row.SessionID, row.ContextID, row.TurnID = v.AgentID, v.SessionID, v.ContextID, v.TurnID
 	}
 	return launcher.InspectionPage{QueryID: q.id, ThroughSequence: q.through, Kind: "output", Mode: mode,
 		Rows: []launcher.TimelineRow{row}, Next: row.Withheld == "" && q.offset < len(q.text)}, ctx.Err()
+}
+
+func (q *ownerOutput) noticeClean() bool {
+	raw, err := json.Marshal(q.online.Online)
+	return err == nil && q.veto(inspection.JSON, raw) == inspection.Clean
+}
+
+func serviceAnswer(raw []byte) (string, error) {
+	var answer struct {
+		Content    []struct{ Type, Text string }
+		Structured json.RawMessage `json:"structuredContent"`
+		Code       json.RawMessage
+		Message    string
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		return "", err
+	}
+	var lines []string
+	if answer.Code != nil {
+		lines = append(lines, string(answer.Code)+": "+answer.Message)
+	}
+	for _, block := range answer.Content {
+		if block.Type == "text" {
+			lines = append(lines, block.Text)
+		} else {
+			lines = append(lines, "[non-text content omitted]")
+		}
+	}
+	if answer.Structured != nil {
+		lines = append(lines, string(answer.Structured))
+	}
+	return strings.Join(lines, "\n"), nil
 }
 
 type inspectionConnection struct {
@@ -156,7 +200,7 @@ func (c *connection) dispatchInspection(r launcher.Request) {
 					continue
 				}
 				switch row.Operation {
-				case "folder.read", "folder.search", "folder.write", "folder.edit", "folder.rename", "folder.delete", "command.run", "web.search":
+				case "folder.read", "folder.search", "folder.write", "folder.edit", "folder.rename", "folder.delete", "command.run", "web.search", "service.read", "service.change":
 				case "web.read", "unrecognized":
 					if row.Status == "ok" {
 						continue
@@ -166,6 +210,12 @@ func (c *connection) dispatchInspection(r launcher.Request) {
 				}
 				cause := row.Cause
 				switch v := owner.InspectionToolNotice(c.ctx, row.Sequence, page.ThroughSequence).(type) {
+				case session.OnlineNotice:
+					if v.ToolID != row.ToolID || row.Operation != "service."+v.Kind {
+						continue
+					}
+					wire := wireOnlineNotice(v)
+					row.Online = &wire
 				case session.CommandNotice:
 					if v.ToolID != row.ToolID {
 						continue
@@ -200,7 +250,7 @@ func (c *connection) dispatchInspection(r launcher.Request) {
 				}
 				// Keep the original page and cursor even if this optional detail cannot fit.
 				if raw, err := json.Marshal(page); err != nil || len(raw) > launcher.MaxInspectionBytes {
-					row.Folder, row.Web, row.Searched, row.Command = nil, nil, nil, nil
+					row.Folder, row.Web, row.Searched, row.Command, row.Online = nil, nil, nil, nil, nil
 					row.Cause = cause
 				}
 			}
@@ -246,6 +296,30 @@ func (c *connection) inspect(r launcher.Request, store inspection.Store) (any, e
 		if err := closeQuery(); err != nil {
 			return nil, err
 		}
+		if args.Artifact == "service" {
+			service := c.host.composition.Service
+			if service == nil {
+				return nil, &inspection.Failure{Code: "inspection_not_ready"}
+			}
+			through := int64(store.Durable())
+			v, end, raw, err := service.OnlineOutput(c.ctx, args.Sequence, through)
+			if errors.Is(err, agents.ErrUnavailable) || errors.Is(err, agents.ErrDenied) {
+				return nil, &inspection.Failure{Code: "inspection_output_not_recorded"}
+			}
+			if err != nil {
+				return nil, err
+			}
+			text, err := serviceAnswer(raw)
+			if err != nil {
+				return nil, &inspection.Failure{Code: "inspection_read_failed"}
+			}
+			wire := wireOnlineNotice(v)
+			row := &launcher.TimelineRow{AgentID: end.AgentID, SessionID: end.ExecutionSessionID, ContextID: end.ContextID,
+				TurnID: end.TurnID, Operation: "service." + v.Kind, Online: &wire, ToolID: v.ToolID}
+			s.query = &ownerOutput{id: uuid.NewV7(), sequence: args.Sequence, through: through, diagnostic: s.diagnostic,
+				veto: s.veto, online: row, source: raw, text: text}
+			break
+		}
 		if args.Artifact == "command" {
 			service := c.host.composition.Service
 			if service == nil {
@@ -263,7 +337,7 @@ func (c *connection) inspect(r launcher.Request, store inspection.Store) (any, e
 			if len(stdout) == 0 || stdout[len(stdout)-1] != '\n' {
 				stdout += "\n"
 			}
-			s.query = &commandOutput{id: uuid.NewV7(), sequence: args.Sequence, through: int64(store.Durable()),
+			s.query = &ownerOutput{id: uuid.NewV7(), sequence: args.Sequence, through: int64(store.Durable()),
 				diagnostic: s.diagnostic, veto: s.veto, text: "stdout: " + stdout + "stderr: " + stderr}
 			break
 		}

@@ -34,6 +34,16 @@ func (c loseRestoreReply) RestoreFolder(ctx context.Context, id uuid.UUID, a lau
 	return v, err
 }
 
+func (c loseRestoreReply) ChangeServices(ctx context.Context, id uuid.UUID, q launcher.ServicesChange) (launcher.ServicesChangeResult, error) {
+	v, err := c.Client.ChangeServices(ctx, id, q)
+	if err == nil && v.Sequence != 0 {
+		_ = c.wire.Close()
+		<-c.Done()
+		return launcher.ServicesChangeResult{}, launcherclient.ErrConnectionLost
+	}
+	return v, err
+}
+
 func ownerWindow(t *testing.T, ctx context.Context, fixture agents.TerminalHostFixture) (*terminalView, string, *gatedTerminalTransport, <-chan *gatedTerminalTransport, func()) {
 	t.Helper()
 	stop, _, _, _ := startTerminalHost(t, ctx, fixture)
@@ -54,7 +64,7 @@ func openOwnerWindow(t *testing.T, ctx context.Context, fixture agents.TerminalH
 		for _, row := range rows {
 			a.Contexts = append(a.Contexts, terminal.Context{ContextID: row.ContextID, Title: row.Title})
 		}
-		return terminal.Connection{Agents: []terminal.Agent{a}, HostStatus: &status, HostID: c.Welcome.HostID, ConnectionID: c.Welcome.ConnectionID, Tools: c, Folders: c, Inspector: c, Code: terminalCode, Done: c.Done(), Err: c.Err, Close: c.Close}, nil
+		return terminal.Connection{Agents: []terminal.Agent{a}, HostStatus: &status, HostID: c.Welcome.HostID, ConnectionID: c.Welcome.ConnectionID, Tools: c, Services: c, Folders: c, Inspector: c, Code: terminalCode, Done: c.Done(), Err: c.Err, Close: c.Close}, nil
 	}
 	first, err := connect(ctx, client, rows)
 	if err != nil {
@@ -62,6 +72,7 @@ func openOwnerWindow(t *testing.T, ctx context.Context, fixture agents.TerminalH
 	}
 	if loseReply {
 		first.Folders = loseRestoreReply{client, transport}
+		first.Services = loseRestoreReply{client, transport}
 	}
 	reopened := make(chan *gatedTerminalTransport, 1)
 	reconnect := func(ctx context.Context) (terminal.Connection, error) {

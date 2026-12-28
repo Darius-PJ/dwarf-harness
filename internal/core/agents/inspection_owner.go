@@ -173,6 +173,29 @@ func (s *Service) InspectionToolNotice(ctx context.Context, sequence, through in
 	return notice
 }
 
+// OnlineOutput is an owner-only lookup by tool result, never an object or
+// end supplied by a caller. InspectionToolNotice verifies the start, request
+// and effect receipt join. No other record can produce an OnlineNotice.
+func (s *Service) OnlineOutput(ctx context.Context, sequence, through int64) (session.OnlineNotice, ledger.Record, []byte, error) {
+	notice, ok := s.InspectionToolNotice(ctx, sequence, through).(session.OnlineNotice)
+	if !ok || notice.EndSequence == 0 || notice.Outcome != "returned" || notice.Cause == "service_credential_reflected" {
+		return notice, ledger.Record{}, nil, ErrUnavailable
+	}
+	if err := s.enter(ctx); err != nil {
+		return notice, ledger.Record{}, nil, err
+	}
+	defer s.active.Done()
+	end, found, err := s.sourceRecord(ctx, nil, int64(notice.EndSequence), uint64(through))
+	if err != nil {
+		return notice, ledger.Record{}, nil, err
+	}
+	if !found || end.Type != ledger.TypeRuntimeOnlineActionEnded {
+		return notice, ledger.Record{}, nil, ErrUnavailable
+	}
+	raw, err := s.ReadInspectionObject(ctx, end, "result")
+	return notice, end, raw, err
+}
+
 // ReadInspectionObject accepts references only from a verified operational
 // record. It never uses a supplied path, a materialization or a current head.
 func (s *Service) ReadInspectionObject(ctx context.Context, source ledger.Record, artifact string) ([]byte, error) {

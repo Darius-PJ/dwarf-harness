@@ -206,6 +206,29 @@ func (r *runner) inspectionRow(row launcher.TimelineRow, page launcher.Inspectio
 			r.lastOutput = &copy
 		}
 	}
+	if row.Online != nil {
+		r.showOnline(m, *row.Online, row.Kind == "output", row.Text)
+		return
+	}
+	if r.cfg.Format == Plain && row.Withheld == "" && row.Visibility != "sealed" {
+		var fact string
+		switch row.Kind {
+		case ledger.TypeRuntimeOnlineServiceChanged:
+			fact = "Recorded an online service connection or catalogue change."
+		case ledger.TypeRuntimeOnlineActionRequested:
+			fact = "Recorded a service request. This does not prove it was sent."
+		case ledger.TypeRuntimeOnlineActionEnded:
+			fact = "Recorded a service ending. The tool result gives the outcome."
+		case ledger.TypeRuntimeToolStarted, ledger.TypeRuntimeToolResult:
+			if onlineAction(row.Operation) || row.Operation == "service.inspect" {
+				fact = fmt.Sprintf("Service tool %s: %s. See /cause @%d.", row.Operation, row.Status, r.messages.count+1)
+			}
+		}
+		if fact != "" {
+			r.report(m, fact)
+			return
+		}
+	}
 	if row.Command != nil {
 		m.sequence("command", row.Command.Sequence)
 		r.showCommand(m, row)

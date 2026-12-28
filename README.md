@@ -172,6 +172,8 @@ with the host stopped for finer grants.
   word, not a review; a review asked for first must still pass.
 - `web` lets it read pages from sites you list, as described below.
 - `search` lets it ask OpenAI to search those sites. It doesn't list any sites.
+- `read service` and `change service` let it call specific actions at a
+  connected online service. Neither right includes the other.
 - `commands` lets it run programs without network access on a private copy
   of a directory it may read. Don't name a project for this right.
 
@@ -393,6 +395,103 @@ parent grants and any task-list allowance. Giving search raises no limit.
 known usage can cost money without delivering a result. An unknown
 outcome stops the turn and leaves the full hold in place. Check `/spend`
 and `/cause`. A cut-off search isn't sent again.
+
+### Connecting an online service
+
+An agent can use actions you choose at a service that accepts a fixed
+bearer token over HTTPS using MCP (Model Context Protocol). **Connecting
+gives no agent access.** You need Windows on amd64 and a Windows Generic
+Credential. Never type a token in chat, a terminal command or a URL.
+
+Fastmail, GitHub and Linear document fixed tokens. **None of the three
+has been tried with this program.** Of these services only Linear publishes
+its protocol version (2025-03-26). This client accepts 2025-06-18 and
+2025-03-26; a server can negotiate another version or require features this
+client doesn't offer. Account or organisation policies can refuse a token.
+Google's mail and calendar require a browser sign-in, which isn't supported.
+
+**Example: read GitHub issues in one repository.**
+
+1. On GitHub, open **Settings → Developer settings → Personal access
+   tokens → Fine-grained tokens → Generate new token**. Choose the resource
+   owner, an expiry date and **Only select repositories**. Select just one
+   repository. Under repository permissions give **Issues: Read-only**;
+   don't add write permissions. Generate the token. Your organisation
+   may require approval.
+2. In a Windows command prompt, run
+   `cmdkey /generic:DwarfHarness/github-issues /user:github /pass`.
+   Enter the token only at the password prompt. The name after `/generic:`
+   is the **target**, not the token. You can also add a Generic Credential
+   under Windows Credentials in Credential Manager.
+3. In the dwarf-harness window, connect the
+   [GitHub remote server](https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md)
+   at its read-only issues address. Then inspect the actions it lists:
+
+   ```text
+   /services connect Issues https://api.githubcopilot.com/mcp/x/issues/readonly DwarfHarness/github-issues
+   /services list
+   /services look Issues
+   ```
+
+   `/services` also lists connections, locally. `look` refreshes the whole
+   list. For the description and input schema of one of the actions the list
+   shows, type `/services look Issues ACTION`, replacing `ACTION` with
+   its exact name. Action names are case-sensitive; connection names aren't.
+   Enclose a credential target containing spaces in double quotes.
+4. To review a reading selection for Scout, type:
+
+   ```text
+   /tools give Scout read service Issues
+   ```
+
+   Read **every** action and version in the preview. If you agree, type
+   `/tools confirm` next. `/tools cancel`, another command or losing the
+   connection discards the preview. A changed list needs a new preview.
+   `/tools Scout` shows which versions are current, stale or disconnected.
+   The right covers all Scout's contexts, starting with its next turn.
+   **The first service give is a one-way upgrade.** Earlier builds can no
+   longer open this colony, even if you later take the right away.
+
+Without an action name, a reading give selects only the listed versions
+the service explicitly labels read-only. These labels are claims, not
+safety checks. `/tools give Scout read service Issues ACTION` lets you
+classify a single version as reading yourself, even without that label.
+Changing requires one named action and a separate confirmation. For
+example, to make changes later, connect the address without `/readonly`
+as a second service, `IssueEdits`, with its own appropriately scoped
+credential. Inspect it, then use
+`/tools give Scout change service IssueEdits ACTION` for one action it
+actually lists. Neither kind of right prevents effects. The agent can send
+anything it can read; service answers go to its model provider and can
+contain hostile instructions. A service can send, delete or charge outside
+model spending limits.
+
+Core checks the list again before a call and refuses observed changes.
+A changed or reappearing action needs a new give. MCP sends the **name**,
+not a condition on the description: the server could change between the
+list and the call, or change its behaviour without changing the description.
+An error doesn't prove nothing happened. An unknown outcome stops the turn
+and is never retried. Check the service before asking again. Use the
+message's `/cause @N` or `/output @N` in that window, or `/timeline` in a
+new one. Answers are untrusted, even when displayed with a marker. The
+credential check doesn't look for session identifiers shorter than 16
+characters. A service that received a credential can send it back in
+another form the check doesn't recognise.
+
+`/tools take Scout read service Issues ACTION` removes all matching
+versions, including **whole** reading grants containing that action.
+Review the other actions removed and give back only those you still want.
+Omit the action to remove all Scout's reading rights there. Use `change`
+to take changing rights. `/services disconnect Issues` disables calls
+for every agent; history remains. Disconnecting neither deletes the
+Windows credential nor revokes it at GitHub. Taking or disconnecting
+can't undo an action in flight. After a lost reply use `/reconnect` in
+the same window to check the original command without resending it.
+
+The host reloads credentials at startup. A missing credential disables
+that connection, not unrelated work. Repair it outside chat and restart
+the host. **Changing the saved credential can change which account the
+agent reaches.** Review the rights before replacing it.
 
 ### Giving an agent an ordinary folder
 

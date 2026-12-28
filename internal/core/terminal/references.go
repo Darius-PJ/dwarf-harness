@@ -213,6 +213,9 @@ func (r *runner) inspectReference(name string, fields []string) {
 			q := &inspectionCommand{kind: name, commandSequence: n, localCauses: r.localCauses}
 			if m.canReadOutput() {
 				q.origin, q.output = m, m.output
+				if m.output.Artifact == "service" {
+					q.commandSequence = 0 // an advertised service reference, not a command number
+				}
 				if q.output.Artifact == "" {
 					q.output.Artifact = "diagnostic"
 				}
@@ -228,7 +231,7 @@ func (r *runner) inspectReference(name string, fields []string) {
 	q := &inspectionCommand{kind: name, origin: m, localCauses: r.localCauses}
 	switch name {
 	case "/output":
-		if len(fields) > 2 || len(fields) == 2 && !outputArtifact(fields[1]) {
+		if len(fields) > 2 || len(fields) == 2 && (m.output.Artifact == "service" || !outputArtifact(fields[1])) {
 			r.cause(m.ids, "inspection_invalid_selection", "")
 			return
 		}

@@ -189,6 +189,8 @@ func (q *Query) projectCauses(ctx context.Context, record ledger.Record, rows []
 			switch row.Operation {
 			case "command.run":
 				code = "command_finished"
+			case "service.read", "service.change":
+				code = "service_finished"
 			case "web.search":
 				code = "web_searched"
 			default:

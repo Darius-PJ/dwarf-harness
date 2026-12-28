@@ -185,6 +185,7 @@ type TimelineRow struct {
 	Web             *WebNotice         `json:"web,omitempty"`
 	Searched        *WebSearched       `json:"searched,omitempty"`
 	Command         *CommandNotice     `json:"command,omitempty"`
+	Online          *OnlineNotice      `json:"online,omitempty"`
 	Spend           *InspectionSpend   `json:"spend,omitempty"`
 	Task            *InspectionTask    `json:"task,omitempty"`
 	Storage         *InspectionStorage `json:"storage,omitempty"`
@@ -274,8 +275,8 @@ func validateInspection(value any) error {
 			}
 		}
 	case InspectOutput:
-		if p.Sequence <= 0 || p.Offset < 0 || p.Artifact == "command" && p.Offset != 0 ||
-			!slices.Contains([]string{"diagnostic", "events", "stderr", "stdout", "argument", "result", "final", "command"}, p.Artifact) {
+		if p.Sequence <= 0 || p.Offset < 0 || (p.Artifact == "command" || p.Artifact == "service") && p.Offset != 0 ||
+			!slices.Contains([]string{"diagnostic", "events", "stderr", "stdout", "argument", "result", "final", "command", "service"}, p.Artifact) {
 			return ErrProtocol
 		}
 	case InspectCause:
@@ -297,12 +298,13 @@ func validateInspection(value any) error {
 			return ErrProtocol
 		}
 		for _, row := range p.Rows {
-			commandOutput := row.Output != nil && row.Output.Artifact == "command"
-			if commandOutput && (p.Kind != "output" || row.Kind != "output" || row.Output.SourceSequence != row.Sequence ||
+			ownerOutput := row.Output != nil && (row.Output.Artifact == "command" || row.Output.Artifact == "service")
+			if ownerOutput && (p.Kind != "output" || row.Kind != "output" || row.Output.SourceSequence != row.Sequence ||
+				row.Output.Artifact == "service" && row.Text != "" && (row.Online == nil || row.Online.Outcome != "returned") ||
 				row.Text != "" && (row.Output.Availability != "available" || row.Visibility == "sealed" || row.Withheld != "")) {
 				return ErrProtocol
 			}
-			if row.Sequence > p.ThroughSequence || p.Mode == "ordinary" && (row.ChangedPath != "" || row.WorkspacePath != "" || row.Text != "" && !commandOutput || row.Storage != nil && row.Storage.Path != "") {
+			if row.Sequence > p.ThroughSequence || p.Mode == "ordinary" && (row.ChangedPath != "" || row.WorkspacePath != "" || row.Text != "" && !ownerOutput || row.Storage != nil && row.Storage.Path != "") {
 				return ErrProtocol
 			}
 		}
@@ -311,6 +313,10 @@ func validateInspection(value any) error {
 			return ErrTooLarge
 		}
 	case TimelineRow:
+		if p.Online != nil && (p.Online.ToolID != p.ToolID || p.Operation != "service."+p.Online.Kind ||
+			p.Command != nil || p.Web != nil || p.Searched != nil || p.Folder != nil || p.Withheld != "" || p.Visibility == "sealed") {
+			return ErrProtocol
+		}
 		if p.Web != nil && (strings.HasPrefix(p.Web.Cause.Code, "search_") != (p.Operation == "web.search") ||
 			p.Operation == "web.search" && p.Status != p.Web.Outcome) {
 			return ErrProtocol
@@ -337,7 +343,7 @@ func validateInspection(value any) error {
 			}
 		}
 	case InspectionOutput:
-		if p.SourceSequence <= 0 || p.Bytes < 0 || !slices.Contains([]string{"diagnostic", "events", "stderr", "stdout", "argument", "result", "final", "command"}, p.Artifact) || !slices.Contains([]string{"recorded", "not_recorded", "sealed", "available", "artifact_missing", "artifact_corrupt", "artifact_unavailable", "content_withheld", "credential_guard_unavailable", "unsupported_body", "withheld_local_content"}, p.Availability) {
+		if p.SourceSequence <= 0 || p.Bytes < 0 || !slices.Contains([]string{"diagnostic", "events", "stderr", "stdout", "argument", "result", "final", "command", "service"}, p.Artifact) || !slices.Contains([]string{"recorded", "not_recorded", "sealed", "available", "artifact_missing", "artifact_corrupt", "artifact_unavailable", "content_withheld", "credential_guard_unavailable", "unsupported_body", "withheld_local_content"}, p.Availability) {
 			return ErrProtocol
 		}
 	}

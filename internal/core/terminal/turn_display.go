@@ -256,7 +256,7 @@ func reasonText(reason string, n uint64) (string, string) {
 	case "content_invalid":
 		return "content was withheld by the guard", "Remove sensitive or invalid content at its source."
 	case "unresolved_result":
-		return "a model call's result is unknown", "Check /spend for any money still reserved."
+		return "a call's result is unknown", "Check /timeline and any service involved before asking again. Check /spend for any money still reserved."
 	case "provider_error":
 		return "the model provider gave no usable result", "Check the provider's service status before sending that work again."
 	case "request_too_large":
@@ -417,7 +417,7 @@ func (r *runner) plainTurn(ids lineIDs, v session.TurnView, source turnRead) {
 	case "finishing":
 		state = "saving its ending; not ended yet"
 	case "recovery_pending":
-		state = "cut off; can't resume and recovery isn't finished. Restart the host to finish recovery before new work."
+		state = "cut off; can't resume and recovery isn't finished." + r.onlineRecovery(ids) + " Restart the host to finish recovery before new work."
 	default:
 		r.report(m, fmt.Sprintf("%swork state unknown in this build. See /cause @%d.", prefix, r.messages.count+1))
 		return
@@ -438,6 +438,10 @@ func toolWords(v ledger.RuntimeToolStarted) (past, action string) {
 		path = quoteValue(v.Target.PathPrefix)
 	}
 	switch v.Operation {
+	case "service.read", "service.change":
+		return "called a service", "call a service"
+	case "service.inspect":
+		return "inspected service actions", "inspect service actions"
 	case "web.read":
 		return "read a web page", "read a web page"
 	case "web.search":
@@ -513,6 +517,11 @@ func toolMessage(m message, start ledger.RuntimeToolStarted, id uuid.UUID) messa
 func (r *runner) flushTools(t *turnState) {
 	for id, tool := range t.display.tools {
 		start := tool.start
+		if onlineAction(start.Operation) {
+			r.report(toolMessage(message{ids: t.ids}, start, id), "The service action has no confirmed result in this window. It may have happened. Check /timeline and the service before asking for another action.")
+			delete(t.display.tools, id)
+			continue
+		}
 		_, action := toolWords(start)
 		if action == "" {
 			action = "use a tool"

@@ -68,6 +68,9 @@ var operations = map[string]operation{
 	"session.list":         operationOf[SessionList, SessionListResult](HostScope, NoIdempotency),
 	"tools.list":           operationOf[ToolsList, ToolsListResult](ColonyOwnerScope, NoIdempotency),
 	"tools.change":         operationOf[ToolsChange, ToolsChangeResult](ColonyOwnerScope, NativeReceipt),
+	"tools.preview":        operationOf[ToolsPreview, ToolsPreviewResult](ColonyOwnerScope, NoIdempotency),
+	"services.list":        operationOf[ServicesList, ServicesListResult](ColonyOwnerScope, NoIdempotency),
+	"services.change":      operationOf[ServicesChange, ServicesChangeResult](ColonyOwnerScope, NativeReceipt),
 	"folder.changes":       operationOf[FolderChanges, FolderChangesResult](ColonyOwnerScope, NoIdempotency),
 	"folder.restore":       operationOf[FolderRestore, FolderRestoreResult](ColonyOwnerScope, NativeReceipt),
 	"folder.forget":        operationOf[FolderForget, FolderForgetResult](ColonyOwnerScope, NoIdempotency),
@@ -439,6 +442,50 @@ func validateValue(value any) error {
 		if p.Change.RecordType != "runtime.task_list_changed" {
 			return ErrProtocol
 		}
+	case ServicesList:
+		if (p.Attempt != nil) != (p.ServiceID != (uuid.UUID{})) {
+			return ErrProtocol
+		}
+	case ServicesListResult:
+		if len(p.Rows) > 16 || !slices.Contains([]string{"", "applied", "deciding", "not_applied"}, p.AttemptState) {
+			return ErrProtocol
+		}
+	case ServiceConnection:
+		if p.Name == "" || p.Disabled != "" && !refusalToken(p.Disabled) {
+			return ErrProtocol
+		}
+	case ServicesChange:
+		if p.Name == "" || !slices.Contains([]string{"connect", "look", "disconnect"}, p.Action) ||
+			(p.Action == "connect") != (p.CredentialTarget != "") || (p.Action == "connect") != (p.Endpoint != "") ||
+			p.Action != "look" && p.Tool != "" {
+			return ErrProtocol
+		}
+	case ServicesChangeResult:
+		if p.Sequence > math.MaxInt64 || p.Cause == "" && p.Sequence == 0 || p.Cause != "" && !refusalToken(p.Cause) ||
+			len(p.Entries) > 512 || p.Descriptor != "" && len(p.Entries) != 1 {
+			return ErrProtocol
+		}
+	case ServiceAction:
+		if p.Name == "" || len(p.Name) > 128 || p.Revision < 1 || !slices.Contains([]string{"", "current", "stale", "disconnected"}, p.Status) {
+			return ErrProtocol
+		}
+	case ToolsPreview:
+		if !serviceRight(p.Right) || p.Agent == "" || p.Name == "" || p.Action == "*" || p.Right == "service_change" && p.Action == "" {
+			return ErrProtocol
+		}
+	case ToolsPreviewResult:
+		if (p.Give == nil) != (p.Cause != "") || p.Cause != "" && !refusalToken(p.Cause) ||
+			p.Give != nil && (p.Give.Action != "give" || p.Give.Service == nil) {
+			return ErrProtocol
+		}
+	case OnlineNotice:
+		if p.Kind != "read" && p.Kind != "change" || !slices.Contains([]string{"returned", "not_sent", "unknown"}, p.Outcome) ||
+			p.Outcome != "returned" && (p.RemoteError || p.Withheld) || p.Cause != "" && !refusalToken(p.Cause) ||
+			p.Revision < 0 || p.EndSequence > math.MaxInt64 || (p.RequestSequence == 0) != (p.EndSequence == 0) ||
+			p.RequestSequence == 0 && p.Outcome != "not_sent" || p.RequestSequence != 0 &&
+			(p.RequestSequence >= p.EndSequence || p.ServiceID == (uuid.UUID{}) || p.BindingID == (uuid.UUID{}) || p.ArgumentsSHA256 == "") {
+			return ErrProtocol
+		}
 	case ToolsList:
 		if p.Limit < 1 || p.Limit > MaxPageRows || (p.AfterAgentID != (uuid.UUID{})) != (p.ThroughSeq != nil) || p.ThroughSeq != nil && *p.ThroughSeq < 0 {
 			return ErrProtocol
@@ -458,13 +505,14 @@ func validateValue(value any) error {
 		}
 	case ToolsRight:
 		if !toolRight(p.Right) || len(p.Operations) == 0 || isFolderRight(p.Right) != (p.Folder != nil) ||
+			serviceRight(p.Right) != (p.Service != nil) || p.Service != nil && (p.Project != "" || p.WorkspaceID != (uuid.UUID{}) || len(p.Service.Actions) == 0) ||
 			(p.Folder != nil || p.Right == "web" || p.Right == "commands" || p.Right == "search") && (p.Project != "" || p.WorkspaceID != (uuid.UUID{})) ||
 			(p.Right == "search") != (p.Provider != "") || (p.Provider == "") != (p.Model == "") ||
 			(p.Right == "web") != (p.Site != "" || p.AllPublic) || p.AllPublic && p.Site != "" {
 			return ErrProtocol
 		}
 	case ToolsChange:
-		if p.Agent == "" || p.Action != "give" && p.Action != "take" || !toolRight(p.Right) ||
+		if p.Agent == "" || p.Action != "give" && p.Action != "take" || !toolRight(p.Right) || !validServiceChange(p) ||
 			p.Project != "" && (p.Right == "tasks" || p.Right == "finish" || p.Right == "web" || p.Right == "commands" || p.Right == "search" || isFolderRight(p.Right)) ||
 			p.Search != nil && (p.Right != "search" || p.Action != "give") ||
 			p.Web != nil && (p.Right != "web" || p.Web.All && p.Web.Site != "") ||
@@ -474,7 +522,10 @@ func validateValue(value any) error {
 			return ErrProtocol
 		}
 	case ToolsChangeResult:
-		if !toolRight(p.Right) || !slices.Contains([]string{"given", "taken", "already_held", "not_held", "agent_unknown", "project_required", "project_unknown", "grant_spans_projects", "grant_limit", "too_many_grants", "folder_path_invalid", "folder_not_allowed", "confirmation_required", "site_invalid", "search_route_missing", "search_route_choice", "search_route_held"}, p.Outcome) ||
+		if !toolRight(p.Right) || !slices.Contains([]string{"given", "taken", "already_held", "not_held", "agent_unknown", "project_required", "project_unknown", "grant_spans_projects", "grant_limit", "too_many_grants", "folder_path_invalid", "folder_not_allowed", "confirmation_required", "site_invalid", "search_route_missing", "search_route_choice", "search_route_held", "service_refused"}, p.Outcome) ||
+			(p.ServiceCause != "") != (p.Outcome == "service_refused") || p.ServiceCause != "" && !refusalToken(p.ServiceCause) ||
+			!serviceRight(p.Right) && (p.Service != nil || p.ServiceCause != "" || len(p.Collateral) != 0) ||
+			serviceRight(p.Right) && (p.Project != "" || p.WorkspaceID != (uuid.UUID{}) || (p.Outcome == "given" || p.Outcome == "taken") && !p.Replayed && p.Service == nil) ||
 			p.SitesLeft < 0 || p.SuggestedSite != "" && p.Outcome != "site_invalid" ||
 			p.Right != "web" && (p.Site != "" || p.Outcome == "site_invalid" || p.Outcome == "confirmation_required") ||
 			p.Right != "search" && p.Right != "web" && (p.AllPublicHeld || p.SitesLeft != 0) ||
@@ -726,6 +777,9 @@ func validateValue(value any) error {
 		if reflect.TypeOf(p.Data) != typ {
 			return ErrProtocol
 		}
+		if p.Type == "service.finished" && p.TurnID == (uuid.UUID{}) {
+			return ErrProtocol
+		}
 		if cmd, ok := p.Data.(CommandNotice); ok && ((p.Type == "command.started") != (cmd.Outcome == "") ||
 			p.Type == "command.started" && cmd.Sequence != uint64(p.Sequence) || p.TurnID == (uuid.UUID{})) {
 			return ErrProtocol
@@ -814,7 +868,7 @@ func ToolRights() []string {
 }
 
 func toolRight(right string) bool {
-	return isFolderRight(right) || slices.Contains(ToolRights(), right)
+	return isFolderRight(right) || serviceRight(right) || slices.Contains(ToolRights(), right)
 }
 
 func isFolderRight(right string) bool {
@@ -862,6 +916,8 @@ func eventDataType(kind string) (reflect.Type, string) {
 		return reflect.TypeFor[TaskBinding](), ""
 	case "continue.changed":
 		return reflect.TypeFor[TaskListNotice](), ""
+	case "service.finished":
+		return reflect.TypeFor[OnlineNotice](), ""
 	case "command.started", "command.finished":
 		return reflect.TypeFor[CommandNotice](), ""
 	case "folder.finished":

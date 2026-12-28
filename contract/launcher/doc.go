@@ -104,6 +104,9 @@
 //	session.list       host     no      absent         none
 //	tools.list         owner    no      absent         none
 //	tools.change       owner    yes     absent         native receipt
+//	tools.preview      owner    no      absent         none
+//	services.list      owner    no      absent         none
+//	services.change    owner    yes     absent         native receipt
 //	folder.changes     owner    no      absent         none
 //	folder.restore     owner    yes     absent         native receipt
 //	folder.forget      owner    no      absent         none
@@ -167,6 +170,9 @@
 //	session.list       SessionList        SessionListResult
 //	tools.list         ToolsList          ToolsListResult
 //	tools.change       ToolsChange        ToolsChangeResult
+//	tools.preview      ToolsPreview       ToolsPreviewResult
+//	services.list      ServicesList       ServicesListResult
+//	services.change    ServicesChange     ServicesChangeResult
 //	folder.changes     FolderChanges      FolderChangesResult
 //	folder.restore     FolderRestore      FolderRestoreResult
 //	folder.forget      FolderForget       FolderForgetResult
@@ -249,6 +255,14 @@
 // command.started and command.finished carry CommandNotice; inspection
 // uses the request sequence for the command, including inspect.output with
 // artifact command (the agent's untrusted streams, subject to the source veto).
+//
+// services.change connects by credential target, refreshes the catalogue
+// or disconnects. services.list reads local state and resolves a lost reply
+// by command and service identity. tools.preview returns a complete pinned
+// give for tools.change, not permission. service.finished replaces a generic
+// tool result; inspect.output artifact service takes that result's sequence
+// and reads only the stored sanitized answer, subject to the source veto.
+// The window startup claim also covers disabled service connections.
 //
 // task_list.set takes on (positive turns, duration in ns and allowance in
 // micros), off, stop or resume. The native command receipt, not a launcher
@@ -351,6 +365,7 @@
 //	folder.finished               FolderNotice                  full
 //	command.started               CommandNotice                 full
 //	command.finished              CommandNotice                 full
+//	service.finished              OnlineNotice                  full
 //	web.refused                   WebNotice                     full
 //	web.searched                  WebSearched                   full
 //	tool.output                   ObjectRef                     full

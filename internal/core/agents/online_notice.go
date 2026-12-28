@@ -47,6 +47,7 @@ func (s *Service) onlineNotice(ctx context.Context, origin ledger.Origin, start 
 		a, end := m.online.sub.Arguments.(ledger.OnlineCallArguments), g.end()
 		n.ServiceID, n.BindingID, n.Action, n.Revision, n.DescriptorSHA256, n.Target = a.ServiceID, a.BindingID, a.Action, a.Revision, a.DescriptorSHA256, a.Target
 		n.RequestSequence, n.EndSequence = m.online.sequence, g.sequence
+		n.ArgumentsSHA256 = a.ArgumentsSHA256
 		n.Outcome, n.Cause, n.RemoteError = end.Outcome, end.Cause, end.RemoteError
 		n.Withheld = end.Outcome == "returned" && result.Outcome == "denied"
 	}
