@@ -73,7 +73,18 @@ type loopSource struct {
 	Head     Head   `json:"head"`
 }
 
-func (r *loopRuntime) start(ctx context.Context, reads *historyReadSet, ids submissionIDs, id uuid.UUID, input session.MessageSend, expected *session.ExpectedEntity) (_ *loopGroup, err error) {
+func (s *Service) loopCredential(setting LoopContextSettings, route ledger.RuntimePaidRouteConfigured) uuid.UUID {
+	var credential uuid.UUID
+	var version int64
+	for id, c := range s.p.paidCredentials {
+		if c.ScopeID == setting.CredentialScopeID && c.Provider == route.Profile.Provider && c.Version > version && s.paid.secrets[id] != nil {
+			credential, version = id, c.Version
+		}
+	}
+	return credential
+}
+
+func (r *loopRuntime) start(ctx context.Context, reads *historyReadSet, ids submissionIDs, id uuid.UUID, input session.MessageSend, expected *session.ExpectedEntity, run *taskListRun, through uint64) (_ *loopGroup, err error) {
 	s := r.service
 	setting, configured := r.settings[Binding{ids.agent, ids.context}]
 	r.mu.Lock()
@@ -137,6 +148,9 @@ func (r *loopRuntime) start(ctx context.Context, reads *historyReadSet, ids subm
 				return err
 			}
 		}
+		if run == nil && s.p.taskLists[ids.agent].turns[input.TurnID] {
+			return ErrCommandMismatch
+		}
 		var eligibilityErr error
 		first, eligibilityErr = s.classifyFirstAction(origin, id, input, setting.TaskBinding)
 		work, found, err := s.loadWork(ctx, reads, input.TurnID, s.p.through)
@@ -181,12 +195,7 @@ func (r *loopRuntime) start(ctx context.Context, reads *historyReadSet, ids subm
 		if err == nil && (route.Version != setting.ExpectedRouteVersion || route.CredentialScopeID != setting.CredentialScopeID || setting.MaxOutputTokens > route.Profile.OutputMax) {
 			err = &RefusalCause{Code: "route_revision", RouteID: setting.RouteID, class: ErrUnavailable}
 		}
-		var credentialVersion int64
-		for id, c := range s.p.paidCredentials {
-			if c.ScopeID == setting.CredentialScopeID && c.Provider == route.Profile.Provider && c.Version > credentialVersion && s.paid.secrets[id] != nil {
-				credential, credentialVersion = id, c.Version
-			}
-		}
+		credential = s.loopCredential(setting, route)
 		if err == nil && credential == (uuid.UUID{}) {
 			err = &RefusalCause{Code: "credential_missing", CredentialScopeID: setting.CredentialScopeID, class: ErrUnavailable}
 		}
@@ -253,7 +262,11 @@ func (r *loopRuntime) start(ctx context.Context, reads *historyReadSet, ids subm
 		}
 		admissionID = promised
 	}
-	native, err := s.executeScopedResult(ctx, scopedCaller{actor: "agent", binding: bindingOf(origin), fixed: ids}, "turn.start", TurnAdmission{CommandID: admissionID, GrantID: grant, TurnID: t.id, TaskBinding: setting.TaskBinding})
+	var guard func() error
+	if run != nil {
+		guard = r.listGuard(run, through, false)
+	}
+	native, err := s.executeScopedGuarded(ctx, scopedCaller{actor: "agent", binding: bindingOf(origin), fixed: ids}, "turn.start", TurnAdmission{CommandID: admissionID, GrantID: grant, TurnID: t.id, TaskBinding: setting.TaskBinding}, guard)
 	if err != nil {
 		return nil, agentError(err)
 	}
@@ -271,91 +284,170 @@ func (r *loopRuntime) start(ctx context.Context, reads *historyReadSet, ids subm
 	}
 	bound := false
 	defer func() {
-		if !bound {
+		if !bound || run != nil && owned {
 			_, endingErr := s.EndTurn(context.Background(), TurnEnding{CommandID: t.endingID, TurnID: t.id, ExpectedVersion: 1, Outcome: "released"})
 			if err == nil {
 				err = endingErr
 			}
 		}
 	}()
-	note := r.otherWork(t)
-	inputObject := loopInputObject{Schema: 1, Kind: "owner_input", Origin: origin, TurnID: t.id, Text: input.Text, Artifacts: slices.Clone(input.Artifacts), OtherWork: note}
-	if inputObject.Artifacts == nil {
-		inputObject.Artifacts = []ledger.ArtifactRef{}
-	}
 	t.ctx, t.cancel = context.WithCancel(context.Background())
 	defer func() {
 		if owned {
 			t.cancel()
-		}
-	}()
-	request, sources, err := r.render(ctx, t, &inputObject)
-	if err != nil {
-		return nil, err
-	}
-	t.request, t.sources, t.artifacts = request, sources, slices.Clone(input.Artifacts)
-	render := modelJSON(struct {
-		Schema            int                  `json:"schema"`
-		Origin            ledger.Origin        `json:"origin"`
-		TurnID            uuid.UUID            `json:"turn_id"`
-		RouteID           uuid.UUID            `json:"route_id"`
-		RouteVersion      int64                `json:"route_version"`
-		Provider          string               `json:"provider"`
-		Model             string               `json:"model"`
-		CredentialVersion uuid.UUID            `json:"credential_version"`
-		ToolsSHA256       ledger.Digest        `json:"tools_sha256"`
-		Sources           []loopSource         `json:"sources"`
-		Artifacts         []ledger.ArtifactRef `json:"artifacts"`
-		Request           providers.Request    `json:"request"`
-	}{1, origin, t.id, setting.RouteID, setting.ExpectedRouteVersion, t.profile.Provider, t.profile.ModelID, credential, sha256.Sum256(modelJSON(request.Tools)), sources, inputObject.Artifacts, request})
-	unlock, err := s.acquireScope(ctx, keyFor(ids, "context"))
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-	inputRef, err := s.publishLoopObject(ctx, origin, credential, modelJSON(inputObject))
-	if err != nil {
-		return nil, err
-	}
-	policyRef, err := s.publishLoopObject(ctx, origin, credential, modelJSON(policy))
-	if err != nil {
-		return nil, err
-	}
-	renderRef, err := s.publishLoopObject(ctx, origin, credential, render)
-	if err != nil {
-		return nil, err
-	}
-	// A view can read turn.started as soon as loop.bind is installed, before
-	// owner.initialize commits, so LiveText must already find the turn. It
-	// stays "admitted", which the scheduler, the deadline sweep, shutdown,
-	// status and otherWork all skip, until its owner exists.
-	r.mu.Lock()
-	r.turns[t.id] = t
-	r.mu.Unlock()
-	defer func() {
-		if owned {
 			r.mu.Lock()
 			delete(r.turns, t.id)
 			r.mu.Unlock()
 			t.live.close("discarded", nil, ErrUnavailable)
 		}
 	}()
-	g, err := s.commitLoop(ctx, id, ledger.LoopSubmission{Schema: 6, Actor: "owner", Origin: origin, TurnID: t.id, Operation: "loop.bind", Arguments: ledger.LoopBindArguments{TurnID: t.id, AdmissionCommandID: admissionID, InputObject: inputRef, PolicyObject: policyRef, RenderObject: renderRef}}, nil)
-	if err != nil {
-		return nil, err
-	}
-	bound = true
-	owner, err := s.initializeContinuation(ctx, g, policy, "ready", &t.reservation)
+	var g *loopGroup
+	var owner *continuationGroup
+	var render []byte
+	var inputObject loopInputObject
+	err = r.finishStart(run, t, func() error {
+		if render == nil {
+			inputObject = loopInputObject{Schema: 1, Kind: "owner_input", Origin: origin, TurnID: t.id, Text: input.Text, Artifacts: slices.Clone(input.Artifacts), OtherWork: r.otherWork(t)}
+			if run != nil {
+				inputObject.Kind = "assigned_task"
+			}
+			if inputObject.Artifacts == nil {
+				inputObject.Artifacts = []ledger.ArtifactRef{}
+			}
+			t.notices = nil
+			request, sources, err := r.render(ctx, t, &inputObject)
+			if err != nil {
+				return err
+			}
+			t.request, t.sources, t.artifacts = request, sources, slices.Clone(input.Artifacts)
+			render = modelJSON(struct {
+				Schema            int                  `json:"schema"`
+				Origin            ledger.Origin        `json:"origin"`
+				TurnID            uuid.UUID            `json:"turn_id"`
+				RouteID           uuid.UUID            `json:"route_id"`
+				RouteVersion      int64                `json:"route_version"`
+				Provider          string               `json:"provider"`
+				Model             string               `json:"model"`
+				CredentialVersion uuid.UUID            `json:"credential_version"`
+				ToolsSHA256       ledger.Digest        `json:"tools_sha256"`
+				Sources           []loopSource         `json:"sources"`
+				Artifacts         []ledger.ArtifactRef `json:"artifacts"`
+				Request           providers.Request    `json:"request"`
+			}{1, origin, t.id, setting.RouteID, setting.ExpectedRouteVersion, t.profile.Provider, t.profile.ModelID, credential, sha256.Sum256(modelJSON(request.Tools)), sources, inputObject.Artifacts, request})
+		}
+		unlock, err := s.acquireScope(ctx, keyFor(ids, "context"))
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if !bound {
+			inputRef, err := s.publishLoopObject(ctx, origin, credential, modelJSON(inputObject))
+			if err != nil {
+				return err
+			}
+			policyRef, err := s.publishLoopObject(ctx, origin, credential, modelJSON(policy))
+			if err != nil {
+				return err
+			}
+			renderRef, err := s.publishLoopObject(ctx, origin, credential, render)
+			if err != nil {
+				return err
+			}
+			// A view can read turn.started as soon as loop.bind is installed.
+			// LiveText must already find it; the scheduler skips admitted turns.
+			r.mu.Lock()
+			r.turns[t.id] = t
+			r.mu.Unlock()
+			g, err = s.commitLoop(ctx, id, ledger.LoopSubmission{Schema: 6, Actor: "owner", Origin: origin, TurnID: t.id, Operation: "loop.bind", Arguments: ledger.LoopBindArguments{TurnID: t.id, AdmissionCommandID: admissionID, InputObject: inputRef, PolicyObject: policyRef, RenderObject: renderRef}}, nil)
+			if err != nil {
+				return err
+			}
+			bound = true
+		}
+		owner, err = s.initializeContinuation(ctx, g, policy, "ready", &t.reservation)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
 	owned = false
 	r.mu.Lock()
-	t.binding, t.owner, t.state = g, owner.change, "ready"
+	t.binding = g
+	if t.owner.Version < owner.change.Version {
+		t.owner = owner.change
+	}
+	if run != nil {
+		run.turn = t
+		if run.cancel {
+			// Stop won during binding. Keep the turn out of the ready ring
+			// until its cancellation is authoritative.
+			r.mu.Unlock()
+			_, _, err = s.stopContinuation(context.Background(), origin, t.id, uuid.NewV7(), "cancelled", "owner")
+			if err != nil {
+				r.ownerFailure(t, err)
+				return g, nil
+			}
+			r.mu.Lock()
+		}
+	} else if live := r.lists[ids.agent]; live != nil && live.hold && !validID(live.owner) {
+		live.owner = t.id
+	}
+	t.state = "ready"
 	r.enqueue(t)
 	r.mu.Unlock()
 	r.notify()
 	return g, nil
+}
+
+// Only an admitted list turn waits here. Its worker retains the admission
+// and preparation, but no scope gate or lock, across the resource wait.
+func (r *loopRuntime) finishStart(run *taskListRun, t *loopTurn, bind func() error) error {
+	if run == nil {
+		return bind()
+	}
+	defer func() {
+		r.mu.Lock()
+		delete(r.bindingDeadlines, t.id)
+		r.mu.Unlock()
+	}()
+	for {
+		r.mu.Lock()
+		stopped := r.stopping || run.cancel
+		r.mu.Unlock()
+		if stopped {
+			return ErrClosed
+		}
+		s := r.service
+		s.mu.Lock()
+		now, err := s.samplePaidLocked()
+		s.mu.Unlock()
+		if err != nil || now >= t.policy.DeadlineUTCNS {
+			return ErrUnavailable
+		}
+		park := r.listParkCheck()
+		err = bind()
+		if !finishBusy(err) {
+			return err
+		}
+		generation := park()
+		var tail *BusyError
+		if generation == 0 || errors.As(err, &tail) && tail.Reason == "ledger_tail" {
+			continue
+		}
+		r.mu.Lock()
+		r.bindingDeadlines[t.id] = t.policy.DeadlineUTCNS
+		select {
+		case r.wake <- struct{}{}:
+		default:
+		}
+		for !run.cancel && !r.stopping && generation == r.generation.Load() {
+			changed := r.changed
+			r.mu.Unlock()
+			<-changed
+			r.mu.Lock()
+		}
+		r.mu.Unlock()
+	}
 }
 
 func (s *Service) retryLoopStart(ctx context.Context, ids submissionIDs, id uuid.UUID, input session.MessageSend, task *ledger.TaskBinding, group *loopGroup) (*loopGroup, error) {
@@ -373,7 +465,7 @@ func (s *Service) retryLoopStart(ctx context.Context, ids submissionIDs, id uuid
 	}
 	want, digestErr := s.eligibilityInputDigest(origin, id, input, task)
 	have, priorErr := s.eligibilityInputDigest(prior.Origin, id, session.MessageSend{TurnID: prior.TurnID, Text: prior.Text, Artifacts: prior.Artifacts}, task)
-	if digestErr != nil || priorErr != nil || want != have {
+	if prior.Kind != "owner_input" || digestErr != nil || priorErr != nil || want != have {
 		return nil, ErrCommandMismatch
 	}
 	if _, err := s.loopGrant(ctx, origin, "turn.inspect", []ledger.Resource{target}, 0); err != nil {
@@ -532,7 +624,11 @@ func (r *loopRuntime) render(ctx context.Context, t *loopTurn, input *loopInputO
 		if err != nil {
 			return request, nil, err
 		}
-		contextText.WriteString("\nSelected shared artifact:\n")
+		if input.Kind == "assigned_task" {
+			contextText.WriteString("\nTask description:\n")
+		} else {
+			contextText.WriteString("\nSelected shared artifact:\n")
+		}
 		contextText.Write(page.Bytes)
 		if contextText.Len() > providers.RequestLimit {
 			return request, nil, ErrTooLarge
@@ -550,7 +646,11 @@ func (r *loopRuntime) render(ctx context.Context, t *loopTurn, input *loopInputO
 	if err := renderLoopPromotions(&contextText, *input); err != nil {
 		return request, nil, err
 	}
-	contextText.WriteString("\nOwner input:\n")
+	if input.Kind == "assigned_task" {
+		contextText.WriteString("\nAssigned work:\n")
+	} else {
+		contextText.WriteString("\nOwner input:\n")
+	}
 	contextText.WriteString(input.Text)
 	if len(input.OtherWork) != 0 {
 		contextText.WriteString("\nOther active work:\n")
@@ -912,7 +1012,7 @@ func decodeLoopInput(raw []byte, out *loopInputObject) error {
 		OtherWork []string `json:"other_work"`
 	}
 	var wire inputWire
-	if json.Unmarshal(raw, &wire) != nil || wire.Schema != 1 && wire.Schema != 2 && wire.Schema != 3 || wire.Kind != "owner_input" {
+	if json.Unmarshal(raw, &wire) != nil || wire.Schema != 1 && wire.Schema != 2 && wire.Schema != 3 || wire.Kind != "owner_input" && (wire.Kind != "assigned_task" || len(wire.Artifacts) != 1) {
 		return ErrIntegrity
 	}
 	*out = loopInputObject{Schema: wire.Schema, Kind: wire.Kind, Origin: wire.Origin, TurnID: wire.TurnID, Text: wire.Text, Artifacts: []ledger.ArtifactRef{}, OtherWork: wire.OtherWork}

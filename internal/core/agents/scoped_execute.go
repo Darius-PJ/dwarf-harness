@@ -12,10 +12,11 @@ import (
 // These are transient holds in the existing book, not a second admission state.
 // All changes to a reservation happen under Service.mu.
 type scopedReservation struct {
-	origin  ledger.Origin
-	scopes  []ledger.ScopeKey
-	budget  budgetPreparation
-	process bool
+	origin       ledger.Origin
+	scopes       []ledger.ScopeKey
+	budget       budgetPreparation
+	process      bool
+	beforeSubmit func() error
 }
 
 func (s *Service) reserveScopedProcessLocked(reservation *scopedReservation) error {
@@ -122,6 +123,10 @@ func (s *Service) executeScoped(ctx context.Context, caller scopedCaller, operat
 }
 
 func (s *Service) executeScopedResult(ctx context.Context, caller scopedCaller, operation string, request any) (scopedResult, error) {
+	return s.executeScopedGuarded(ctx, caller, operation, request, nil)
+}
+
+func (s *Service) executeScopedGuarded(ctx context.Context, caller scopedCaller, operation string, request any, beforeSubmit func() error) (scopedResult, error) {
 	if caller.actor == "owner" && ownerGrantSelected(request) {
 		return scopedResult{}, ErrInvalid
 	}
@@ -168,7 +173,7 @@ func (s *Service) executeScopedResult(ctx context.Context, caller scopedCaller, 
 	}
 	input.digest = digest
 	ids = submissionIDs{input.sub.Origin.AgentID, input.sub.Origin.SessionID, input.sub.Origin.ContextID}
-	reservation := scopedReservation{origin: input.sub.Origin}
+	reservation := scopedReservation{origin: input.sub.Origin, beforeSubmit: beforeSubmit}
 	defer func() { s.mu.Lock(); s.releaseScopedLocked(&reservation); s.mu.Unlock() }()
 	privateRead, privateWrite := operation == "private.read", operation == "private.write"
 	read := privateRead || operation == "artifact.read"
@@ -326,7 +331,15 @@ func (s *Service) executeScopedResult(ctx context.Context, caller scopedCaller, 
 		s.mu.Unlock()
 		return scopedResult{}, err
 	}
-	committed, err := s.store.Submit(ctx, drafts[0], drafts[1:])
+	var committed ledgerstore.Receipt
+	if beforeSubmit == nil {
+		committed, err = s.store.Submit(ctx, drafts[0], drafts[1:])
+	} else {
+		committed, err = s.store.SubmitAt(ctx, s.p.through, drafts[0], drafts[1:])
+		if errors.Is(err, ledgerstore.ErrTailMoved) {
+			err = errListReplan
+		}
+	}
 	if err != nil {
 		if errors.Is(err, appender.ErrUncertain) || errors.Is(err, appender.ErrPoisoned) {
 			s.poisoned = true
@@ -561,6 +574,11 @@ func (s *Service) prepareScopedLocked(ctx context.Context, reads *historyReadSet
 		}
 		if len(reservation.scopes) != 0 {
 			if err := s.p.book.checkPreparation(reservation.scopes, reservation.budget, false); err != nil {
+				return err
+			}
+		}
+		if submitting && reservation.beforeSubmit != nil {
+			if err := reservation.beforeSubmit(); err != nil {
 				return err
 			}
 		}

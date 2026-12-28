@@ -27,6 +27,7 @@ type scratchState struct {
 	head                uuid.UUID
 	representedRequest  uuid.UUID
 	representedTree     string
+	representedSequence uint64
 	live                int
 	reportPins          []uuid.UUID
 	previousTip         string
@@ -44,6 +45,39 @@ type scratchState struct {
 }
 
 type scratchPair struct{ context, workspace uuid.UUID }
+
+// ContextScratch is a copy of the tree facts for one open dedicated scratch.
+// A never-landed scratch represents its anchor, at sequence zero.
+type ContextScratch struct {
+	ScratchID, WorkspaceID                uuid.UUID
+	AnchorTree, TipTree                   string
+	Landed                                bool
+	CreationSequence, RepresentedSequence uint64
+}
+
+// ContextScratches reads the projection only. It never opens a worktree.
+func (s *Service) ContextScratches(contextID uuid.UUID) ([]ContextScratch, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.usableLocked(); err != nil {
+		return nil, err
+	}
+	if !validID(contextID) {
+		return nil, ErrInvalid
+	}
+	var result []ContextScratch
+	for pair, id := range s.pairs {
+		if pair.context != contextID {
+			continue
+		}
+		v := s.scratches[id]
+		result = append(result, ContextScratch{
+			ScratchID: id, WorkspaceID: pair.workspace, AnchorTree: v.AnchorTree, TipTree: v.TipTree,
+			Landed: v.TipTree == v.representedTree, CreationSequence: v.creationSequence, RepresentedSequence: v.representedSequence,
+		})
+	}
+	return result, nil
+}
 
 func (s Scratch) worktree() scratchWorktree {
 	return scratchWorktree{Dir: s.Dir, Branch: s.Branch, BaseCommit: s.BaseCommit, AnchorTree: s.AnchorTree, AnchorRef: "refs/dwarf-harness/anchors/" + s.ID.String()}

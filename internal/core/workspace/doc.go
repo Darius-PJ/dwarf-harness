@@ -1127,6 +1127,11 @@
 // positive aggregate and per-job resources and one through four lanes. Validation
 // requires it explicitly; dispatch owns aggregate queue/lane/resource reservation.
 //
+// ContextScratches reports only open dedicated scratches. A tip equal to
+// its represented tree needs no landing. Acceptance and no-change both
+// advance the represented sequence, even when the tree did not change.
+// The query takes no Git action and must be called outside agents locks.
+//
 // # Loose objects
 //
 // Observe and refused captures can leave loose objects. Core runs no object

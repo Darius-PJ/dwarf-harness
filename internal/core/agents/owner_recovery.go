@@ -294,7 +294,7 @@ func (s *Service) ReconcileLoop(ctx context.Context, request LoopReconciliation)
 	turn := &loopTurn{origin: origin, id: request.TurnID, binding: current.bound, policy: policy, profile: profile, endingID: uuid.NewV7(), endCommandID: uuid.NewV7(), modelCalls: current.owner.ModelCalls, toolCalls: current.owner.ToolDispatches}
 	ending := current.ending
 	if ending == nil {
-		if current.work.ended && current.work.outcome == "released" {
+		if current.work.ended && current.work.outcome == "released" && current.owner.Snapshot.StopReason == "" {
 			turn.answer, err = s.recoveryFinal(ctx, current.owner, profile)
 			if err != nil {
 				return receipt, recoveryPending(err)
@@ -439,6 +439,23 @@ func (s *Service) recheckLoopRecovery(ctx context.Context, entered, current cont
 		return ErrContinuationStale
 	}
 	return nil
+}
+
+// Both live finish and reconciliation call endNativeLocked with this mapping.
+// A yield is a released turn, not evidence of an answer or an interruption.
+func loopStopOutcome(reason string) (outcome, native string) {
+	switch reason {
+	case "":
+		return "finished", "released"
+	case "cancelled":
+		return "cancelled", "cancelled"
+	case "shutdown":
+		return "interrupted", "interrupted"
+	case "task_boundary", "money_limit":
+		return "yielded", "released"
+	default:
+		return "failed", "released"
+	}
 }
 
 // A released native ending is not sufficient evidence of a final message.

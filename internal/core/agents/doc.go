@@ -1831,4 +1831,34 @@
 // provider calls or field writes. Its exact rational required-count calculation
 // is outside Service.mu and bounded to n <= 100000. Larger policies refuse
 // policy_unavailable before any record requiring n; no floating point is used.
+//
+// SetTaskList and TaskListStatus are trusted colony-owner operations. Only a
+// newly committed on or resume arms this host. Replay restores limits, starts
+// and paid exposure but leaves a recorded on paused; retrying a recorded
+// command does not arm it. A fresh resume retains the deadline, counted turns
+// and all settled and still held charges. Only list turns spend that allowance.
+//
+// At a boundary the turn loop prefers unfinished active work, otherwise it
+// scans current assignments in task-ID order. It uses the assignee's context,
+// rights and description, and completes a submission with that same subject.
+// Completion is the agent's claim, not a check or a landing. An unrepresented
+// dependency tip or an older dependent scratch stops work without replacing it.
+// No list starts on a new assignment or a landing. The list deadline prevents
+// another admission; an admitted turn keeps its own deadline. A busy admission
+// retries the recorded turn ID; after admission the start worker waits without
+// a scope gate or lock and never repeats an admission or committed bind.
+//
+// An owner message can use another free context and turn slot. A busy message
+// holds the next list start, not an already admitted turn. The next admitted
+// owner message takes the floor through its ending. A message in the assigned
+// context resumes and starts a task waiting for input or an explicit decision;
+// neither review nor dependency waits are cleared. Off lets an admitted turn
+// finish. Stop cancels it: after stop returns no dispatch intent is committed
+// for that turn. An existing intent counts as sent even if the request never
+// left the host; its hold remains until the ordinary paid evidence releases it.
+//
+// After an agent's first on, a task turn with no answer or owed tool result
+// yields when its task leaves active under the same assignment. That and a
+// list money refusal release native work with no final message. The boundary
+// applies to owner messages too, even with the list stopped.
 package agents

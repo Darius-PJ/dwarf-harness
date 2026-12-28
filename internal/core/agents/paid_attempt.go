@@ -278,6 +278,19 @@ func (s *Service) planPaidAttempt(ctx context.Context, reads *historyReadSet, g 
 		period = s.p.book.paidPeriod
 	}
 	plan.paid, err = s.p.book.planPaidMoney(plan.prior, a, period)
+	// Only the current run owns these turns. Its exact totals never roll
+	// over with a billing period; a correction replaces the former cost.
+	if run := s.p.taskLists[a.origin.AgentID]; run.turns[a.admission.ParentTurnID] {
+		plan.listSettled, plan.listHeld = paidInteger(run.settled), paidInteger(run.held)
+		plan.listSettled.Sub(plan.listSettled, big.NewInt(plan.prior.cost))
+		plan.listSettled.Add(plan.listSettled, big.NewInt(a.cost))
+		if plan.prior.held {
+			plan.listHeld.Sub(plan.listHeld, big.NewInt(plan.prior.admission.Quote.MaximumMicros))
+		}
+		if a.held {
+			plan.listHeld.Add(plan.listHeld, big.NewInt(a.admission.Quote.MaximumMicros))
+		}
+	}
 	return plan, err
 }
 

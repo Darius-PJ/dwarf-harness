@@ -78,7 +78,8 @@ func FuzzLoopInput(f *testing.F) {
 		var input loopInputObject
 		err := decodeLoopInput(raw, &input)
 		legacy := legacyLoopInputAccepts(raw)
-		if legacy != (err == nil && input.Schema == 1) {
+		// assigned_task is a new input kind, outside the legacy decoder's domain.
+		if legacy != (err == nil && input.Schema == 1 && input.Kind == "owner_input") {
 			t.Fatal("schema-1 acceptance changed")
 		}
 		if err != nil {

@@ -554,17 +554,11 @@ func (r *loopRuntime) endNativeLocked(t *loopTurn) (loopEnding, error) {
 			reason, final = "shutdown", nil
 		}
 	}
-	outcome, native := "finished", "released"
+	outcome, native := loopStopOutcome(reason)
 	if reason == "" {
 		reason = "natural_stop"
 	} else {
-		final, outcome = nil, "failed"
-		if reason == "cancelled" {
-			outcome, native = "cancelled", "cancelled"
-		}
-		if reason == "shutdown" {
-			outcome, native = "interrupted", "interrupted"
-		}
+		final = nil
 	}
 	ending := loopEnding{outcome: outcome, reason: reason, final: final, endingID: t.endingID}
 	receipt := work.receipt
@@ -700,7 +694,11 @@ func (r *loopRuntime) renderTranscript(ctx context.Context, t *loopTurn, raw []b
 			if parsed.TurnID != turn {
 				return "", errLoopContent
 			}
-			rendered.WriteString("\nPrior owner input:\n" + parsed.Text)
+			if parsed.Kind == "assigned_task" {
+				rendered.WriteString("\nPrior assigned work: Core started a turn on this task.")
+			} else {
+				rendered.WriteString("\nPrior owner input:\n" + parsed.Text)
+			}
 		case "model_response", "tool_request", "tool_result":
 			// Prior completed turns preserve these sources in the transcript but
 			// do not turn old reasoning/tool commentary into the next owner input.

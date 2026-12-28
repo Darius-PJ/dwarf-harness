@@ -39,6 +39,17 @@ func (s *Service) submitLauncher(ctx context.Context, principal ledger.LauncherP
 		return LauncherResult{}, err
 	}
 	defer s.active.Done()
+	if a, ok := request.Arguments.(ledger.LauncherMessageSend); ok {
+		s.mu.Lock()
+		r := s.loop
+		s.mu.Unlock()
+		if r != nil {
+			defer r.ownerMessage(request.Origin.AgentID)()
+			if err := r.answerTask(ctx, request.Origin, request.CommandID, session.MessageSend{TurnID: a.TurnID, Text: a.Text, Artifacts: a.Artifacts}, &session.ExpectedEntity{Kind: request.Expected.Kind, ID: request.Expected.ID, Revision: request.Expected.Revision}, &request); err != nil {
+				return LauncherResult{}, err
+			}
+		}
+	}
 	g, result, err := s.bindLauncher(ctx, principal, request, requireIdle)
 	if err != nil || result.State != "bound" {
 		return result, err

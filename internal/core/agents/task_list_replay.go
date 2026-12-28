@@ -76,6 +76,7 @@ func (s *Service) planTaskList(ctx context.Context, reads *historyReadSet, g *ta
 		}
 		count = 0
 		next.turns = make(map[uuid.UUID]bool)
+		next.settled, next.held = nil, nil
 		next.lastTurn = ledger.TaskListTurnArguments{}
 	case ledger.TaskListEmptyArguments:
 		switch sub.Operation {

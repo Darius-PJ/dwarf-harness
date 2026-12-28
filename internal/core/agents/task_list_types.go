@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"math/big"
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
@@ -16,10 +17,65 @@ type taskListGroup struct {
 // Replay keeps only the current run's turn membership. A stopped run may
 // resume, so only a new on discards it. No durable state arms a worker.
 type taskListState struct {
-	snapshot    ledger.RuntimeTaskListChanged
-	lastTurn    ledger.TaskListTurnArguments
-	turns       map[uuid.UUID]bool
-	unsupported bool
+	snapshot      ledger.RuntimeTaskListChanged
+	lastTurn      ledger.TaskListTurnArguments
+	turns         map[uuid.UUID]bool
+	settled, held *big.Int
+	unsupported   bool
+}
+
+func (run taskListState) remaining() *big.Int {
+	left := big.NewInt(run.snapshot.Limits.AllowanceMicros)
+	left.Sub(left, paidInteger(run.settled))
+	return left.Sub(left, paidInteger(run.held))
+}
+
+// TaskListRequest is a trusted colony-owner command. Only on takes limits.
+type TaskListRequest struct {
+	CommandID, AgentID uuid.UUID
+	Action             string
+	Limits             ledger.TaskListOnArguments
+	NoticeShown        bool
+}
+
+type TaskListResult struct {
+	Receipt                             ledger.RuntimeCommandReceiptV2
+	Change                              ledger.RuntimeTaskListChanged
+	Duplicate, HoldCleared, TurnRunning bool
+}
+
+// TaskListView separates the last durable change from permission to run in
+// this host. Money is exact decimal micros, including any overrun.
+type TaskListView struct {
+	AgentID                                    uuid.UUID
+	Change                                     ledger.RuntimeTaskListChanged
+	LastTurn                                   ledger.TaskListTurnArguments
+	Armed, Holding, TurnRunning                bool
+	SettledMicros, HeldMicros, RemainingMicros string
+	ThroughSequence                            uint64
+}
+
+type TaskListNeed struct {
+	ContextID, TaskID uuid.UUID
+	Cause             string
+}
+
+type TaskListRefusal struct {
+	Code, Reason  string
+	TaskBinding   *ledger.TaskBinding
+	RelatedTaskID uuid.UUID
+	Missing       []TaskListNeed
+}
+
+func (e *TaskListRefusal) Error() string {
+	return "agents: task list " + e.Code
+}
+
+func (e *TaskListRefusal) Unwrap() error {
+	if e.Code == "invalid_limits" {
+		return ErrInvalid
+	}
+	return ErrUnavailable
 }
 
 func taskListKnownReason(reason string) bool {

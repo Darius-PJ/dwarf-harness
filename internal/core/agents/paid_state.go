@@ -30,18 +30,19 @@ type paidAttempt struct {
 	evidence                          map[ledger.Digest]uint64
 }
 type paidPlan struct {
-	route      *ledger.RuntimePaidRouteConfigured
-	credential *ledger.RuntimeCredentialChanged
-	spend      *ledger.RuntimeSpendConfigured
-	attempt    *paidAttempt
-	prior      paidAttempt
-	paid       map[ledger.PaidScope]paidAccount
-	local      map[ledger.ScopeKey]budgetAccount
-	grants     []grantState
-	tasks      []scopedTaskState
-	observed   int64
-	period     string
-	retired    ledger.Digest
+	route                 *ledger.RuntimePaidRouteConfigured
+	credential            *ledger.RuntimeCredentialChanged
+	spend                 *ledger.RuntimeSpendConfigured
+	attempt               *paidAttempt
+	prior                 paidAttempt
+	listSettled, listHeld *big.Int
+	paid                  map[ledger.PaidScope]paidAccount
+	local                 map[ledger.ScopeKey]budgetAccount
+	grants                []grantState
+	tasks                 []scopedTaskState
+	observed              int64
+	period                string
+	retired               ledger.Digest
 }
 
 func (p *projection) installPaid(plan paidPlan) {
@@ -96,6 +97,11 @@ func (p *projection) installPaid(plan paidPlan) {
 			p.maxAttempt = id
 		}
 		parent := v.admission.ParentTurnID
+		if plan.listSettled != nil {
+			run := p.taskLists[v.origin.AgentID]
+			run.settled, run.held = plan.listSettled, plan.listHeld
+			p.taskLists[v.origin.AgentID] = run
+		}
 		if v.intent != nil && plan.prior.intent == nil {
 			if turn, ok := p.loopTurns[parent]; ok && turn.origin == v.origin && p.dispatchedInputs[v.origin].turn != parent {
 				p.dispatchedInputs[v.origin] = loopDispatchedInput{turn: parent, input: turn.bound.InputObject, sequence: v.receiptSequence - 1}

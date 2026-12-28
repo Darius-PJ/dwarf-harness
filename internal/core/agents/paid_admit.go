@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"errors"
+	"math/big"
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
@@ -242,6 +243,9 @@ func (s *Service) admissionGuardsLocked(ctx context.Context, reads *historyReadS
 	}
 	if err = s.paidDestination(profile); err != nil {
 		return err
+	}
+	if run := s.p.taskLists[p.origin.AgentID]; run.turns[p.admission.ParentTurnID] && run.remaining().Cmp(big.NewInt(p.admission.Quote.MaximumMicros)) < 0 {
+		return &TaskListRefusal{Code: "limit_used", Reason: "money_limit"}
 	}
 	if len(p.admission.Scopes) > s.paid.limits.MaxPaidScopes {
 		return ErrTooLarge

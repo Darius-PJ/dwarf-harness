@@ -19,26 +19,30 @@ import (
 )
 
 type loopRuntime struct {
-	service     *Service
-	workspace   *workspace.Service
-	options     LoopOptions
-	settings    map[Binding]LoopContextSettings
-	mu          sync.Mutex
-	turns       map[uuid.UUID]*loopTurn
-	agents      []uuid.UUID
-	contexts    map[uuid.UUID][]uuid.UUID
-	queued      map[uuid.UUID]bool
-	wake        chan struct{}
-	changed     chan struct{}
-	generation  atomic.Uint64
-	releases    atomic.Uint64 // workspace releases; see released.
-	completed   chan loopCompletion
-	done        chan struct{}
-	stopping    bool
-	paidTokens  map[uuid.UUID]struct{} // Service.mu; shared with ordinary paid dispatch.
-	starting    int
-	failure     error
-	ownerCauses inspectionCauseRing
+	service          *Service
+	workspace        *workspace.Service
+	options          LoopOptions
+	settings         map[Binding]LoopContextSettings
+	mu               sync.Mutex
+	turns            map[uuid.UUID]*loopTurn
+	lists            map[uuid.UUID]*taskListRun
+	messages         map[uuid.UUID]int
+	bindingDeadlines map[uuid.UUID]int64
+	bindingLists     map[uuid.UUID]*taskListRun
+	agents           []uuid.UUID
+	contexts         map[uuid.UUID][]uuid.UUID
+	queued           map[uuid.UUID]bool
+	wake             chan struct{}
+	changed          chan struct{}
+	generation       atomic.Uint64
+	releases         atomic.Uint64 // workspace releases; see released.
+	completed        chan loopCompletion
+	done             chan struct{}
+	stopping         bool
+	paidTokens       map[uuid.UUID]struct{} // Service.mu; shared with ordinary paid dispatch.
+	starting         int
+	failure          error
+	ownerCauses      inspectionCauseRing
 }
 
 type loopTurn struct {
@@ -189,6 +193,10 @@ func (s *Service) EnableTurnLoop(ctx context.Context, ws *workspace.Service, opt
 		return nil
 	}
 	r := &loopRuntime{service: s, workspace: ws, options: copy, settings: settings, turns: map[uuid.UUID]*loopTurn{}, contexts: map[uuid.UUID][]uuid.UUID{}, queued: map[uuid.UUID]bool{}, paidTokens: map[uuid.UUID]struct{}{}, wake: make(chan struct{}, 1), changed: make(chan struct{}), completed: make(chan loopCompletion, len(settings)), done: make(chan struct{})}
+	r.lists = make(map[uuid.UUID]*taskListRun)
+	r.messages = make(map[uuid.UUID]int)
+	r.bindingDeadlines = make(map[uuid.UUID]int64)
+	r.bindingLists = make(map[uuid.UUID]*taskListRun)
 	s.loop = r
 	s.startServiceTimerLocked()
 	ws.SetReleaseNotifier(r.released)
@@ -346,6 +354,15 @@ func (r *loopRuntime) run() {
 		r.mu.Lock()
 		generation := r.generation.Load()
 		r.changedLocked()
+		if !r.stopping {
+			for _, run := range r.lists {
+				if !run.running && run.turn == nil && run.waitGeneration < generation {
+					run.running = true
+					r.starting++
+					go r.listStep(run)
+				}
+			}
+		}
 		for _, t := range r.turns {
 			if !t.running && (t.state != "recovery_pending" || r.stopping) && t.state != "admitted" && (t.state != "waiting_resource" || t.waitGeneration < generation || t.reason != t.parkedReason) {
 				r.enqueue(t)
@@ -412,6 +429,22 @@ func (r *loopRuntime) run() {
 		r.mu.Lock()
 		var earliest int64
 		var expired []*loopTurn
+		for _, run := range r.lists {
+			if !run.expired && (clockErr != nil || run.deadline <= now) {
+				run.expired = true
+				r.notify()
+			} else if !run.expired && (earliest == 0 || run.deadline < earliest) {
+				earliest = run.deadline
+			}
+		}
+		for id, until := range r.bindingDeadlines {
+			if clockErr != nil || until <= now {
+				delete(r.bindingDeadlines, id)
+				r.notify()
+			} else if earliest == 0 || until < earliest {
+				earliest = until
+			}
+		}
 		for _, t := range r.turns {
 			if t.reason == "" && t.state != "recovery_pending" && t.state != "admitted" {
 				if clockErr != nil || now >= t.policy.DeadlineUTCNS {
@@ -457,6 +490,10 @@ func (r *loopRuntime) run() {
 				t.terminalError = completion.err
 				delete(r.turns, t.id)
 				close(t.done)
+				if len(r.lists) != 0 {
+					r.listTurnFinished(t)
+					r.notify()
+				}
 			} else if completion.busy && (t.reason == "" || completion.finishing) {
 				t.state, t.waitGeneration, t.parkedReason = "waiting_resource", completion.waitGeneration, t.reason
 				r.enqueue(t)
@@ -584,7 +621,10 @@ func (r *loopRuntime) quantum(t *loopTurn, model bool) {
 }
 
 func loopFailureReason(err error) string {
+	var limit *TaskListRefusal
 	switch {
+	case errors.As(err, &limit) && limit.Reason == "money_limit":
+		return limit.Reason
 	case errors.Is(err, ErrDenied), errors.Is(err, ErrNotBound):
 		return "authority_lost"
 	case errors.Is(err, ErrIntegrity):
@@ -688,6 +728,16 @@ func (s *Service) loopBoundary(t *loopTurn) string {
 		for _, notice := range t.notices {
 			if err := s.loopNoticeAuthority(context.Background(), reads, t.origin, notice); err != nil {
 				return lost(err)
+			}
+		}
+		if binding := t.settings.TaskBinding; binding != nil && pending == 0 && !answer && s.p.taskLists[t.origin.AgentID].snapshot.Version != 0 {
+			task, found, err := s.loadTask(context.Background(), reads, binding.TaskID, s.p.through)
+			if err != nil {
+				return err
+			}
+			if found && task.record.Assignment != nil && listBinding(task.record) == *binding && task.record.State != "active" {
+				stop = "task_boundary"
+				return nil
 			}
 		}
 		now, err := s.samplePaidLocked()

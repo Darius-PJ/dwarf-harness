@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"unicode/utf8"
 	"uuid"
@@ -66,6 +67,125 @@ func (v *loopSession) bound(ctx context.Context, reads *historyReadSet, contextI
 	}
 	return ids, err
 }
+
+// Keep the floor across both the launcher preflight and native message start.
+// A message in another context can still use a free turn slot.
+func (r *loopRuntime) ownerMessage(agent uuid.UUID) func() {
+	r.mu.Lock()
+	r.messages[agent]++
+	r.mu.Unlock()
+	return func() {
+		r.mu.Lock()
+		r.messages[agent]--
+		if r.messages[agent] == 0 {
+			delete(r.messages, agent)
+		}
+		r.mu.Unlock()
+		r.notify()
+	}
+}
+
+func (r *loopRuntime) messageBusy(agent uuid.UUID, err error) error {
+	var busy *BusyError
+	if !errors.As(err, &busy) || busy.Reason != "context_active" && (busy.waitKind != "" || !strings.HasSuffix(busy.Reason, "_capacity")) {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if run := r.lists[agent]; run != nil {
+		run.hold = true
+		return &BusyError{Reason: "continuing_turn_active"}
+	}
+	return err
+}
+
+// A waiting task cannot admit a turn. Only the two owner-answerable waits
+// are released, by ordinary owner commands, before binding the message.
+// Historical commands go through the existing retry and identity checks.
+func (r *loopRuntime) answerTask(ctx context.Context, origin ledger.Origin, command uuid.UUID, input session.MessageSend, expected *session.ExpectedEntity, launcher *ledger.LauncherMeaning) error {
+	s := r.service
+	ids := submissionIDs{origin.AgentID, origin.SessionID, origin.ContextID}
+	task, err := queryHistory(ctx, s, &ids, func(reads *historyReadSet) (*ledger.RuntimeTaskChanged, error) {
+		binding := r.settings[bindingOf(origin)].TaskBinding
+		var answer *ledger.RuntimeTaskChanged
+		if binding != nil {
+			t := s.p.tasks[binding.TaskID].record
+			if t.State == "waiting" && (t.WaitReason == "input" || t.WaitReason == "explicit_hold") && t.Assignment != nil && t.Assignment.Assignee == ledger.Binding(bindingOf(origin)) && listBinding(t) == *binding {
+				answer = &t
+			}
+		}
+		r.mu.Lock()
+		armed := r.lists[origin.AgentID] != nil
+		r.mu.Unlock()
+		if !armed && answer == nil {
+			return nil, nil
+		}
+		if s.loopClosing || !s.p.registeredOrigin(origin) {
+			return nil, ErrNotBound
+		}
+		if m, err := s.findCommand(ctx, reads, command, 0, s.p.through); err != nil || m.found {
+			return nil, err
+		}
+		if _, found, err := s.loadWork(ctx, reads, input.TurnID, s.p.through); err != nil || found {
+			return nil, err
+		}
+		if s.p.taskLists[origin.AgentID].turns[input.TurnID] {
+			return nil, ErrCommandMismatch
+		}
+		prior, err := s.launcherBinding(ctx, reads, command, s.p.through)
+		if err != nil {
+			return nil, err
+		}
+		if prior != nil {
+			if launcher != nil || expected == nil {
+				return nil, nil
+			}
+			meaning := ledger.LauncherMeaning{Version: ledger.LauncherMeaningVersion, Origin: origin, TaskBinding: binding, CommandID: command, Operation: "message.send", Expected: ledger.LauncherTarget(*expected), Arguments: ledger.LauncherMessageSend{TurnID: input.TurnID, Text: input.Text, Artifacts: input.Artifacts}}
+			digest, err := meaning.Digest()
+			if err != nil || prior.bound.RequestID != command || prior.bound.RequestSHA256 != digest {
+				return nil, ErrCommandMismatch
+			}
+		}
+		if launcher != nil && launcher.TaskBinding != nil && !sameScopedValue(launcher.TaskBinding, binding) {
+			return nil, ErrCommandMismatch
+		}
+		if expected != nil {
+			if err := s.checkLauncherContext(origin, ledger.LauncherTarget(*expected)); err != nil {
+				return nil, err
+			}
+		}
+		if _, err := s.loopGrantLocked(ctx, reads, origin, "turn.start", []ledger.Resource{listTurnTarget(origin)}, 0); err != nil {
+			return nil, err
+		}
+		if _, err := s.classifyFirstAction(origin, command, input, binding); err != nil {
+			return nil, nil
+		}
+		if armed {
+			state, _, err := s.operationReadiness(ctx, reads, origin, "turn.start", listTurnTarget(origin), true)
+			if err != nil {
+				return nil, err
+			}
+			if state == "ready_queued" {
+				return nil, &BusyError{Reason: "context_active"}
+			}
+		}
+		return answer, nil
+	})
+	if loopBusy(err) {
+		return r.messageBusy(origin.AgentID, err)
+	}
+	if err != nil || task == nil {
+		return err
+	}
+	m := listMutation(*task, "resume")
+	if _, err := s.TransitionTask(ctx, bindingOf(origin), m); err != nil {
+		return err
+	}
+	m.CommandID, m.Action, m.ExpectedVersion = uuid.NewV7(), "start", m.ExpectedVersion+1
+	_, err = s.TransitionTask(ctx, bindingOf(origin), m)
+	return err
+}
+
 func (v *loopSession) Do(ctx context.Context, command session.Command) (session.CommandResult, error) {
 	result := session.CommandResult{CommandID: command.CommandID, Outcome: "refused"}
 	if command.Schema != 1 || !validID(command.CommandID) || !validID(command.ContextID) {
@@ -82,7 +202,15 @@ func (v *loopSession) Do(ctx context.Context, command session.Command) (session.
 		if command.Operation != "message.send" || !validID(args.TurnID) || !utf8.ValidString(args.Text) || len(args.Text) > maxObjectBytes || len(args.Artifacts) > s.limits.MaxSelectedObjects {
 			return result, ErrInvalid
 		}
-		g, err := r.start(ctx, reads, ids, command.CommandID, args, command.Expected)
+		defer r.ownerMessage(ids.agent)()
+		var g *loopGroup
+		err := r.answerTask(ctx, originOf(ids), command.CommandID, args, command.Expected, nil)
+		if err == nil {
+			g, err = r.start(ctx, reads, ids, command.CommandID, args, command.Expected, nil, 0)
+			if loopBusy(err) {
+				err = r.messageBusy(ids.agent, err)
+			}
+		}
 		if err != nil {
 			var held *EligibilityHeldError
 			if errors.As(err, &held) {

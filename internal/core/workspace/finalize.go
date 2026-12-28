@@ -779,6 +779,7 @@ func (s *Service) applyFinalizationRecord(drafts []ledger.Draft, at int, seq uin
 	nextScratch := scratch
 	nextScratch.live--
 	nextScratch.representedRequest, nextScratch.representedTree = requestID, a.SealedTree
+	nextScratch.representedSequence = seq
 	s.scratches[a.ScratchID] = nextScratch
 	delete(s.manifestPins, a.PinID)
 	*journal = append(*journal, func() {
