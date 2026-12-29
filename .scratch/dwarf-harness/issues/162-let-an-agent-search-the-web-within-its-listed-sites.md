@@ -60,3 +60,5 @@ Canonical sections (resolved through the parent specification’s reading map):
 2026-12-28 — Published by the owner's decision (D206), which gives agents this capability agent by agent and holds neither its building nor its use within a given right for his approval. It is tested and improved once it is in place. Release tier: Release 2. This freezes no contract and grants no containment, release or study approval.
 
 2026-12-28 — Ticket [160](160-give-each-agent-its-own-tools-by-name.md) is resolved; this ticket still waits for 161. A right or operation it adds joins F3-160 by addition and is frozen with this ticket under D207's conditions. Its first give closes the colony to builds without it, and the README must say so.
+
+2026-12-28 — Ticket [161](161-let-an-agent-read-the-websites-the-owner-has-listed.md) is resolved, so nothing blocks this ticket. An agent reads a result's page with 161's `web_read_v1`, only on a site it may read, and HTML pages come as plain text.
