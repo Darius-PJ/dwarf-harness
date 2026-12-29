@@ -231,7 +231,7 @@ func (p ValidationMidTurnCheckFinished) check() error {
 		if p.Outcome != "interrupted" || p.Reason != "interrupted" || p.NativeRunID != (uuid.UUID{}) || p.ElapsedNS != nil {
 			return errors.New("unobserved mid-turn attempt invents facts")
 		}
-	} else if p.Attempt.check() != nil || p.Attempt.ValidationID != p.RunID || p.Outcome != p.Attempt.Outcome || p.Reason != p.Attempt.Reason {
+	} else if p.Attempt.Execution != nil || p.Attempt.check() != nil || p.Attempt.ValidationID != p.RunID || p.Outcome != p.Attempt.Outcome || p.Reason != p.Attempt.Reason {
 		return errors.New("mid-turn finish differs from nested attempt")
 	}
 	for i, a := range p.Artifacts {
@@ -313,9 +313,15 @@ func readMidTurnCheckStarted(m *members) ValidationMidTurnCheckStarted {
 	return ValidationMidTurnCheckStarted{RunID: m.id("run_id"), AttemptID: m.id("attempt_id"), ExecutionID: m.id("execution_id"), Ordinal: m.nat("ordinal", true), CheckID: m.text("check_id"), RunnerSHA256: m.digest("runner_sha256"), AdapterSHA256: m.digest("adapter_sha256"), BindingSHA256: m.digest("binding_sha256"), Backend: m.text("backend"), NativeRootID: readMidTurnNativeID(m, "native_root_id"), WallMS: m.nat("wall_ms", true), StopGraceMS: m.nat("stop_grace_ms", true)}
 }
 
+// F4-152 embeds the original F4-17 attempt, not F4-167's execution facts.
+func readMidTurnAttempt(m *members) ValidationAttemptFinished {
+	forbidScoped(m, "execution")
+	return readValidationFinishedArgument(m)
+}
+
 func readMidTurnCheckFinished(m *members) ValidationMidTurnCheckFinished {
 	validationClosed(m, "run_id", "ordinal", "check_id", "outcome", "reason", "attempt", "native_state", "native_root_id", "native_run_id", "elapsed_ns", "artifacts", "pin_id")
-	p := ValidationMidTurnCheckFinished{RunID: m.id("run_id"), Ordinal: m.nat("ordinal", true), CheckID: m.text("check_id"), Outcome: m.text("outcome"), Reason: m.text("reason"), Attempt: optionalObject(m, "attempt", readValidationFinishedArgument), NativeState: m.text("native_state"), NativeRootID: readMidTurnNativeID(m, "native_root_id"), NativeRunID: readMidTurnNativeID(m, "native_run_id"), ElapsedNS: readMidTurnElapsed(m),
+	p := ValidationMidTurnCheckFinished{RunID: m.id("run_id"), Ordinal: m.nat("ordinal", true), CheckID: m.text("check_id"), Outcome: m.text("outcome"), Reason: m.text("reason"), Attempt: optionalObject(m, "attempt", readMidTurnAttempt), NativeState: m.text("native_state"), NativeRootID: readMidTurnNativeID(m, "native_root_id"), NativeRunID: readMidTurnNativeID(m, "native_run_id"), ElapsedNS: readMidTurnElapsed(m),
 		Artifacts: readScopedObjects(m, "artifacts", func(b *members) ValidationArtifact {
 			validationClosed(b, "kind", "sha256", "bytes", "complete")
 			return ValidationArtifact{b.text("kind"), b.digest("sha256"), b.nat("bytes", true), b.boolean("complete")}

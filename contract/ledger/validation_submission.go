@@ -175,6 +175,9 @@ func (a ValidationFinishArguments) check() error {
 	if err := a.AttemptFinished.check(); err != nil {
 		return err
 	}
+	if e := a.AttemptFinished.Execution; e != nil && (e.Sandbox == "unknown" || e.HostBuild == "unknown") {
+		return errors.New("only reconciliation may report unknown execution")
+	}
 	if err := a.Evidence.check(); err != nil {
 		return err
 	}
@@ -364,7 +367,7 @@ func DecodeValidationReceipt(js json.RawMessage) (ValidationReceipt, error) {
 }
 
 func readValidationRequestedArgument(m *members) ValidationRequested {
-	validationClosed(m, "validation_id", "origin", "trigger", "subject", "authorization", "activation_record_hash", "epoch", "field_law_sha256", "validation_policy_hash", "check_policy_hash", "environment_policy_hash", "required_checks", "capacity_profile_sha256", "incident_id", "incident_version", "reproduction_plan")
+	validationClosed(m, "validation_id", "origin", "trigger", "subject", "authorization", "activation_record_hash", "epoch", "field_law_sha256", "validation_policy_hash", "check_policy_hash", "environment_policy_hash", "required_checks", "capacity_profile_sha256", "incident_id", "incident_version", "reproduction_plan", "backend")
 	return readValidationRequested(m)
 }
 
@@ -374,7 +377,7 @@ func readValidationQueuedArgument(m *members) ValidationAttemptQueued {
 }
 
 func readValidationFinishedArgument(m *members) ValidationAttemptFinished {
-	validationClosed(m, "validation_id", "attempt_id", "run_id", "outcome", "reason", "started", "exit_known", "exit_code", "root_exited", "tree_closed", "io_joined", "closure_proof", "canary", "required_results", "artifacts", "input_integrity", "runner_suspect", "root_pid", "process_run_id")
+	validationClosed(m, "validation_id", "attempt_id", "run_id", "outcome", "reason", "started", "exit_known", "exit_code", "root_exited", "tree_closed", "io_joined", "closure_proof", "canary", "required_results", "artifacts", "input_integrity", "runner_suspect", "root_pid", "process_run_id", "execution")
 	return readValidationAttemptFinished(m)
 }
 

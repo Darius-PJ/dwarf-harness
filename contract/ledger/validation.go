@@ -152,6 +152,9 @@ type ValidationCheckDefined struct {
 	PinID                 uuid.UUID         `json:"pin_id"`
 }
 
+// ValidationSandboxBackend identifies F4-167 requests before any launch.
+const ValidationSandboxBackend = "windows-host-build-appcontainer-run-v1"
+
 type ValidationRequested struct {
 	ValidationID          uuid.UUID                    `json:"validation_id"`
 	Origin                ValidationOrigin             `json:"origin"`
@@ -169,6 +172,7 @@ type ValidationRequested struct {
 	IncidentID            uuid.UUID                    `json:"incident_id,omitzero"`
 	IncidentVersion       int64                        `json:"incident_version,omitempty"`
 	ReproductionPlan      []ValidationReproductionPlan `json:"reproduction_plan,omitempty"`
+	Backend               string                       `json:"backend,omitempty"`
 }
 
 type ValidationRequestChanged struct {
@@ -207,6 +211,13 @@ type ValidationAttemptStarted struct {
 	ConcreteEnvironmentSHA256  Digest    `json:"concrete_environment_sha256"`
 }
 
+// ValidationExecution records actual test-root resume and candidate compilation,
+// not process creation, seed preparation or event conversion.
+type ValidationExecution struct {
+	Sandbox   string `json:"sandbox"`
+	HostBuild string `json:"host_build"`
+}
+
 type ValidationAttemptFinished struct {
 	ValidationID    uuid.UUID                  `json:"validation_id"`
 	AttemptID       uuid.UUID                  `json:"attempt_id"`
@@ -227,6 +238,7 @@ type ValidationAttemptFinished struct {
 	RunnerSuspect   bool                       `json:"runner_suspect"`
 	RootPID         int64                      `json:"root_pid,omitempty"`
 	ProcessRunID    uuid.UUID                  `json:"process_run_id,omitzero"`
+	Execution       *ValidationExecution       `json:"execution,omitempty"`
 }
 
 type ValidationRequestEnded struct {
@@ -508,6 +520,7 @@ func readValidationRequested(m *members) ValidationRequested {
 			return ValidationReproductionPlan{graphObject(b, "subject", readValidationSubject), b.id("definition_id"), b.nat("executions", true)}
 		})
 	}
+	p.Backend, _ = m.optionalText("backend")
 	return p
 }
 
@@ -549,6 +562,10 @@ func readValidationAttemptFinished(m *members) ValidationAttemptFinished {
 	}
 	p.RootPID, _ = m.optionalNat("root_pid")
 	p.ProcessRunID, _ = m.optionalID("process_run_id")
+	p.Execution = optionalObject(m, "execution", func(b *members) ValidationExecution {
+		validationClosed(b, "sandbox", "host_build")
+		return ValidationExecution{Sandbox: b.text("sandbox"), HostBuild: b.text("host_build")}
+	})
 	return p
 }
 
@@ -643,6 +660,9 @@ func (p ValidationCheckDefined) check() error {
 }
 
 func (p ValidationRequested) check() error {
+	if p.Backend != "" && p.Backend != ValidationSandboxBackend {
+		return errors.New("unknown validation backend")
+	}
 	if !isV7(p.ValidationID) || !validationOrigin(p.Origin) || !validationTrigger(p.Trigger) || p.Epoch <= 0 ||
 		!validationDigests(p.ActivationRecordHash, p.FieldLawSHA256, p.ValidationPolicyHash, p.CheckPolicyHash, p.EnvironmentPolicyHash, p.CapacityProfileSHA256, p.Authorization.SourcePermissionsSHA256) ||
 		!slices.Contains([]string{"owner", "hook"}, p.Authorization.Principal) || (p.Authorization.Principal == "hook") != (p.Trigger.Kind == "hook") ||
@@ -745,6 +765,53 @@ func (p ValidationComparison) Encode() (json.RawMessage, error) {
 	return encodeValidationPayload("comparison preimage", p, err)
 }
 
+// CheckExecution joins a decoded request to a finish, including reconciliation.
+// Both members are absent for historical requests. This is not a pass verdict:
+// a new landing also requires the sandbox backend and full pass proof.
+func (p ValidationRequested) CheckExecution(f ValidationAttemptFinished) error {
+	if !isV7(p.ValidationID) || p.ValidationID != f.ValidationID ||
+		p.Backend != "" && p.Backend != ValidationSandboxBackend ||
+		(p.Backend == "") != (f.Execution == nil) || f.check() != nil {
+		return ErrInvalid
+	}
+	return nil
+}
+
+func (e ValidationExecution) check(p ValidationAttemptFinished) error {
+	for _, state := range []string{e.Sandbox, e.HostBuild} {
+		switch state {
+		case "ran":
+			if !p.Started || p.ClosureProof == "not_started" {
+				return errors.New("unstarted validation claims execution")
+			}
+		case "not_run":
+		case "unknown":
+			if p.Outcome != "incomplete" || p.Reason != "interrupted" {
+				return errors.New("unknown execution without interruption")
+			}
+		default:
+			return errors.New("invalid validation execution state")
+		}
+	}
+	if p.Outcome == "passed" && (p.ExitCode == nil || *p.ExitCode != 1 ||
+		p.RootPID <= 0 || p.RootPID != p.Canary.ObservedPID) {
+		return errors.New("passing validation lacks the expected canary exit and root PID")
+	}
+	if e.Sandbox != "ran" {
+		// An attempt may have started only a host build. Missing observations
+		// are not evidence that any test or canary actually ran.
+		if p.Canary.State != "not_run" && p.Canary.State != "missing" {
+			return errors.New("canary observation without sandbox execution")
+		}
+		for _, result := range p.RequiredResults {
+			if result.Outcome != "missing" {
+				return errors.New("test observation without sandbox execution")
+			}
+		}
+	}
+	return nil
+}
+
 func (p ValidationAttemptFinished) check() error {
 	if !validationIDs(p.ValidationID, p.AttemptID, p.RunID) ||
 		!slices.Contains([]string{"passed", "failed", "skipped", "timeout", "incomplete", "infra_failure", "no_status"}, p.Outcome) ||
@@ -757,6 +824,11 @@ func (p ValidationAttemptFinished) check() error {
 	}
 	if err := p.Canary.check(p.Started); err != nil {
 		return err
+	}
+	if p.Execution != nil {
+		if err := p.Execution.check(p); err != nil {
+			return err
+		}
 	}
 	if !p.Started {
 		if (p.Outcome != "infra_failure" && p.Outcome != "incomplete") || p.Canary.State != "not_run" ||

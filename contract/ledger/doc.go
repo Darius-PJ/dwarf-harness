@@ -239,6 +239,8 @@
 // or landing input.
 // F4-18 is ticket 18's part of F4, frozen (D195); it adds
 // configuration variants to F4-17 and no record type.
+// F4-167 is frozen (D221). It adds execution location to
+// F4-17 requests and finishes without a new record type or writer.
 // F2-20 is ticket 20's part of F2, frozen (D196), adding one
 // version-1 receipt and optional keys to two earlier F2 types; record
 // availability implies no operational producer, validation gate or landing.
@@ -4254,7 +4256,7 @@
 //	  activation_record_hash, epoch, field_law_sha256, validation_policy_hash,
 //	  check_policy_hash, environment_policy_hash, required_checks,
 //	  capacity_profile_sha256, incident_id?, incident_version?,
-//	  reproduction_plan?
+//	  reproduction_plan?, backend? (F4-167)
 //	request_changed: validation_id, expected_version, state, reason,
 //	  closed_attempts
 //	attempt_queued: validation_id, attempt_id, run_id, ordinal, subject,
@@ -4267,7 +4269,7 @@
 //	attempt_finished: validation_id, attempt_id, run_id, outcome, reason,
 //	  started, exit_known, exit_code?, root_exited, tree_closed, io_joined,
 //	  closure_proof, canary, required_results, artifacts, input_integrity,
-//	  runner_suspect, root_pid?, process_run_id?
+//	  runner_suspect, root_pid?, process_run_id?, execution? (F4-167)
 //	evidence: evidence_id, validation_id, subject, definition_id, check_sha256,
 //	  environment_sha256, comparison_sha256, binding_sha256, attempt_ids,
 //	  summary, canonical, failure_grade, incident_id?, failure_count,
@@ -4848,6 +4850,67 @@
 // rows remain unchanged.
 //
 // The driver, its plan and its frames are not frozen.
+//
+// # F4-167: where required checks ran
+//
+// F4-167 is frozen (D221). C4 adds two trailing members to
+// F4-17 version 1. They also appear in the matching schema-10 arguments
+// and their copies in validation.receipt, in the same order:
+//
+//	validation.requested: backend?
+//	validation.attempt_finished: execution? = {sandbox, host_build}
+//
+// Every new request (explicit, hook, promotion or reproduction) records
+// backend before any process. Its only value, windows-host-build-appcontainer-run-v1,
+// identifies the execution layout and rules, not a claim that a test ran.
+// An older build stops at the first new request's receipt: its closed
+// schema-10 requested argument refuses backend, even though the standalone
+// effect reader ignores unknown outer members.
+//
+// Every finish for such a request includes execution, even for prelaunch
+// refusal and reconciliation. It is a closed object with both strings
+// required. Each is ran, not_run or unknown. Sandbox ran means the verified
+// test root was successfully resumed, not just allocated a PID. Host_build
+// ran means compilation of the candidate Go suite ran on the host, not
+// seeding or provisioning a converter. Python has host_build not_run; the
+// producer knows the adapter. Not_run means the stage did not run. Unknown
+// means crash evidence is missing: only an incomplete, interrupted finish
+// in validation.reconcile may report it, never a live validation.finish.
+//
+// For a finish with execution, neither stage may say ran when started
+// is false or closure_proof is not_started. The producer must establish
+// that the verified test root resumed; started alone does not prove it.
+// Without sandbox ran, required nodes can only be missing and the canary
+// not_run or missing. A host build failure may have started true, host_build
+// ran and sandbox not_run, not a test failure. A pass requires sandbox ran,
+// exit_code 1 for the expected canary failure and a positive root_pid equal
+// to the canary's observed_pid.
+//
+// The original start, refusal, interruption, pass, closure and canary rules
+// still apply.
+// Do not invent process, exit, marker or result observations. Reason still
+// gives the cause. The queued run_id identifies the executor root, not the
+// separate native run; existing process fields describe the relevant process.
+// There is no second launch record or new attempt_started member.
+//
+// A group must match its submission, including these members and their
+// presence. Across groups, agents replay and the workspace promotion gate
+// must both use ValidationRequested.CheckExecution for each finish: same
+// validation_id, backend and execution both present or both absent. Neither
+// is present for historical requests, including their recovered finishes.
+// Invalid values, execution contradictions and a mismatched join are
+// ErrInvalid. No historical replay needs new body reads.
+//
+// A new landing intent requires the new backend and actual sandbox execution
+// with full pass proof for every required check. A historical pass cannot
+// authorize it; run a fresh landing. Recovery of an already committed intent
+// uses its recorded witness under that generation's rules. No-change is
+// unaffected. F4-152's nested attempt still forbids execution. The F4-17
+// preimages and body references, configuration, F4-18, F2-20 and F7-30 are
+// unchanged. The actual new runner_sha256 separates comparisons.
+//
+// TestGoldenF4_167 -update writes testdata/f4/167/log, sharing F4-17's
+// setup objects and bodies. Earlier goldens are unchanged.
 //
 // # F2-20 native promotion admission and validation witness
 //

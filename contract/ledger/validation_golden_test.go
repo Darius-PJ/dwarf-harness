@@ -295,7 +295,8 @@ type validationGoldenObservation struct {
 	outcome string
 }
 
-func validationInputs() (*goldenLog, map[string][]byte, error) {
+// F4-167 shares F4-17's setup, bodies and first check, with a new runner.
+func validationInputs(backend string) (*goldenLog, map[string][]byte, error) {
 	s := validationSetup()
 	check, env := s.checks.Checks[0], s.environment.Environments[0]
 	preimage := func(name string, data []byte) Digest {
@@ -350,6 +351,7 @@ func validationInputs() (*goldenLog, map[string][]byte, error) {
 					r.ReproductionPlan = append(r.ReproductionPlan, ValidationReproductionPlan{s.subject(g, plan.kind), definition.DefinitionID, plan.executions})
 				}
 			}
+			r.Backend = backend
 			auth := r.AuthorizationDocument()
 			r.Authorization = ValidationAuthorization{auth.Principal, s.body(mustEncode(auth))}
 			s.files["authorization/"+auth.Principal+".json"] = mustEncode(auth)
@@ -455,6 +457,9 @@ func validationInputs() (*goldenLog, map[string][]byte, error) {
 		}
 		first := s.group(count, func(g *goldenLog) (ValidationSubmission, []Draft) {
 			p := result(b, index, outcome, reason, unconfirmed)
+			if backend != "" {
+				p.Execution = &ValidationExecution{Sandbox: "ran", HostBuild: "ran"}
+			}
 			q := b.attempts[index]
 			comparison := ValidationComparison{1, q.Subject, q.CheckSHA256, q.EnvironmentSHA256, q.InventorySHA256, b.request.FieldLawSHA256, b.request.ValidationPolicyHash, q.RunnerSHA256, q.AdapterSHA256}
 			data := mustEncode(comparison)
@@ -545,11 +550,18 @@ func validationInputs() (*goldenLog, map[string][]byte, error) {
 		})
 	}
 	before := []validationGoldenPlan{{"before", 1}}
-	passed := enqueue(1, "explicit", before, 0, 0, "runner/1")
+	runner := "runner/1"
+	if backend != "" {
+		runner = "runner/167"
+	}
+	passed := enqueue(1, "explicit", before, 0, 0, runner)
 	change(passed, "advance", "started")
 	launch(passed, 0)
 	finish(passed, 0, "passed", "required_passed", false, nil)
 	end(passed, "finished", "completed", false)
+	if backend != "" {
+		return s.buildValidationLog("testdata/f4/167/log")
+	}
 	failed := enqueue(2, "explicit", before, 0, 0, "runner/failure")
 	change(failed, "advance", "started")
 	launch(failed, 0)
@@ -639,11 +651,15 @@ func validationInputs() (*goldenLog, map[string][]byte, error) {
 		finish(adjacent, i, outcome, reason, false, packet)
 	}
 	end(adjacent, "finished", "completed", true)
+	return s.buildValidationLog(validationGoldenDir)
+}
+
+func (s *validationGoldenSetup) buildValidationLog(dir string) (*goldenLog, map[string][]byte, error) {
 	consume := Consumption{}
 	for tv := range Defined().set {
 		consume[tv.Type] = append(consume[tv.Type], tv.Version)
 	}
-	g, err := buildLog(validationGoldenDir, validationID(1), consume, s.inputs)
+	g, err := buildLog(dir, validationID(1), consume, s.inputs)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -682,13 +698,8 @@ func decodeValidationFixture(typ string, data json.RawMessage) (payload, error) 
 	}
 }
 
-func TestGoldenF4_17(t *testing.T) {
-	t.Parallel()
-	g, files, err := validationInputs()
-	if err != nil {
-		t.Fatal(err)
-	}
-	root := filepath.Dir(validationGoldenDir)
+func checkValidationFixtures(t *testing.T, root string, files map[string][]byte) {
+	t.Helper()
 	if *update {
 		for name, data := range files {
 			path := filepath.Join(root, filepath.FromSlash(name))
@@ -731,6 +742,15 @@ func TestGoldenF4_17(t *testing.T) {
 		}
 		t.Logf("%s SHA-256=%x", name, sha256.Sum256(data))
 	}
+}
+
+func TestGoldenF4_17(t *testing.T) {
+	t.Parallel()
+	g, files, err := validationInputs("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkValidationFixtures(t, filepath.Dir(g.dir), files)
 	commits, cursor, err := readAll(g.dir, ReadOptions{Colony: g.colony, Through: ToEnd, Consume: g.consume})
 	if err != nil {
 		t.Fatal(err)
