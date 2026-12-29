@@ -141,3 +141,5 @@ Canonical sections (resolved through the parent specification’s reading map):
 2026-12-26 — Consolidation cross-link: ticket [157](157-show-a-python-checks-output-through-the-owners-output-view.md) fixes how the owner's output view reads a Python check's output. It adds no blocker or criterion to this ticket.
 
 2026-12-26 — Consolidation cross-link: tickets [158](158-show-names-and-plain-messages-in-the-terminal-and-keep-ids-one-command-away.md) (names and plain messages) and [159](159-land-a-contexts-change-from-the-terminal-with-one-command.md) (`/land`) build on this ticket. They add no blocker or criterion to it.
+
+2026-12-28 — Consolidation cross-link: Ticket [168](168-show-the-timeline-in-ordinary-words-with-the-details-one-flag-away.md) makes `/timeline` speak in ordinary words by default and keeps this ticket's rows, with their IDs, behind a detail flag (D217). It adds no blocker or criterion to this ticket.
