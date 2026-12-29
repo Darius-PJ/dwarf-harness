@@ -24,7 +24,10 @@ func (r *runner) onlineRecovery(ids lineIDs) string {
 }
 
 func serviceReason(cause, name, action string) string {
-	s := escape(name)
+	s, look := escape(name), "/services look "+escape(name)
+	if s == "" {
+		s, look = "The service", "/services"
+	}
 	switch cause {
 	case "service_unknown", "service_disconnected":
 		return "This service is not connected. Use /services to inspect connections."
@@ -33,9 +36,9 @@ func serviceReason(cause, name, action string) string {
 	case "service_platform":
 		return "This credential adapter requires Windows/amd64. No alternate credential source was used."
 	case "service_no_read_actions":
-		return "No action explicitly claims reading. Inspect /services look " + s + ", then give a named reading action only if you judge it appropriate."
+		return "No action explicitly claims reading. Inspect " + look + ", then give a named reading action only if you judge it appropriate."
 	case "service_action_changed", "service_action_missing":
-		return s + "'s action " + serviceQuote(action, 128) + " changed or disappeared. Inspect /services look " + s + " and give the current version if wanted."
+		return s + "'s action " + serviceQuote(action, 128) + " changed or disappeared. Inspect " + look + " and give the current version if wanted."
 	case "service_catalogue_changed":
 		return "The catalogue changed during review or preflight. Inspect it again; no replacement selection was accepted."
 	case "service_address_invalid", "service_address_local":
