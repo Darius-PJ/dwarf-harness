@@ -809,15 +809,15 @@ Each entry starts with the local time, when known, a message number in
 this window, and the names available at the time. Parts of the same event
 share a number on that page. If an entry continues on the next page, that
 part gets its own number. Repeated notices about withheld checks or older
-rights changes show a count. For a group of withheld checks, `/output @N`
-uses the newest check with an output reference, or looks up the landing
-when only that reference is available.
+rights changes show a count. For a group of withheld checks,
+`/output @N diagnostic` uses the newest check with an output reference, or
+looks up the landing when only that reference is available.
 
 You can see work starting and ending, tool results,
 charges, outstanding reservations, checks and landings. A reservation with
 a recorded result and a tool report that just repeats an ordinary command
-or folder change count as bookkeeping. When a page skips bookkeeping rows,
-the count appears at the bottom. `/timeline details` includes those rows and
+or folder change count as routine. When a page hides routine records,
+the count appears at the bottom. `/timeline details` includes those records and
 technical identifiers in the same order. It doesn't enable diagnostic mode.
 `/details on` doesn't expand a timeline. Log keeps its original syntax and
 oldest-first order. Detailed inspection and raw `/send` replies can include

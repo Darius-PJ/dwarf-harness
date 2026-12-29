@@ -384,7 +384,7 @@ func (r *runner) historyText(row launcher.TimelineRow, m message, agent string) 
 	case ledger.TypeRuntimeSpendConfigured:
 		return "A spending limit was changed. See /spend."
 	case ledger.TypeRuntimePaidOverrunAcknowledged:
-		return "You acknowledged a cost above its limit. See /spend."
+		return "You acknowledged that a paid call went outside its agreed limits. See /spend."
 	case ledger.TypeRuntimeReviewRequested:
 		return "A review was requested."
 	case ledger.TypeRuntimeReviewResult:

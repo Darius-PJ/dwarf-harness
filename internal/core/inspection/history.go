@@ -54,6 +54,7 @@ type history struct {
 	titles  map[uuid.UUID]title
 	labels  map[uuid.UUID]string
 	grants  map[uuid.UUID]ledger.Binding
+	sources map[uuid.UUID][2]string // credential scope to the kind and locator last bound
 	calls   map[uuid.UUID]*openCall
 	effects map[int64]launcher.TimelineRow
 	paid    map[uuid.UUID]*payment
@@ -64,13 +65,13 @@ type history struct {
 
 func newHistory() history {
 	return history{agents: make(map[uuid.UUID]registration), titles: make(map[uuid.UUID]title), labels: make(map[uuid.UUID]string),
-		grants: make(map[uuid.UUID]ledger.Binding),
-		calls:  make(map[uuid.UUID]*openCall), effects: make(map[int64]launcher.TimelineRow), paid: make(map[uuid.UUID]*payment),
+		grants: make(map[uuid.UUID]ledger.Binding), sources: make(map[uuid.UUID][2]string),
+		calls: make(map[uuid.UUID]*openCall), effects: make(map[int64]launcher.TimelineRow), paid: make(map[uuid.UUID]*payment),
 		routes: make(map[uuid.UUID]route), causes: make(map[uuid.UUID]serviceCause), members: make(map[[2]uuid.UUID]int64)}
 }
 
 func (h *history) size() int {
-	return len(h.agents) + len(h.titles) + len(h.labels) + len(h.grants) + len(h.calls) + len(h.effects) + len(h.paid) +
+	return len(h.agents) + len(h.titles) + len(h.labels) + len(h.grants) + len(h.sources) + len(h.calls) + len(h.effects) + len(h.paid) +
 		len(h.routes) + len(h.causes) + len(h.members)
 }
 
@@ -273,7 +274,15 @@ func (q *Query) historicalRows(ctx context.Context, record ledger.Record, rows [
 	case ledger.TypeRuntimeCredentialChanged:
 		p, e := ledger.DecodeRuntimeCredentialChanged(record.Payload)
 		r.Status, err = p.Action, e
-		count = record.Actor != ledger.ActorOwner
+		// Each host start binds its configured source again. Only another
+		// source, or giving one up, is a change the owner made.
+		source := [2]string{p.SourceKind, p.SourceLocator}
+		if p.Action == "bind" {
+			count = s.sources[p.ScopeID] == source && p.RevokePreviousVersion == (uuid.UUID{})
+			s.sources[p.ScopeID] = source
+		} else {
+			delete(s.sources, p.ScopeID)
+		}
 	case ledger.TypeRuntimeSpendConfigured:
 		_, err = ledger.DecodeRuntimeSpendConfigured(record.Payload)
 	case ledger.TypeRuntimePaidOverrunAcknowledged:

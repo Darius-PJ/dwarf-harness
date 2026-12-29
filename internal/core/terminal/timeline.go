@@ -158,7 +158,7 @@ func (r *runner) timelinePage(p launcher.InspectionPage) {
 		r.timelineLine("Times are local (" + escape(strings.Join(zones, ", ")) + ").")
 	}
 	if p.View == "plain" && p.Counted > 0 {
-		r.timelineLine(quantity(p.Counted, "bookkeeping row isn't shown. /timeline details shows it.", "bookkeeping rows aren't shown. /timeline details shows them."))
+		r.timelineLine(quantity(p.Counted, "routine record is hidden. /timeline details shows it.", "routine records are hidden. /timeline details shows them."))
 	} else if p.View == "details" {
 		r.timelineLine(fmt.Sprintf("[timeline] query_id=%s as_of=%d mode=%s", p.QueryID, p.ThroughSequence, p.Mode))
 	}
@@ -188,7 +188,9 @@ func coveredOnPage(row launcher.TimelineRow, page []launcher.TimelineRow) bool {
 		})
 	case ledger.TypeRuntimePaidReceipt:
 		return row.Status == "unknown" && row.AttemptID != (uuid.UUID{}) && slices.ContainsFunc(page, func(result launcher.TimelineRow) bool {
+			// Late evidence can give one attempt a second unknown result.
 			return result.Kind == ledger.TypeRuntimePaidResult && result.AttemptID == row.AttemptID && result.Status == "unknown" &&
+				result.OperationID == row.OperationID && result.Sequence == row.Sequence-1 &&
 				plainSource(result) && result.Facts != nil && result.Facts.Money != nil && result.Facts.Money.Micros != ""
 		})
 	case ledger.TypeRuntimeWorkEnded:
