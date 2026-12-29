@@ -140,7 +140,7 @@ func TestMidTurnChecksBounds(t *testing.T) {
 					if finish.Attempt.ClosureProof != "unconfirmed" || finish.Outcome != "incomplete" || finish.Reason != "recovery_pending" || finish.NativeState != "closed" && finish.NativeState != "quarantined" || run.ending.Outcome != "unavailable" || run.ending.Reason != "checks_time_bound" || run.ending.ResourceState != "quarantined" {
 						t.Fatalf("unconfirmed deadline closure was not quarantined: finish=%+v ending=%+v", finish, run.ending)
 					}
-				} else if finish.Outcome == "passed" || run.ending.Outcome != "unavailable" || run.ending.Reason != "checks_time_bound" {
+				} else if finish.Outcome != "timeout" || finish.Reason != "timeout" || finish.Attempt.Reason != "timeout" || run.ending.Outcome != "unavailable" || run.ending.Reason != "checks_time_bound" {
 					t.Fatalf("running check escaped deadline cut: finish=%+v ending=%+v", finish, run.ending)
 				}
 				t.Logf("deadline_closure=%s/%s root=%t tree=%t io=%t resources=%s", finish.NativeState, finish.Attempt.ClosureProof, finish.Attempt.RootExited, finish.Attempt.TreeClosed, finish.Attempt.IOJoined, run.ending.ResourceState)

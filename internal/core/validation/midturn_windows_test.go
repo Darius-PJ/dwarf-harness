@@ -287,7 +287,7 @@ func TestMidTurnBuildFailure(t *testing.T) {
 		t.Fatalf("finish encoding: %v; %+v", err, finish)
 	}
 	facts, ok := result.MidTurn()
-	if !ok || !finish.Started || finish.Outcome != "infra_failure" || finish.Reason != "build_failed" || finish.Canary.State != "not_run" || facts.State != "not_started" || facts.RunID != (uuid.UUID{}) || len(facts.Receipt) != 0 || prepared != 1 || started != 0 {
+	if !ok || !finish.Started || finish.Outcome != "infra_failure" || finish.Reason != "build_failed" || finish.InputIntegrity != "unavailable" || finish.Canary.State != "not_run" || facts.State != "not_started" || facts.RunID != (uuid.UUID{}) || len(facts.Receipt) != 0 || prepared != 1 || started != 0 {
 		t.Fatalf("build failure: %+v native=%+v prepared=%d started=%d err=%v", finish, facts, prepared, started, runErr)
 	}
 	runs, err := os.ReadDir(filepath.Join(facts.Directory, "runs"))

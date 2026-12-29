@@ -321,13 +321,13 @@ func TestExcluded(t *testing.T) { t.Fatal("not inventoried") }
 `
 	for _, row := range []struct {
 		name, source, want string
-		hostile, cancel    bool
+		hostile, bodyCut   bool
 	}{
 		{"pass hostile parent", passing, "passed", true, false},
 		{"required failure", "package check\nimport \"testing\"\nfunc TestRequired(t *testing.T){t.Error(\"required assertion\")}\n", "failed", false, false},
 		{"no execution", "package check\nimport (\"testing\";\"os\")\nfunc TestMain(m *testing.M){os.Exit(0)}\nfunc TestRequired(t *testing.T){}\n", "no_status", false, false},
 		{"required skip", "package check\nimport \"testing\"\nfunc TestRequired(t *testing.T){t.Skip(\"skip\")}\n", "skipped", false, false},
-		{"cancel on started", "package check\nimport \"testing\"\nfunc TestRequired(t *testing.T){}\n", "incomplete", false, true},
+		{"single body cutoff", "package check\nimport (\"testing\";\"strings\")\nfunc TestRequired(t *testing.T){t.Log(strings.Repeat(\"x\", 48<<10))}\n", "incomplete", false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if !row.hostile {
@@ -339,17 +339,28 @@ func TestExcluded(t *testing.T) { t.Fatal("not inventoried") }
 				t.Setenv("GOFLAGS", "-exec=nonexistent-hostile-program")
 				t.Setenv("PATH", "C:/dwarf-hostile-parent-path")
 			}
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			n := Notices{}
-			if row.cancel {
-				n.Started = func(int) { cancel() }
+			if row.bodyCut {
+				f.runner.bodyLimit = 32 << 10
 			}
-			got := finishAttempt(t, f, ctx, n, row.want)
+			got := finishAttempt(t, f, t.Context(), Notices{}, row.want)
 			if got.Outcome != row.want {
 				t.Fatalf("outcome=%s reason=%s canary=%s", got.Outcome, got.Reason, got.Canary.State)
 			}
-			if got.Execution == nil || got.Execution.HostBuild != "ran" || !row.cancel && got.Execution.Sandbox != "ran" {
+			if row.bodyCut {
+				bounded := false
+				for _, a := range got.Artifacts {
+					if a.Bytes > int64(f.runner.bodyLimit) {
+						t.Fatalf("unpublishable artifact: %+v", a)
+					}
+					if a.Kind == "stdout" && a.Bytes == int64(f.runner.bodyLimit) && !a.Complete {
+						bounded = true
+					}
+				}
+				if !bounded || got.Reason != "output_truncated" || got.ClosureProof != "live" {
+					t.Fatalf("single stream exceeded publication budget: %+v", got)
+				}
+			}
+			if got.Execution == nil || got.Execution.HostBuild != "ran" || got.Execution.Sandbox != "ran" {
 				t.Fatalf("wrong execution evidence: %+v", got.Execution)
 			}
 			if row.want == "passed" && (!got.ExitKnown || *got.ExitCode != 1 || got.Canary.State != "expected_failed" || !got.TreeClosed || got.RootPID != got.Canary.ObservedPID) {

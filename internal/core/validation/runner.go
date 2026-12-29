@@ -16,6 +16,7 @@ import (
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/ledgerstore"
 )
 
 func New(c Config) (*Runner, error) {
@@ -47,10 +48,20 @@ func New(c Config) (*Runner, error) {
 			return nil, err
 		}
 	}
-	return &Runner{colonyRoot: c.ColonyRoot, workspace: c.Workspace, store: c.Store, runsRoot: root, seedRoot: seedRoot, maxFiles: c.Capacity.MaxFiles, limits: c.Capacity.Validation.PerJob}, nil
+	return &Runner{colonyRoot: c.ColonyRoot, workspace: c.Workspace, store: c.Store, runsRoot: root, seedRoot: seedRoot, maxFiles: c.Capacity.MaxFiles, bodyLimit: ledgerstore.MaxBodyBytes, limits: c.Capacity.Validation.PerJob}, nil
 }
 
 func validID(id uuid.UUID) bool { return id[6]>>4 == 7 && id[8]&0xc0 == 0x80 }
+
+func hostStopReason(ctx context.Context) string {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+		return "timeout"
+	}
+	if ctx.Err() != nil {
+		return "cancelled"
+	}
+	return ""
+}
 
 func (r *Runner) preflightPins(ctx context.Context, q ledger.ValidationAttemptQueued, c ledger.CheckSpec, e ledger.EnvironmentSpec) error {
 	adapter, err := AdapterDigest(q.RunnerSHA256, c.Adapter, c.AdapterVersion)
@@ -153,6 +164,7 @@ func (r *Runner) runCheck(ctx context.Context, a Attempt, mid *MidTurnAttempt, n
 		deadline := mid.Deadline.Add(-w.grace)
 		w.wall = min(w.wall, time.Until(deadline).Truncate(time.Millisecond))
 		if w.wall <= 0 {
+			s.finish.Outcome, s.finish.Reason = "incomplete", "timeout"
 			return result, context.DeadlineExceeded
 		}
 		var cancel context.CancelFunc
@@ -189,7 +201,7 @@ func (r *Runner) runCheck(ctx context.Context, a Attempt, mid *MidTurnAttempt, n
 		return result, err
 	}
 	if err := ctx.Err(); err != nil {
-		s.finish.Outcome, s.finish.Reason = "incomplete", "cancelled"
+		s.finish.Outcome, s.finish.Reason = "incomplete", hostStopReason(ctx)
 		return result, err
 	}
 	w.paths = CheckLayout(parent, q.RunID)
@@ -258,7 +270,7 @@ func (r *Runner) runCheck(ctx context.Context, a Attempt, mid *MidTurnAttempt, n
 		return result, err
 	}
 	w.prepared = p
-	s.finish.InputIntegrity, s.finish.Reason = p.integrity, "checks_sandbox_unavailable"
+	s.finish.Reason = "checks_sandbox_unavailable"
 	s.inputs = &Inputs{Started: ledger.ValidationAttemptStarted{ValidationID: q.ValidationID, AttemptID: q.AttemptID, RunID: q.RunID,
 		MaterializedManifestSHA256: digest, OverlaySHA256: sha256.Sum256(p.overlay), CanarySHA256: sha256.Sum256(p.canary),
 		NonceSHA256: p.nonceHash, ConcreteEnvironmentSHA256: p.env.digest}, MaterializedManifest: manifest, OverlayManifest: p.overlay}
@@ -357,9 +369,8 @@ func (r *Runner) prepareAttempt(ctx context.Context, root, subject string, a Att
 		}
 		return p, err
 	}
-	_, p.integrity = verifyFiles(ctx, subject, p.pins, r.limits.MaterializedBytes)
-	if p.integrity != "verified" {
-		p.reason = "checks_integrity"
+	if _, state := verifyFiles(ctx, subject, p.pins, r.limits.MaterializedBytes); state != "verified" {
+		p.integrity, p.reason = state, "checks_integrity"
 		return p, fmt.Errorf("validation: integrity_unavailable")
 	}
 	p.manifest, err = json.Marshal(struct {

@@ -63,16 +63,6 @@ func applyHostFinish(f *ledger.ValidationAttemptFinished, h hostRun) {
 	}
 }
 
-func hostStopReason(ctx, work context.Context) string {
-	if ctx.Err() != nil {
-		return "cancelled"
-	}
-	if errors.Is(work.Err(), context.DeadlineExceeded) {
-		return "timeout"
-	}
-	return ""
-}
-
 type hostRun struct {
 	result                     gitprocess.Result
 	pid                        int

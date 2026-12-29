@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 
@@ -38,6 +39,7 @@ type Runner struct {
 	runsRoot   string
 	seedRoot   string
 	maxFiles   int
+	bodyLimit  int
 	limits     workspace.ValidationResources
 }
 
@@ -125,7 +127,10 @@ func (r Result) Release() error {
 		return ErrInvalid
 	}
 	s := r.state
-	if !s.safe {
+	// Do not retire the last fence unless the durable finish can close
+	// this attempt on replay, even if the executor is already reusable.
+	f := &s.finish
+	if !s.safe || f.Started && (!f.RootExited || !f.TreeClosed || !f.IOJoined || f.ClosureProof != "live") {
 		return errors.New("validation: recovery_pending")
 	}
 	s.once.Do(func() {
@@ -142,7 +147,11 @@ func (r Result) Release() error {
 			}
 		}
 		if s.root != "" {
-			s.releaseErr = os.RemoveAll(s.root)
+			// ReleaseCheck has retired n. Remove only our host area;
+			// an unexpected sibling must keep this reservation pending.
+			if s.releaseErr = os.RemoveAll(filepath.Join(s.root, "h")); s.releaseErr == nil {
+				s.releaseErr = os.Remove(s.root)
+			}
 		}
 	})
 	return s.releaseErr

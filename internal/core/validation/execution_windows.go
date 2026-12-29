@@ -67,7 +67,7 @@ func (r *Runner) executeCheck(ctx context.Context, w *checkWork, notices MidTurn
 	work, cancel := context.WithTimeout(ctx, w.wall)
 	defer cancel()
 	defer func() {
-		if stop := hostStopReason(ctx, work); stop != "" && s.safe {
+		if stop := hostStopReason(work); stop != "" && s.safe {
 			f.Outcome, f.Reason = "incomplete", stop
 			if stop == "timeout" && f.Started {
 				f.Outcome = "timeout"
@@ -82,12 +82,23 @@ func (r *Runner) executeCheck(ctx context.Context, w *checkWork, notices MidTurn
 		if !f.Started {
 			return
 		}
-		if !python {
-			s.artifact("stdout", out.stdout, out.complete)
+		// The aggregate budget can exceed one publishable body. Bound
+		// each stream after combining all contributing stages.
+		publish := func(kind string, data []byte, complete bool) {
+			if len(data) > r.bodyLimit {
+				data, complete = data[:r.bodyLimit], false
+				if s.safe {
+					f.Outcome, f.Reason = "incomplete", "output_truncated"
+				}
+			}
+			s.artifact(kind, data, complete)
 		}
-		s.artifact("stderr", out.stderr, out.complete)
-		s.artifact("events", out.events, out.complete)
-		s.artifact("manifest", out.manifest, out.manifestComplete)
+		if !python {
+			publish("stdout", out.stdout, out.complete)
+		}
+		publish("stderr", out.stderr, out.complete)
+		publish("events", out.events, out.complete)
+		publish("manifest", out.manifest, out.manifestComplete)
 		s.artifact("overlay", p.overlay, true)
 		slices.SortFunc(f.Artifacts, func(a, b ledger.ValidationArtifact) int { return strings.Compare(a.Kind, b.Kind) })
 	}()
@@ -130,8 +141,14 @@ func (r *Runner) executeCheck(ctx context.Context, w *checkWork, notices MidTurn
 	}
 	deadline, _ := work.Deadline()
 	wall := time.Until(deadline).Truncate(time.Millisecond)
-	if wall <= 0 || work.Err() != nil {
+	if err := work.Err(); err != nil {
+		return err
+	}
+	if wall <= 0 {
 		f.Outcome, f.Reason = "incomplete", "timeout"
+		if f.Started {
+			f.Outcome = "timeout"
+		}
 		return context.DeadlineExceeded
 	}
 	req.Deadline = deadline
@@ -155,7 +172,7 @@ func (r *Runner) executeCheck(ctx context.Context, w *checkWork, notices MidTurn
 		}
 		return errors.Join(runErr, closeErr, ErrInvalid)
 	}
-	w.recordNative(req, receipt, &out)
+	w.recordNative(req, receipt, &out, int64(r.bodyLimit))
 	resumed := receipt.RootID == id && validID(receipt.RunID) && receipt.RunID != id && receipt.RootPID > 0 && !receipt.ResumedUTC.IsZero()
 	if resumed && f.Execution != nil {
 		f.Execution.Sandbox = "ran"
@@ -174,7 +191,15 @@ func (r *Runner) executeCheck(ctx context.Context, w *checkWork, notices MidTurn
 		if errors.Is(runErr, winexec.ErrCheckIntegrity) {
 			f.Reason = "checks_integrity"
 		}
-		if receipt.Outcome == winexec.Canceled || receipt.Outcome == winexec.TimedOut {
+		if receipt.Outcome == winexec.TimedOut {
+			f.Reason = "timeout"
+			if f.Started {
+				f.Outcome = "timeout"
+			}
+			return nil
+		}
+		if receipt.Outcome == winexec.Canceled {
+			f.Reason = "cancelled"
 			return nil
 		}
 		return errors.Join(runErr, ErrInvalid)
@@ -213,7 +238,7 @@ func (r *Runner) executeCheck(ctx context.Context, w *checkWork, notices MidTurn
 		reducer := newUnittestReducer(a.Check, p.binding, a.Environment.ToolchainVersion)
 		reducer.write(out.events)
 		reducer.finish()
-		reconcileUnittest(reducer, f, hostStopReason(ctx, work), false)
+		reconcileUnittest(reducer, f, hostStopReason(work), false)
 	} else {
 		if err := r.convertCheck(work, w, converter, converterHash, receipt.Stdout, &out); err != nil {
 			return err
@@ -224,7 +249,7 @@ func (r *Runner) executeCheck(ctx context.Context, w *checkWork, notices MidTurn
 		reducer := newGoReducer(a.Check, p.binding)
 		reducer.write(out.events)
 		reducer.finish()
-		reconcileGo(reducer, f, hostStopReason(ctx, work), false)
+		reconcileGo(reducer, f, hostStopReason(work), false)
 	}
 	bindCanaryResult(f, a.Check, p)
 	return nil
@@ -428,7 +453,7 @@ func (r *Runner) chargeRequest(w *checkWork, req *winexec.Request) error {
 	return nil
 }
 
-func (w *checkWork) recordNative(req winexec.Request, receipt winexec.Receipt, out *checkOutput) {
+func (w *checkWork) recordNative(req winexec.Request, receipt winexec.Receipt, out *checkOutput, bodyLimit int64) {
 	facts, f := &w.facts, &w.s.finish
 	facts.RunID, facts.Setup, facts.Execution, facts.Stop = receipt.RunID, receipt.Setup, receipt.Execution, receipt.Stop
 	facts.State = "quarantined"
@@ -460,7 +485,9 @@ func (w *checkWork) recordNative(req winexec.Request, receipt winexec.Receipt, o
 			f.RequiredResults = append(f.RequiredResults, ledger.ValidationRequiredResult{Package: n.Package, Name: n.Name, Outcome: "missing"})
 		}
 	}
-	f.InputIntegrity = "unavailable"
+	if receipt.WorkIntegrity == "changed" {
+		f.InputIntegrity = "changed"
+	}
 	out.remaining -= int64(len(receipt.Stdout)) + int64(len(receipt.Stderr))
 	if w.a.Environment.Python != nil {
 		out.events = receipt.Stdout
@@ -474,8 +501,9 @@ func (w *checkWork) recordNative(req winexec.Request, receipt winexec.Receipt, o
 		winexec.Receipt
 		Limits winexec.Limits
 	}{receipt, req.Limits})
-	facts.ReceiptComplete = err == nil && int64(len(data)) <= out.remaining
-	facts.Receipt = data[:min(int64(len(data)), max(out.remaining, 0))]
+	n := min(int64(len(data)), max(out.remaining, 0), bodyLimit)
+	facts.ReceiptComplete = err == nil && n == int64(len(data))
+	facts.Receipt = data[:n]
 	out.remaining -= int64(len(facts.Receipt))
 	if w.s.midturn == nil {
 		out.manifest = append([]byte(`{"planned":`), out.manifest...)
@@ -495,9 +523,9 @@ func (r *Runner) checkIntegrity(ctx context.Context, w *checkWork, req winexec.R
 	actual, hostState := verifyFiles(ctx, w.subject, p.pins, r.limits.MaterializedBytes)
 	state := hostState
 	template, err := r.store.ReadBody(ctx, w.a.Check.Canary.TemplateSHA256)
-	if err != nil {
+	if err != nil && state == "verified" {
 		state = "unavailable"
-	} else if !bytes.Equal(w.template, template) {
+	} else if err == nil && !bytes.Equal(w.template, template) {
 		state = "changed"
 	}
 	observed := make(map[int]winexec.SeedObservation, len(receipt.Observations))
@@ -541,17 +569,19 @@ func (r *Runner) checkIntegrity(ctx context.Context, w *checkWork, req winexec.R
 	complete = complete && len(observed) == 0 && len(pins) == len(p.pins) && len(actual) == len(p.pins)
 	if nativeChanged || receipt.WorkIntegrity == "changed" {
 		state = "changed"
-	} else if !complete || receipt.WorkIntegrity != "verified" {
+	} else if state == "verified" && (!complete || receipt.WorkIntegrity != "verified") {
 		state = "unavailable"
 	}
 	if !nativeChanged && receipt.WorkIntegrity == "verified" && hostState == "changed" && complete {
 		pins = actual
 	}
 	body, err := manifestBytes(pins)
-	if err != nil {
-		f.InputIntegrity = "unavailable"
-		return
+	if err != nil && state == "verified" {
+		state = "unavailable"
 	}
 	f.InputIntegrity = state
+	if err != nil {
+		return
+	}
 	w.s.artifact("integrity", body, complete && state != "missing" && state != "unavailable")
 }

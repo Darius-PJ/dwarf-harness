@@ -85,15 +85,55 @@ func (c *hostClosure) persist(root, proof string) error {
 	return nil
 }
 
-func validationDirectory(root string) (bool, error) {
+func validationDirectory(root string) (os.FileInfo, error) {
 	info, err := os.Lstat(root)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil || !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-		return false, ErrUnavailable
+		return nil, ErrUnavailable
 	}
-	return true, nil
+	return info, nil
+}
+
+func temporaryName(name, prefix string) bool {
+	suffix, ok := strings.CutPrefix(name, prefix)
+	return ok && suffix != "" && strings.Trim(suffix, "0123456789") == ""
+}
+
+func closureEntry(entry os.DirEntry, attempt uuid.UUID) bool {
+	// persist can be interrupted between writing the temp and renaming it.
+	return entry.Type().IsRegular() && (entry.Name() == "closure-"+attempt.String() || temporaryName(entry.Name(), ".private-"))
+}
+
+// Prepared is after the host export, before the native executor is opened.
+// Only after durable closure and retirement of n can h already be gone.
+func checkAttemptLayout(root string, attempt uuid.UUID, prepared, closed bool) error {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	host, native := false, false
+	for _, entry := range entries {
+		if prepared && closureEntry(entry, attempt) {
+			continue
+		}
+		if !entry.IsDir() || entry.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return ErrUnavailable
+		}
+		switch entry.Name() {
+		case "h":
+			host = true
+		case "n":
+			native = true
+		default:
+			return ErrUnavailable
+		}
+	}
+	if native && !prepared || !host && (native || prepared && !closed) {
+		return ErrUnavailable
+	}
+	return nil
 }
 
 func (s *Service) recordedCheck(ctx context.Context, policy, digest ledger.Digest) (ledger.CheckSpec, error) {
@@ -148,11 +188,11 @@ func (r *checkRecovery) owner(ctx context.Context, root, path string, processes 
 			return err
 		}
 	}
-	exists, err := validationDirectory(path)
+	info, err := validationDirectory(path)
 	if err != nil {
 		return err
 	}
-	if exists {
+	if info != nil {
 		owner, _, err := gitprocess.Open(ctx, path, gitprocess.Options{MaxConcurrent: 1, MaxDescendants: int(processes), RequireTree: true})
 		if err != nil {
 			return err
@@ -186,12 +226,6 @@ func (r *checkRecovery) owner(ctx context.Context, root, path string, processes 
 // attempt. An incomplete host walk never permits disposal of the native slot.
 func recoverCheckRoots(ctx context.Context, paths validation.MidTurnPaths, attempt, execution uuid.UUID, processes int64, outstanding *ledger.ValidationAttemptFinished, nativeRun uuid.UUID) (checkRecovery, error) {
 	var result checkRecovery
-	if _, err := validationDirectory(paths.Attempt); err != nil {
-		return result, err
-	}
-	if _, err := validationDirectory(filepath.Dir(paths.HostOwners[0])); err != nil {
-		return result, err
-	}
 	stage := pendingHostStage(outstanding)
 	var failures []error
 	for _, path := range paths.HostOwners {
@@ -227,26 +261,45 @@ func recoverCheckRoots(ctx context.Context, paths validation.MidTurnPaths, attem
 	return result, errors.Join(failures...)
 }
 
-func recoverLegacyValidation(ctx context.Context, root string, a validationAttempt, processes int64) (checkRecovery, error) {
+func recoverLegacyValidation(ctx context.Context, root string, a validationAttempt, check ledger.CheckSpec) (checkRecovery, error) {
+	processes := check.Processes
 	var result checkRecovery
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return result, err
 	}
+	subject, state := false, false
 	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), "seed-") {
+		name := entry.Name()
+		if closureEntry(entry, a.queued.AttemptID) || check.Adapter == "python-unittest" && entry.Type().IsRegular() && (name == "driver.py" || name == "plan.json" || name == check.Canary.File) {
 			continue
 		}
-		seed := filepath.Join(root, entry.Name())
-		if ok, err := validationDirectory(seed); err != nil || !ok {
+		if !entry.IsDir() || entry.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 			return result, ErrUnavailable
 		}
+		switch name {
+		case "subject":
+			subject = true
+			continue
+		case "state":
+			state = true
+			continue
+		case "export", "processes":
+			continue
+		}
+		if !temporaryName(name, "seed-") {
+			return result, ErrUnavailable
+		}
+		seed := filepath.Join(root, name)
 		var scratch checkRecovery
 		if err := scratch.owner(ctx, root, filepath.Join(seed, "processes"), processes, nil); err != nil {
 			return result, err
 		}
 	}
 	var claim *hostClosure
+	if a.started != nil && !a.closed && (!subject || !state) {
+		return result, ErrUnavailable
+	}
 	if !a.closed && a.finished != nil {
 		claim = &hostClosure{Attempt: a.queued.AttemptID, Execution: a.queued.RunID, Process: a.finished.ProcessRunID, Stage: "processes"}
 	}

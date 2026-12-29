@@ -137,6 +137,9 @@ func (r *nativeRun) finishCheck() {
 			done, _, _ := r.pipes.snapshot()
 			joined = done == 3
 		}
+		// Suspended cancellation closes the pipes without starting pumps.
+		// This proves I/O closure, not complete output or a resumed test.
+		r.receipt.IOJoined = joined
 		if !r.receipt.TreeExited || !joined {
 			heldCheckInputs.Store(r.receipt.RootID, r.protected)
 			r.receipt.RestartRequired = true

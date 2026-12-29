@@ -42,6 +42,7 @@ func (s *Service) ReconcileValidations(ctx context.Context) ([]session.Validatio
 	var failures []error
 	pending := map[uuid.UUID]bool{}
 	pendingRoots := map[string]bool{}
+	scanned := map[string]os.FileInfo{}
 	profileWarning := map[uuid.UUID]bool{}
 	// Legacy suffixes may coincide. Complete all owner walks before deleting
 	// any such directory. New roots are fully bound by the queued ID.
@@ -61,14 +62,15 @@ func (s *Service) ReconcileValidations(ctx context.Context) ([]session.Validatio
 		s.mu.Unlock()
 		for _, a := range attempts {
 			root := validationRunRoot(runtime, r.request, a)
-			exists, err := validationDirectory(root)
-			if err != nil || !exists && a.started != nil && !a.closed {
+			info, err := validationDirectory(root)
+			if err != nil || info == nil && a.started != nil && !a.closed {
 				pendingRoots[root], pending[id] = true, true
 				continue
 			}
-			if !exists {
+			if info == nil {
 				continue
 			}
+			scanned[root] = info
 			check, err := s.recordedCheck(ctx, r.request.CheckPolicyHash, a.queued.CheckSHA256)
 			if err != nil {
 				pendingRoots[root], pending[id] = true, true
@@ -76,6 +78,10 @@ func (s *Service) ReconcileValidations(ctx context.Context) ([]session.Validatio
 			}
 			var recovered checkRecovery
 			if r.request.Backend == ledger.ValidationSandboxBackend {
+				if err := checkAttemptLayout(root, a.queued.AttemptID, a.started != nil, a.closed); err != nil {
+					pendingRoots[root], pending[id] = true, true
+					continue
+				}
 				var outstanding *ledger.ValidationAttemptFinished
 				if !a.closed {
 					outstanding = a.finished
@@ -84,7 +90,7 @@ func (s *Service) ReconcileValidations(ctx context.Context) ([]session.Validatio
 				recovered, err = recoverCheckRoots(ctx, paths, a.queued.AttemptID, a.queued.RunID, check.Processes, outstanding, uuid.UUID{})
 				profileWarning[id] = profileWarning[id] || recovered.unboundProfile
 			} else {
-				recovered, err = recoverLegacyValidation(ctx, root, a, check.Processes)
+				recovered, err = recoverLegacyValidation(ctx, root, a, check)
 			}
 			if err != nil {
 				pendingRoots[root], pending[id] = true, true
@@ -135,13 +141,24 @@ func (s *Service) ReconcileValidations(ctx context.Context) ([]session.Validatio
 				}
 				err, cleaned := cleanedRoots[root]
 				if !cleaned {
-					if exists, statErr := validationDirectory(root); statErr != nil {
+					info, statErr := validationDirectory(root)
+					switch {
+					case statErr != nil:
 						err = statErr
-					} else if exists && r.request.Backend == ledger.ValidationSandboxBackend {
-						err = winexec.ReleaseCheck(ctx, filepath.Join(root, "n"), a.queued.RunID)
-					}
-					if err == nil {
-						err = removeValidationRoot(root)
+					case info == nil:
+						// Already retired.
+					case scanned[root] == nil || !os.SameFile(info, scanned[root]):
+						err = ErrUnavailable
+					default:
+						if r.request.Backend == ledger.ValidationSandboxBackend {
+							err = checkAttemptLayout(root, a.queued.AttemptID, a.started != nil, a.closed)
+							if err == nil {
+								err = winexec.ReleaseCheck(ctx, filepath.Join(root, "n"), a.queued.RunID)
+							}
+						}
+						if err == nil {
+							err = os.RemoveAll(root)
+						}
 					}
 					cleanedRoots[root] = err
 				}
@@ -196,21 +213,6 @@ func validationRunRoot(runtime *validationRuntime, request ledger.ValidationRequ
 	}
 	id := a.queued.RunID.String()
 	return filepath.Join(runtime.runsRoot, id[len(id)-8:])
-}
-
-func removeValidationRoot(root string) error {
-	info, err := os.Lstat(root)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil || !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-		return ErrUnavailable
-	}
-	current, err := os.Lstat(root)
-	if err != nil || !os.SameFile(info, current) {
-		return ErrUnavailable
-	}
-	return os.RemoveAll(root)
 }
 
 func validationInterruptedFinish(r ledger.ValidationRequested, a validationAttempt, check ledger.CheckSpec, recovered checkRecovery) ledger.ValidationAttemptFinished {

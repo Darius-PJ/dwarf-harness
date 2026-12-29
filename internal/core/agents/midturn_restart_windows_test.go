@@ -201,6 +201,18 @@ func TestMidTurnChecksRestart(t *testing.T) {
 	if err := service.AttachValidations(t.Context(), ValidationOptions{Workspace: ws, Capacity: &signal.Capacity, SeedRoot: setup.SeedRoot}); err != nil {
 		t.Fatal(err)
 	}
+	root := midTurnRoot(service.validation, signal.Requested.RunID)
+	foreign := filepath.Join(root, "v"+signal.Started.ExecutionID.String(), "unrelated")
+	if err := os.WriteFile(foreign, []byte("other owner"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := service.ReconcileMidTurnChecks(t.Context())
+	if err != nil || len(blocked) != 1 || blocked[0].State != "recovery_pending" || service.validation.midTurnPending == 0 || store.Durable() != signal.Through {
+		t.Fatalf("ambiguous capture was retired: %+v err=%v", blocked, err)
+	}
+	if err := os.Remove(foreign); err != nil {
+		t.Fatal(err)
+	}
 	views, err := service.ReconcileMidTurnChecks(t.Context())
 	if err != nil {
 		t.Fatal(err)

@@ -150,6 +150,49 @@ func validationEntered(t *testing.T, f *validationFixture, id uuid.UUID) {
 	}
 }
 
+func TestValidationCancelOnStarted(t *testing.T) {
+	t.Parallel()
+	f := newValidationFixture(t, []string{validationPassing}, false, nil)
+	f.activate(t)
+	own := f.observe(t, f.origin)
+	var suspended atomic.Int64
+	f.service.deps.validationStarted = func(pid int, cancel context.CancelFunc) {
+		suspended.Store(int64(pid))
+		cancel()
+	}
+	f.attach(t, true)
+	args := session.ValidationRequest{WorkspaceID: f.registered.ID, Subject: session.ValidationSubject{Kind: "observation", ObservationID: own.ID}}
+	result, err := f.view.Do(t.Context(), validationCommand(f.origin.ContextID, "validation.request", args))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := result.Data.(session.ValidationView).ValidationID
+	s := f.service
+	s.mu.Lock()
+	live := s.validation.live[id]
+	s.mu.Unlock()
+	if live != nil {
+		select {
+		case <-live.done:
+		case <-t.Context().Done():
+			t.Fatal(t.Context().Err())
+		}
+	}
+	s.mu.Lock()
+	r := s.p.validation.requests[id].clone()
+	free := s.validation.live[id] == nil && s.validation.reconciled && s.validation.recoveryPending == 0
+	failure := s.validation.failure
+	s.mu.Unlock()
+	a := r.attempts[0]
+	finish := a.finished
+	if !free || failure != nil || r.ending == nil || r.ending.Outcome != "cancelled" || !a.closed || finish == nil || finish.Reason != "cancelled" || finish.Execution == nil || finish.Execution.Sandbox != "not_run" || suspended.Load() == 0 || finish.RootPID != suspended.Load() || !finish.IOJoined || finish.ClosureProof != "live" || finish.InputIntegrity != "unavailable" {
+		t.Fatalf("suspended cancellation: free=%t err=%v ending=%+v finish=%+v", free, failure, r.ending, finish)
+	}
+	if _, err := os.Lstat(validationRunRoot(s.validation, r.request, a)); !os.IsNotExist(err) {
+		t.Fatalf("closed attempt not retired: %v", err)
+	}
+}
+
 func TestValidationQueue(t *testing.T) {
 	t.Parallel()
 	f := newValidationFixture(t, []string{validationBlocking}, false, nil)

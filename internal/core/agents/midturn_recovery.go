@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
@@ -82,6 +83,61 @@ func reconcileMidTurnSlot(ctx context.Context, paths validation.MidTurnPaths, st
 	return result, err
 }
 
+// The capture contains its export and the recorded attempts. A crash
+// before Prepared can also leave one private copy, but never a native slot.
+func checkCaptureLayout(root string, run *midTurnRun) error {
+	attempts := make(map[string]midTurnAttempt)
+	needSubject := false
+	for _, a := range run.attempts {
+		if a.start != nil {
+			paths := validation.MidTurnLayout(root, a.start.ExecutionID, a.start.NativeRootID)
+			attempts[filepath.Base(paths.Attempt)] = a
+			needSubject = needSubject || a.finish == nil
+		}
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	unrecorded := false
+	for _, entry := range entries {
+		if !entry.IsDir() || entry.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return ErrUnavailable
+		}
+		name := entry.Name()
+		if name == "subject" {
+			needSubject = false
+			continue
+		}
+		if name == "export" && run.capture == nil {
+			continue
+		}
+		if a, ok := attempts[name]; ok {
+			if err := checkAttemptLayout(filepath.Join(root, name), a.start.AttemptID, true, a.finish != nil); err != nil {
+				return err
+			}
+			continue
+		}
+		if unrecorded || run.capture == nil || len(attempts) >= len(run.request.Checks) {
+			return ErrUnavailable
+		}
+		if len(name) != 9 || name[0] != 'a' || strings.Trim(name[1:], "0123456789abcdef") != "" {
+			id, err := uuid.Parse(name[1:])
+			if err != nil || name != "v"+id.String() || id[6]>>4 != 7 || id[8]&0xc0 != 0x80 {
+				return ErrUnavailable
+			}
+		}
+		if err := checkAttemptLayout(filepath.Join(root, name), uuid.UUID{}, false, false); err != nil {
+			return err
+		}
+		unrecorded = true
+	}
+	if needSubject {
+		return ErrUnavailable
+	}
+	return nil
+}
+
 // ReconcileMidTurnChecks runs before loop recovery even when checks are disabled.
 // It never populates the dispatch map, launches a check, or visits shared seeds.
 // An unresolved check slot keeps admission fenced. Historical, unnamed native
@@ -129,10 +185,10 @@ func (s *Service) ReconcileMidTurnChecks(ctx context.Context) ([]MidTurnRecovery
 			continue
 		}
 		// Reconcile every stage before consuming any durable proof.
-		held, current := false, false
-		if _, err := validationDirectory(root); err != nil {
-			held = true
-		}
+		capture, err := validationDirectory(root)
+		held := err != nil || capture != nil && checkCaptureLayout(root, run) != nil
+		current := false
+		scanned := map[string]os.FileInfo{}
 		for i, a := range run.attempts {
 			if held || a.start == nil {
 				continue
@@ -140,14 +196,15 @@ func (s *Service) ReconcileMidTurnChecks(ctx context.Context) ([]MidTurnRecovery
 			paths := validation.MidTurnLayout(root, a.start.ExecutionID, a.start.NativeRootID)
 			modern := a.start.ExecutionID == a.start.NativeRootID
 			current = current || modern
-			exists, err := validationDirectory(paths.Attempt)
-			if err != nil || !exists && a.finish == nil {
+			info, err := validationDirectory(paths.Attempt)
+			if err != nil || info == nil && a.finish == nil {
 				held = true
 				continue
 			}
-			if !exists {
+			if info == nil {
 				continue
 			}
+			scanned[paths.Attempt] = info
 			check, err := s.recordedCheck(ctx, run.request.CheckPolicyHash, run.request.Checks[i].CheckSHA256)
 			if err != nil {
 				held = true
@@ -159,10 +216,6 @@ func (s *Service) ReconcileMidTurnChecks(ctx context.Context) ([]MidTurnRecovery
 					reports = append(reports, s.midTurnRecoveryReport(id, "interrupted", "checks_profile_unbound", ""))
 				}
 				held = err != nil
-				continue
-			}
-			if _, err := validationDirectory(filepath.Dir(paths.HostOwners[0])); err != nil {
-				held = true
 				continue
 			}
 			for _, host := range paths.HostOwners {
@@ -191,7 +244,8 @@ func (s *Service) ReconcileMidTurnChecks(ctx context.Context) ([]MidTurnRecovery
 						return reports, err
 					}
 				}
-				if exists, err := validationDirectory(paths.Attempt); err != nil || exists && winexec.ReleaseCheck(ctx, paths.Native, a.start.ExecutionID) != nil {
+				info, err := validationDirectory(paths.Attempt)
+				if err != nil || info != nil && (!os.SameFile(info, scanned[paths.Attempt]) || winexec.ReleaseCheck(ctx, paths.Native, a.start.ExecutionID) != nil) {
 					cleanupPending = true
 				}
 				continue
@@ -231,7 +285,8 @@ func (s *Service) ReconcileMidTurnChecks(ctx context.Context) ([]MidTurnRecovery
 			}
 		}
 		if !quarantined && !cleanupPending {
-			cleanupPending = removeValidationRoot(root) != nil
+			info, err := validationDirectory(root)
+			cleanupPending = err != nil || info != nil && (!os.SameFile(info, capture) || checkCaptureLayout(root, run) != nil || os.RemoveAll(root) != nil)
 		}
 		if run.ending != nil && !quarantined && !cleanupPending {
 			continue

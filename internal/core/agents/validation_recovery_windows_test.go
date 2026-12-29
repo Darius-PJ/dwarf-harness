@@ -127,8 +127,37 @@ func TestValidationRestart(t *testing.T) {
 	run := service.p.validation.requests[signal.ID].attempts[0].queued.RunID
 	service.mu.Unlock()
 	root := filepath.Join(signal.Root, "validation", "runs", "v"+run.String())
-	// A different owner's directory is not closure evidence. Keep the
-	// authentic root, then put it back to resume the same interrupted run.
+	// Missing Prepared structure or an unexpected peer of h/n must keep
+	// the reservation. Neither is permission to sweep an unrelated root.
+	expectHeld := func() {
+		t.Helper()
+		blocked, err := service.ReconcileValidations(t.Context())
+		if err != nil || len(blocked) != 1 || blocked[0].State != "recovery_pending" || service.validation.reconciled || service.validation.recoveryPending == 0 || serviceCountRecords(t, service, ledger.TypeValidationAttemptFinished) != 0 {
+			t.Fatalf("ambiguous root was released: %+v %v", blocked, err)
+		}
+	}
+	original := filepath.Join(container, "original")
+	if err := os.Rename(root, original); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	expectHeld()
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(original, root); err != nil {
+		t.Fatal(err)
+	}
+	foreign := filepath.Join(root, "unrelated")
+	if err := os.WriteFile(foreign, []byte("other owner"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expectHeld()
+	if err := os.Remove(foreign); err != nil {
+		t.Fatal(err)
+	}
 	native := filepath.Join(root, "n")
 	held := filepath.Join(container, "held")
 	if err := os.Rename(native, held); err != nil {
@@ -137,10 +166,7 @@ func TestValidationRestart(t *testing.T) {
 	if err := os.WriteFile(native, []byte("not a check slot"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	blocked, err := service.ReconcileValidations(t.Context())
-	if err != nil || len(blocked) != 1 || blocked[0].State != "recovery_pending" || service.validation.reconciled || service.validation.recoveryPending == 0 || serviceCountRecords(t, service, ledger.TypeValidationAttemptFinished) != 0 {
-		t.Fatalf("ambiguous root was released: %+v %v", blocked, err)
-	}
+	expectHeld()
 	if err := os.Remove(native); err != nil {
 		t.Fatal(err)
 	}

@@ -117,7 +117,7 @@ func (s *Service) midTurnCapture(runtime *validationRuntime, plan validationPlan
 	}
 	captured, err := writer.CaptureForValidation(m.ctx, root, runtime.capacity.PerJob.MaterializedBytes)
 	if err != nil {
-		_ = removeValidationRoot(root)
+		_ = os.Remove(root)
 		return nil, err
 	}
 	if err := s.publishMidTurnBodies(m.ctx, m.turn.credential, []loopContent{{raw: captured.RawManifest()}, {raw: captured.MaterializedManifest()}}); err != nil {
@@ -198,7 +198,7 @@ func (s *Service) midTurnAttempt(runtime *validationRuntime, plan validationPlan
 		var refusal *midTurnRefusal
 		switch {
 		case errors.Is(err, context.DeadlineExceeded):
-			finish.Outcome, finish.Reason = "incomplete", "checks_time_bound"
+			finish.Outcome, finish.Reason = "incomplete", "timeout"
 		case errors.Is(err, context.Canceled):
 			finish.Outcome, finish.Reason = "incomplete", "checks_cancelled"
 		case errors.Is(err, validation.ErrNativeCapacity):
@@ -339,8 +339,10 @@ func midTurnRelease(runtime *validationRuntime, m *midTurnPlan, captured *worksp
 	if !quarantine && captured != nil && captured.Release() != nil {
 		pending = true
 	}
-	if removeRoot && !quarantine && !pending && removeValidationRoot(midTurnRoot(runtime, m.request.RunID)) != nil {
-		pending = true
+	if removeRoot && !quarantine && !pending {
+		if err := os.Remove(midTurnRoot(runtime, m.request.RunID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			pending = true
+		}
 	}
 	return pending
 }
@@ -468,7 +470,7 @@ func (s *Service) runMidTurn(runtime *validationRuntime, plan validationPlan, li
 			// The engine reserves stop grace before the outer deadline.
 			// A timeout at that inner boundary is the run's cut, not a
 			// relabelled attempt: keep the engine finish and wrap its ending.
-			if finish.Outcome == "timeout" && time.Until(m.deadline) <= time.Duration(m.request.Bounds.StopGraceMS)*time.Millisecond {
+			if finish.Reason == "timeout" && time.Until(m.deadline).Milliseconds() <= m.request.Bounds.StopGraceMS {
 				outcome, reason = "unavailable", "checks_time_bound"
 				break
 			}

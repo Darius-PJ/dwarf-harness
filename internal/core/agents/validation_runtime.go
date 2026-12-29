@@ -426,7 +426,11 @@ func (s *Service) runValidation(ctx context.Context, runtime *validationRuntime,
 			subject = plan.subjects[i]
 		}
 		dependencyRoot := filepath.Join(s.colony, "validation", "dependencies", environment.DependencyManifestSHA256.String()[:16])
-		result, runErr := runtime.engine.Run(ctx, validation.Attempt{Queued: q, Subject: subject, Check: plan.checks[i], Environment: environment, DependencyRoot: dependencyRoot}, validation.Notices{Prepared: func(ctx context.Context, inputs validation.Inputs) error {
+		result, runErr := runtime.engine.Run(ctx, validation.Attempt{Queued: q, Subject: subject, Check: plan.checks[i], Environment: environment, DependencyRoot: dependencyRoot}, validation.Notices{Started: func(pid int) {
+			if s.deps.validationStarted != nil {
+				s.deps.validationStarted(pid, live.cancel)
+			}
+		}, Prepared: func(ctx context.Context, inputs validation.Inputs) error {
 			// Resolve the workspace outside mu; the launch builder below
 			// rechecks its frontier and authority after every cold read.
 			for _, body := range [][]byte{inputs.MaterializedManifest, inputs.OverlayManifest} {
