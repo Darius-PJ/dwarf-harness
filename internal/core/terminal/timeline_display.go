@@ -440,7 +440,7 @@ func (r *runner) historyText(row launcher.TimelineRow, m message, agent string) 
 			return "A conflict was found while preparing the change for landing."
 		}
 	case ledger.TypeFinalizationIntended:
-		return r.landingText(m, session.PromotionView{State: "finalizing"}, n)
+		return r.landingText(m, session.PromotionView{State: "finalizing"}, n, true)
 	case ledger.TypePromotionFailed, ledger.TypePromotionAccepted, ledger.TypePromotionNoChange:
 		state := row.Status
 		if row.Kind == ledger.TypePromotionFailed {
@@ -452,7 +452,7 @@ func (r *runner) historyText(row launcher.TimelineRow, m message, agent string) 
 				state = "unknown_failure"
 			}
 		}
-		text := r.landingText(m, session.PromotionView{State: state, Reason: row.Reason, Visibility: "released"}, n)
+		text := r.landingText(m, session.PromotionView{State: state, Reason: row.Reason, Visibility: "released"}, n, true)
 		if m.failedRequest != (uuid.UUID{}) {
 			text += "\nFor the earlier landing's check output: " + r.outputCommand(n) + "."
 		}
@@ -806,9 +806,22 @@ func (r *runner) checkEntry(rows []launcher.TimelineRow, m message, agent string
 		main.Withheld == "" && main.Join == "" && len(rows) > 1
 	var checks []session.ValidationCheckView
 	var headline string
+	// Summarize only with the finish on this page. A split entry may
+	// contain just some tests, with no evidence about the check itself.
+	results := make(map[uuid.UUID]string)
 	for _, row := range slices.Backward(rows) {
-		if row.Execution != nil && row.Withheld == "" && row.Join == "" {
+		if row.Withheld != "" || row.Join != "" {
+			continue
+		}
+		if row.Execution != nil || row.Status == "not_launched" {
 			checks = append(checks, historyCheck(row))
+		}
+		if row.Execution != nil {
+			results[row.AttemptID] = ""
+		} else if row.TestName != "" {
+			if status, seen := results[row.AttemptID]; seen && (status == "" || status == "missing") {
+				results[row.AttemptID] = row.Status
+			}
 		}
 	}
 	var failed, lines, advice, artifacts []string
@@ -826,8 +839,12 @@ func (r *runner) checkEntry(rows []launcher.TimelineRow, m message, agent string
 			if !rejected {
 				headline = r.historyText(row, m, agent)
 			}
+		case row.Status == "not_launched":
+			lines = append(lines, checkResultText(name, row.Status))
 		case row.Kind == ledger.TypePromotionAccepted && row.Execution == nil:
 			lines = append(lines, r.historyText(row, m, agent))
+		case row.TestName != "" && results[row.AttemptID] == "missing":
+			continue // summarized by the finish
 		case row.TestName != "":
 			test := quoteValue(row.TestName)
 			check := " (check " + quoteValue(name) + ")"
@@ -836,14 +853,15 @@ func (r *runner) checkEntry(rows []launcher.TimelineRow, m message, agent string
 				continue
 			}
 			outcome := checkOutcome(row.Status)
-			switch row.Status {
-			case "skipped", "missing", "unfinished":
-				outcome = "was " + row.Status
+			if row.Status == "unfinished" {
+				outcome = "was unfinished"
 			}
 			lines = append(lines, "Test "+test+" "+outcome+check+".")
 		case row.Execution != nil:
 			c := historyCheck(row)
-			if row.Facts != nil && row.Facts.Checks != nil {
+			if results[row.AttemptID] == "missing" && row.Execution.Sandbox != "not_run" {
+				lines = append(lines, checkResultText(name, "missing"))
+			} else if row.Facts != nil && row.Facts.Checks != nil {
 				lines = append(lines, r.historyText(row, m, agent))
 			} else if !landing || main.Subrow != 0 {
 				lines = append(lines, "Check "+quoteValue(name)+" "+checkEnd(c)+".")
@@ -871,7 +889,7 @@ func (r *runner) checkEntry(rows []launcher.TimelineRow, m message, agent string
 		}
 	}
 	if len(checks) != 0 {
-		advice = r.landingRepairs(checks, m.number)
+		advice = r.landingRepairs(checks, m.number, m.subject)
 	}
 	if rejected {
 		headline = rejectionHeadline(failed, checks)
@@ -881,11 +899,11 @@ func (r *runner) checkEntry(rows []launcher.TimelineRow, m message, agent string
 	}
 	if headline != "" {
 		if !rejected {
-			headline += checkLocations(checks)
+			headline += checkLocations(checks, false)
 		}
 		lines = append([]string{headline}, lines...)
 	} else if len(checks) != 0 && len(lines) != 0 {
-		lines[0] += checkLocations(checks)
+		lines[0] += checkLocations(checks, false)
 	}
 	if failedCheck && len(advice) == 0 {
 		advice = append(advice, "Fix the change or environment.")

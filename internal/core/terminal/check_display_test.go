@@ -165,18 +165,49 @@ func TestLandingEnvironmentFailure(t *testing.T) {
 	}
 }
 
+func TestPlainCheckMissingResults(t *testing.T) {
+	t.Parallel()
+	r, out, _, builder := plainWindow()
+	check := session.ValidationCheckView{CheckID: "unit", Outcome: "incomplete", Reason: "output_truncated",
+		Execution: &session.CheckExecution{Sandbox: "ran", HostBuild: "not_run"},
+		Nodes: []ledger.ValidationRequiredResult{
+			{Package: ".", Name: "TestOne", Outcome: "missing"},
+			{Package: ".", Name: "TestTwo", Outcome: "missing"},
+		}}
+	view := session.PromotionView{RequestID: uuid.NewV7(), ValidationID: uuid.NewV7(), Visibility: "released", State: "rejected", Checks: []session.ValidationCheckView{check}}
+	r.showPromotion(job{ids: builder}, view, false)
+	if got := out.String(); !strings.Contains(got, "offline sandbox") || strings.Contains(got, "didn't run") ||
+		strings.Count(got, "no recorded result") != 1 || strings.Contains(got, "TestOne") || strings.Contains(got, "TestTwo") {
+		t.Fatalf("output cutoff misreported individual executions: %s", got)
+	}
+	out.Reset()
+	check.Nodes[1].Outcome = "skipped"
+	r.validation(message{ids: builder}, session.ValidationView{ValidationID: view.ValidationID, Visibility: "released", State: "finished", Gate: "unavailable", Checks: []session.ValidationCheckView{check}}, true)
+	var missing, skipped bool
+	for line := range strings.Lines(out.String()) {
+		missing = missing || strings.Contains(line, "TestOne") && strings.Contains(line, "no recorded result")
+		skipped = skipped || strings.Contains(line, "TestTwo") && strings.Contains(line, "skipped")
+	}
+	if !missing || !skipped || strings.Contains(out.String(), "didn't run") {
+		t.Fatalf("lost the difference between absent evidence and a skip: %s", out)
+	}
+}
+
 func TestPlainCheckExecutionBoundaries(t *testing.T) {
 	t.Parallel()
 	r, out, _, builder := plainWindow()
 	view := session.PromotionView{State: "rejected", RequestID: uuid.NewV7(), ValidationID: uuid.NewV7(), Visibility: "released", Phase: "terminal",
-		Checks: []session.ValidationCheckView{{CheckID: "privatecheck", Outcome: "infra_failure", Reason: "build_failed",
-			Execution: &session.CheckExecution{Sandbox: "not_run", HostBuild: "ran", DiagnosticSequence: 74}}}}
+		Checks: []session.ValidationCheckView{
+			{CheckID: "privatecheck", Outcome: "infra_failure", Reason: "build_failed", Execution: &session.CheckExecution{Sandbox: "not_run", HostBuild: "ran", DiagnosticSequence: 74}},
+			{CheckID: "unit", Outcome: "not_launched", Reason: "build_failed"},
+		}}
 	show := func() string {
 		out.Reset()
 		r.showPromotion(job{ids: builder}, view, false)
 		return out.String()
 	}
-	if got := show(); !strings.Contains(got, "Go build") || !strings.Contains(got, "no test") || strings.Contains(got, "test failed") || !strings.Contains(got, "/output @") {
+	if got := show(); !strings.Contains(got, "Go build failed") || !strings.Contains(got, "under your account") || !strings.Contains(got, "no test") ||
+		!strings.Contains(got, "unit didn't run") || strings.Contains(got, "test failed") || !strings.Contains(got, "/output @") {
 		t.Fatalf("build-only result mistaken for a test: %s", got)
 	}
 	view.Visibility = "sealed"
@@ -184,7 +215,7 @@ func TestPlainCheckExecutionBoundaries(t *testing.T) {
 		t.Fatalf("sealed landing disclosed an attempt: %s", got)
 	}
 	view.State, view.Visibility = "interrupted", "released"
-	view.Checks[0] = session.ValidationCheckView{CheckID: "unit", Outcome: "incomplete", Reason: "interrupted", Execution: &session.CheckExecution{Sandbox: "unknown", HostBuild: "unknown"}}
+	view.Checks = []session.ValidationCheckView{{CheckID: "unit", Outcome: "incomplete", Reason: "interrupted", Execution: &session.CheckExecution{Sandbox: "unknown", HostBuild: "unknown"}}}
 	if got := show(); !strings.Contains(got, "whether") || strings.Contains(got, "offline sandbox") || strings.Contains(got, "/output") {
 		t.Fatalf("interruption invented a test or output: %s", got)
 	}

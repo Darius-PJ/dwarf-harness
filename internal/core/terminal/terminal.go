@@ -1383,10 +1383,11 @@ func (r *runner) showPromotion(j job, v session.PromotionView, pending bool) {
 		}
 	} else {
 		n := r.messages.count + 1
-		text := r.landingText(m, v, n)
+		historical := j.opening && !previous.admitted && !landingPending(old)
+		text := r.landingText(m, v, n, historical)
 		// Compare both with the same reference number: a phase transition
 		// alone may not say anything new. Explicit reads always answer.
-		same := j.promotionSweep && !previous.admitted && old.RequestID == v.RequestID && r.landingText(landingMessage(j.ids, old), old, n) == text
+		same := j.promotionSweep && !previous.admitted && old.RequestID == v.RequestID && r.landingText(landingMessage(j.ids, old), old, n, historical) == text
 		if j.land == landRequest && (landingPending(v) || j.command.Arguments.(session.PromotionStatus).RequestID != (uuid.UUID{})) {
 			same = false
 		}

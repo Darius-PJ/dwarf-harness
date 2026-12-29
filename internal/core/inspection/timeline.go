@@ -690,8 +690,18 @@ func (q *Query) project(record ledger.Record) ([]launcher.TimelineRow, error) {
 			return nil, e
 		}
 		sealed = a == nil || a.visibility != "" && a.visibility != "released"
-		if a != nil && a.row.GenerationID != (uuid.UUID{}) && q.state.open[joinKey{"promotion", a.row.RequestID}] != nil {
+		promotion := q.state.open[joinKey{"promotion", row.RequestID}]
+		if a != nil && row.GenerationID != (uuid.UUID{}) && promotion != nil {
 			a.ending = row.Sequence
+			// A generation may still be sealed at request end. Keep these
+			// names beside its finishes for the landing's own release check.
+			if q.checkResults && promotion.row.GenerationID == row.GenerationID && promotion.row.ValidationID == row.ValidationID {
+				for _, name := range p.NotLaunchedCheckIDs {
+					detail := row
+					detail.CheckName, detail.Status, detail.Reason = name, "not_launched", ""
+					promotion.details = append(promotion.details, detail)
+				}
+			}
 		} else {
 			q.state.drop("validation", p.ValidationID)
 		}

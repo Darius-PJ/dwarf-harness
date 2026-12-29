@@ -743,6 +743,41 @@ func TestTimelineReleasedLandingAndMixedAttempt(t *testing.T) {
 			for _, record := range records[77:80] {
 				drafts = append(drafts, record.Draft)
 			}
+			// A required sibling never launched. Its sole result is the
+			// request ending, still sealed when written.
+			var endedAt int64
+			for i := range drafts {
+				d := &drafts[i]
+				switch d.Type {
+				case ledger.TypeValidationRequested:
+					p, err := ledger.DecodeValidationRequested(d.Payload)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if p.ValidationID == finished.ValidationID {
+						sibling := p.RequiredChecks[0]
+						sibling.CheckID, sibling.DefinitionID = "integration", uuid.NewV7()
+						p.RequiredChecks = append(p.RequiredChecks, sibling)
+						d.Payload, err = p.Encode()
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+				case ledger.TypeValidationRequestEnded:
+					p, err := ledger.DecodeValidationRequestEnded(d.Payload)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if p.ValidationID == finished.ValidationID {
+						p.NotLaunchedCheckIDs = []string{"integration"}
+						endedAt = int64(i + 1)
+						d.Payload, err = p.Encode()
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			}
 			release := ledger.ValidationVisibilityChanged{ValidationID: finished.ValidationID, AttemptIDs: []uuid.UUID{finished.AttemptID}, ExpectedVersion: 1, State: "released", AuthorizationSHA256: ledger.Digest(sha256.Sum256([]byte("recorded owner release")))}
 			payload, e := release.Encode()
 			if e != nil {
@@ -779,12 +814,19 @@ func TestTimelineReleasedLandingAndMixedAttempt(t *testing.T) {
 			for _, view := range []string{"", "plain", "details"} {
 				rows := timeline(t, savedStore{colony, dir, chain.Seq}, launcher.InspectTimeline{View: view}, false, cleanVeto, 32)
 				failingTest, coarse, releaseReference, legacy := false, false, false, false
+				unlaunched := 0
 				for _, row := range rows {
 					if row.Sequence > landingEnd && (row.Status != "visibility_changed" || row.Join != "" || row.SourceSequence != 0) {
 						t.Fatalf("late visibility made a false missing-history claim: %+v", row)
 					}
 					if row.Visibility == "sealed" && (row.Facts != nil || row.AttemptID != (uuid.UUID{}) || row.Output != nil || row.TestName != "" || row.SourceSequence != 0 || row.Execution != nil) {
 						t.Fatalf("sealed detail escaped in %q: %+v", view, row)
+					}
+					if row.CheckName == "integration" {
+						if row.Sequence != 81+offset || row.SourceSequence != endedAt || row.Status != "not_launched" || row.Execution != nil || row.AttemptID != (uuid.UUID{}) {
+							t.Fatalf("unlaunched sibling misattributed in %q: %+v", view, row)
+						}
+						unlaunched++
 					}
 					if row.Sequence == 74 && row.Status != "sealed" {
 						t.Fatalf("release back-filled earlier attempt: %+v", row)
@@ -797,6 +839,9 @@ func TestTimelineReleasedLandingAndMixedAttempt(t *testing.T) {
 						legacy = legacy || row.Execution != nil && row.Execution.Sandbox == "" && row.Execution.HostBuild == "" && row.SourceSequence == 74
 						coarse = coarse || row.Status == "sealed"
 					}
+				}
+				if mixed && unlaunched != 0 || !mixed && unlaunched != 1 {
+					t.Fatalf("mixed=%t view=%q unlaunched siblings=%d", mixed, view, unlaunched)
 				}
 				if !releaseReference || failingTest == mixed || coarse != mixed || legacy == mixed {
 					t.Fatalf("mixed=%v failing_test=%v coarse=%v release_reference=%v", mixed, failingTest, coarse, releaseReference)

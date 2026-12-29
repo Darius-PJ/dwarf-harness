@@ -284,7 +284,7 @@ func (r *runner) inspectionRow(row launcher.TimelineRow, page launcher.Inspectio
 			check := historyCheck(row)
 			text = "Check " + quoteValue(check.CheckID) + " " + checkEnd(check) + ".\n" + checkLocation(check)
 			if check.Reason == "environment_unavailable" {
-				text += "\nCheck that the Go or Python installation and downloaded packages still match the project's settings. Also check that the files fit the space allowed for one check."
+				text += "\n" + environmentRepair
 			} else if advice := r.resultAdvice(check, n); advice != "" {
 				text += "\n" + advice
 			}

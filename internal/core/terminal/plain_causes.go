@@ -334,12 +334,18 @@ func (r *runner) outputFileCommand(n uint64, artifact string) string {
 	return command
 }
 
-func environmentAdvice(name string, n uint64) string {
+const environmentRepair = "Check that the Go or Python installation and downloaded packages still match the project's settings. Also check that the files fit the space allowed for one check."
+
+func environmentAdvice(name string, causeRef uint64) string {
 	what := "this check"
 	if name != "" {
 		what = "check " + quoteValue(name)
 	}
-	return fmt.Sprintf("DwarfHarness couldn't prepare what %s needs. Check its Go or Python installation and the folder of downloaded packages. See /cause @%d.", what, n)
+	text := "DwarfHarness couldn't prepare what " + what + " needs. "
+	if causeRef == 0 {
+		return text + environmentRepair
+	}
+	return text + fmt.Sprintf("Check its Go or Python installation and the folder of downloaded packages. See /cause @%d.", causeRef)
 }
 
 // These actions apply to an individual check as well as to a landing.
@@ -376,7 +382,7 @@ func (r *runner) checkAdvice(reason string, n uint64, output bool) string {
 	case "unsupported_adapter":
 		return "This check adapter isn't supported; only go-test-json and python-unittest are. Use a supporting build or check."
 	case "environment_unavailable":
-		return environmentAdvice("", n)
+		return environmentAdvice("", 0)
 	case "definition_unavailable":
 		return "A required check definition is missing. Repair and activate it before landing."
 	case "runner_unavailable":

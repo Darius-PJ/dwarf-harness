@@ -148,7 +148,7 @@ var heldCheck = HostCause{"The host couldn’t confirm that the check stopped. I
 // only trusted, scoped reasons, never fragments of a test's own output.
 var checkRepairs = map[string]HostCause{
 	"checks_storage_exposed":             {"The sandbox can’t safely use the colony’s storage permissions.", "Use private colony storage, then try again."},
-	"checks_staging_capacity":            {"The check and its runtime don’t fit the staging limit.", "Reduce the copied files or review the validation capacity settings."},
+	"checks_staging_capacity":            {"The project files and programs this check needs are more than DwarfHarness may copy.", "Include fewer files, or review the space allowed for one check."},
 	"checks_sandbox_unavailable":         {"The sandbox couldn’t start this check.", "Check the runtime installation and the length of the project’s paths."},
 	"checks_execution_incomplete":        {"The sandbox started the check but couldn’t confirm its result.", "Review the check output before trying again."},
 	"checks_profile_unbound":             {"An interrupted check may have left a sandbox profile behind. DwarfHarness can't prove that it's its own, so it leaves it alone.", "It blocks nothing, and you don't need to do anything."},

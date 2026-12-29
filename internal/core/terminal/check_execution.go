@@ -38,7 +38,7 @@ func checkLocation(c session.ValidationCheckView) string {
 	case x.Sandbox == "ran":
 		return "Tests ran in the offline sandbox."
 	case c.Reason == "build_failed" && x.HostBuild == "ran":
-		return "The Go build failed, so no test ran."
+		return "The Go build failed. It runs under your account; no test ran."
 	case x.HostBuild == "unknown":
 		return "The program stopped before it recorded whether the Go build ran. No test started."
 	case x.HostBuild == "ran":
@@ -48,11 +48,14 @@ func checkLocation(c session.ValidationCheckView) string {
 	}
 }
 
-func checkLocations(checks []session.ValidationCheckView) string {
+func checkLocations(checks []session.ValidationCheckView, buildHeadline bool) string {
 	var order []string
 	names := make(map[string][]string)
 	for _, c := range checks {
 		location := checkLocation(c)
+		if buildHeadline && c.Reason == "build_failed" && c.Execution != nil && c.Execution.HostBuild == "ran" && c.Execution.Sandbox == "not_run" {
+			location = "Go builds run under your account; no test ran."
+		}
 		if location == "" {
 			continue
 		}
@@ -61,7 +64,7 @@ func checkLocations(checks []session.ValidationCheckView) string {
 		}
 		names[location] = append(names[location], quoteValue(c.CheckID))
 	}
-	if len(order) == 1 && len(names[order[0]]) == len(checks) {
+	if len(order) == 1 {
 		return "\n" + order[0]
 	}
 	var b strings.Builder
@@ -75,6 +78,10 @@ func checkLocations(checks []session.ValidationCheckView) string {
 }
 
 func checkEnd(c session.ValidationCheckView) string {
+	// An unlaunched sibling can carry the earlier check's stop reason.
+	if c.Outcome == "not_launched" {
+		return checkOutcome(c.Outcome)
+	}
 	switch c.Reason {
 	case "cancelled", "checks_cancelled":
 		return "was cancelled"
@@ -89,27 +96,35 @@ func checkEnd(c session.ValidationCheckView) string {
 		}
 		return "didn't start"
 	}
+	if onlyMissing(c) {
+		return checkOutcome("missing")
+	}
 	return checkOutcome(c.Outcome)
 }
 
 func rejectionHeadline(tests []string, checks []session.ValidationCheckView) string {
-	if len(tests) != 0 {
-		return failedTestsText(tests) + checkLocations(checks)
-	}
-	for _, c := range checks {
-		if c.Outcome == "passed" {
-			continue
+	// A build failure may have stopped other checks before launch.
+	if slices.ContainsFunc(checks, func(c session.ValidationCheckView) bool {
+		return c.Outcome != "not_launched" && c.Reason == "build_failed"
+	}) {
+		text := "NOT LANDED: the Go build failed." + checkLocations(checks, true)
+		if len(tests) != 0 {
+			text += "\n" + failedTestsText(tests)
 		}
-		switch {
-		case c.Reason == "build_failed" && len(checks) == 1 && c.Execution != nil && c.Execution.Sandbox == "not_run" && c.Execution.HostBuild == "ran":
-			return "NOT LANDED: the Go build failed, so no test ran."
-		case c.Outcome == "not_launched" || c.Execution != nil && c.Execution.Sandbox == "not_run" && c.Execution.HostBuild == "not_run":
-			return "NOT LANDED: a required check couldn't start." + checkLocations(checks)
-		case c.Outcome != "failed":
-			return "NOT LANDED: a required check couldn't finish." + checkLocations(checks)
+		return text
+	}
+	location := checkLocations(checks, false)
+	if len(tests) == 0 {
+		for _, c := range checks {
+			if c.Outcome == "not_launched" || c.Execution != nil && c.Execution.Sandbox == "not_run" && c.Execution.HostBuild == "not_run" {
+				return "NOT LANDED: a required check couldn't start." + location
+			}
+			if c.Outcome != "passed" && c.Outcome != "failed" {
+				return "NOT LANDED: a required check couldn't finish." + location
+			}
 		}
 	}
-	return failedTestsText(nil) + checkLocations(checks)
+	return "NOT LANDED: " + failedTestsText(tests) + location
 }
 
 func (r *runner) resultAdvice(c session.ValidationCheckView, n uint64) string {
@@ -120,7 +135,7 @@ func (r *runner) resultAdvice(c session.ValidationCheckView, n uint64) string {
 		return ""
 	}
 	if c.Reason == "environment_unavailable" {
-		return environmentAdvice(c.CheckID, n)
+		return environmentAdvice(c.CheckID, 0)
 	}
 	output := c.Execution != nil && c.Execution.DiagnosticSequence > 0
 	advice := r.checkAdvice(c.Reason, n, output)

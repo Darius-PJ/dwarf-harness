@@ -106,7 +106,7 @@ func (q *Query) finishRows(base launcher.TimelineRow, finish ledger.ValidationAt
 		}
 		row := base
 		row.TestName = result.Name // never the package's import path
-		if q.selection.View == "plain" {
+		if q.selection.View == "plain" || q.selection.View == "details" {
 			row.Status = result.Outcome // a failed check may also have skipped tests
 		}
 		rows = append(rows, row)
