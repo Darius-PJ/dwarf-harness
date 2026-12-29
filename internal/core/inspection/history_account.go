@@ -18,6 +18,8 @@ type payment struct {
 	row              launcher.TimelineRow
 	version, maximum int64
 	search           uuid.UUID
+	pending          bool // selected reservation without a result at this height
+	counted          int64
 }
 
 // A reservation is not a charge. Only open holds need to survive the next
@@ -133,6 +135,9 @@ func (q *Query) moneyRow(record ledger.Record, r *launcher.TimelineRow) (bool, e
 			call.receipt, call.SearchOutcome, call.SearchMaximum = int64(rec.Seq), p.Kind, a.maximum
 		}
 		if p.Kind == "unknown" {
+			// The result now reports the hold. Keep its financial join for
+			// later resolution, but don't display the reservation as well.
+			a.pending = false
 			a.version = p.Version
 		} else {
 			delete(s.paid, p.AttemptID)

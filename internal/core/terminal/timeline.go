@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"uuid"
@@ -50,16 +51,13 @@ func historyLabels(row launcher.TimelineRow) (agent, label string) {
 		agent = escape(row.Command.Agent)
 	}
 	if agent == "" {
-		agent = "Agent name unavailable"
-	}
-	if row.AgentID == (uuid.UUID{}) && row.ContextID == (uuid.UUID{}) {
-		return agent, "DwarfHarness"
+		return "The agent", "DwarfHarness"
 	}
 	title := "all contexts"
 	if row.ContextID != (uuid.UUID{}) {
 		title = escape(id.ContextTitle)
 		if title == "" {
-			title = "context title unavailable"
+			return agent, "DwarfHarness"
 		} else if id.Ordinal > 0 {
 			title += fmt.Sprintf(" (%d)", id.Ordinal)
 		}
@@ -78,17 +76,36 @@ func (r *runner) timelinePage(p launcher.InspectionPage) {
 		r.timelineLine("Still checking the recorded history. Type /more to continue.")
 		return
 	}
-	for _, row := range p.Rows {
-		m := r.messages.record(timelineMessage(row, p))
+	now := time.Now()
+	var zones []string
+	for remaining := p.Rows; len(remaining) > 0; {
+		// Newest first on the wire, so the main sentence comes last. Do
+		// not hold parts across /more: a split entry gets a fresh number.
+		end := 1
+		for p.View == "plain" && end < len(remaining) && remaining[end].Sequence == remaining[0].Sequence {
+			end++
+		}
+		rows := remaining[:end]
+		remaining = remaining[end:]
+		row := rows[end-1]
+		m := r.messages.record(entryMessage(rows, p))
 		if m.output.Sequence > 0 && (r.lastOutput == nil || r.lastOutput.output.Sequence != m.output.Sequence || r.lastOutput.output.Artifact != "diagnostic") {
 			r.lastOutput = &m
 		}
 		if row.Web != nil {
 			r.lastRefusal = &row
 		}
-		stamp := "time unavailable"
+		var stamp string
 		if row.EventTimeNS != 0 {
-			stamp = time.Unix(0, row.EventTimeNS).UTC().Format("2006-01-02 15:04:05Z")
+			when := time.Unix(0, row.EventTimeNS).Local()
+			layout := "Jan 2 15:04:05 "
+			if when.Year() != now.Year() {
+				layout = "Jan 2 2006 15:04:05 "
+			}
+			stamp = when.Format(layout)
+			if zone := when.Format("MST"); !slices.Contains(zones, zone) {
+				zones = append(zones, zone)
+			}
 		}
 		agent, label := historyLabels(row)
 		var text string
@@ -96,23 +113,20 @@ func (r *runner) timelinePage(p launcher.InspectionPage) {
 			label = "DwarfHarness"
 			text = r.technicalTimeline(row, m)
 		} else {
-			text = r.historyText(row, m, agent)
-			if row.Purpose == "mid_turn" {
-				text = "During the turn: " + text
-			} else if row.Kind == ledger.TypeRuntimeToolResult && (row.Command != nil && row.Command.Sequence != 0 || row.Online != nil && row.Online.EndSequence != 0) {
-				// This is the tool's account of the action, not a second run.
-				text = "Tool report: " + text
-			}
+			text = r.entryText(rows, m, agent, p.Rows)
 		}
-		prefix := fmt.Sprintf("%s @%d %s: ", stamp, m.number, label)
-		r.writeService(prefix + strings.ReplaceAll(text, "\n", "\n"+prefix+"  ") + "\n")
+		prefix := fmt.Sprintf("%s@%d %s: ", stamp, m.number, label)
+		r.writeService(prefix + strings.ReplaceAll(text, "\n", "\n  ") + "\n")
 	}
 	if len(p.Rows) == 0 && !p.Next {
 		r.timelineLine("No events to show for this selection.")
 	}
-	if p.View == "plain" {
-		r.timelineLine(quantity(int64(p.Counted), "bookkeeping row", "bookkeeping rows") + " not shown. To see them, use /timeline details with the same agent and dates.")
-	} else {
+	if len(zones) != 0 {
+		r.timelineLine("Times are local (" + escape(strings.Join(zones, ", ")) + ").")
+	}
+	if p.View == "plain" && p.Counted > 0 {
+		r.timelineLine(quantity(p.Counted, "bookkeeping row isn't shown. /timeline details shows it.", "bookkeeping rows aren't shown. /timeline details shows them."))
+	} else if p.View == "details" {
 		r.timelineLine(fmt.Sprintf("[timeline] query_id=%s as_of=%d mode=%s", p.QueryID, p.ThroughSequence, p.Mode))
 	}
 	if p.Next {
@@ -137,6 +151,47 @@ func (r *runner) technicalTimeline(row launcher.TimelineRow, m message) string {
 		text += "\n" + r.historicalNotice(row, m, "The agent")
 	}
 	return text
+}
+
+// Keep the record's own subject. A single copied check points straight to
+// its finish; more than one must go through the landing's choice list.
+func entryMessage(rows []launcher.TimelineRow, p launcher.InspectionPage) message {
+	main := rows[len(rows)-1]
+	m := timelineMessage(main, p)
+	if len(rows) == 1 {
+		return m
+	}
+	var source int64
+	var several bool
+	for i, row := range slices.Backward(rows) {
+		if i < len(rows)-1 {
+			m.extra += fmt.Sprintf(" subrow=%d", row.Subrow)
+			if row.SourceSequence != main.SourceSequence {
+				m.sequence("source", uint64(row.SourceSequence))
+			}
+			if row.TurnID != main.TurnID {
+				m.id("turn", row.TurnID)
+			}
+			if row.ToolID != main.ToolID {
+				m.id("tool", row.ToolID)
+			}
+			if row.AttemptID != main.AttemptID {
+				m.id("attempt", row.AttemptID)
+			}
+		}
+		if row.Kind == ledger.TypePromotionFailed && row.AttemptID != (uuid.UUID{}) && row.SourceSequence > 0 {
+			if source != 0 && source != row.SourceSequence {
+				several = true
+			}
+			source = row.SourceSequence
+		}
+	}
+	if several {
+		m.output = launcher.InspectOutput{}
+	} else if source != 0 && m.failedRequest == (uuid.UUID{}) {
+		m.output = launcher.InspectOutput{Sequence: source, Artifact: "diagnostic"}
+	}
+	return m
 }
 
 func timelineMessage(row launcher.TimelineRow, p launcher.InspectionPage) message {

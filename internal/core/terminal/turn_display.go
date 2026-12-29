@@ -280,7 +280,10 @@ func reasonText(reason string, n uint64) (string, string) {
 	}
 }
 
-const turnStarted = "started"
+const (
+	turnStarted  = "started"
+	turnFinished = "finished"
+)
 
 func (r *runner) ending(t *turnState) {
 	d := &t.display
@@ -305,9 +308,9 @@ func endingText(outcome, reason, clause, metrics string, complete, holdShown boo
 	case "yielded":
 		return yieldText(reason)
 	case "finished":
-		prefix := "finished; "
+		prefix := turnFinished + "; "
 		if complete {
-			prefix = "finished in "
+			prefix = turnFinished + " in "
 		}
 		return prefix + metrics
 	case "cancelled":

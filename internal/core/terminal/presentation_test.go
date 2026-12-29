@@ -187,6 +187,13 @@ func TestPlainDeniedToolAndReference(t *testing.T) {
 			Command: &launcher.CommandNotice{ToolID: tool, Sequence: 76, Agent: "Scout", Workspace: "Notes", Containment: "appcontainer", LimitMS: 120000, Outcome: "stopped", Closure: "closed", Cleanup: "removed"}},
 		{Kind: ledger.TypePromotionFailed, Sequence: 65, Subrow: 1, SourceSequence: 44, RequestID: landing, ValidationID: uuid.NewV7(), AttemptID: uuid.NewV7(), CheckName: "unit", Status: "failed"},
 	}
+	check := rows[2]
+	skipped, failed := check, check
+	skipped.Subrow, skipped.TestName, skipped.Status = 3, "TestLater", "skipped"
+	failed.Subrow, failed.TestName = 2, "TestAnswer"
+	rows[2] = skipped
+	rows = append(rows, failed, check, launcher.TimelineRow{Kind: ledger.TypePromotionFailed, Sequence: 65, RequestID: landing,
+		ValidationID: check.ValidationID, Status: ledger.FailedValidationFailed, Reason: "required_check_failed"})
 	for i := range rows {
 		rows[i].AgentID, rows[i].ContextID, rows[i].TurnID = a.agent, a.context, a.turn
 	}
@@ -221,6 +228,11 @@ func TestPlainDeniedToolAndReference(t *testing.T) {
 	inspectLine(t, r, "/timeline")
 	if got := out.String(); !strings.Contains(got, "Earlier title (2)") || !strings.Contains(got, "$0.012345") || !strings.Contains(got, "@76") || strings.Contains(got, paid.String()) {
 		t.Fatalf("lost the recorded name, hold or durable command: %s", got)
+	}
+	got = out.String()
+	if !strings.Contains(got, "TestAnswer") || !strings.Contains(got, "TestLater") || !strings.Contains(got, "skipped") ||
+		strings.Count(got, "/output @3 diagnostic") != 1 || strings.Contains(got, "@4 ") {
+		t.Fatalf("split the landing, lost the output selector or blamed a skipped test: %s", got)
 	}
 	r.line("/context Builder/General work")
 	out.Reset()

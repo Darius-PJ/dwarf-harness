@@ -805,11 +805,14 @@ After attaching to a ready host, use `/help inspect` for the owner-only controls
 ```
 
 In the ordinary window, `/timeline` shows the newest recorded events first.
-Each line starts with its recorded UTC time (or says the time is unavailable),
-a message number in this window, and the names available at the time. You
-can see work starting and ending, tool results, charges and reservations,
-checks and landings. The count at the bottom tells you how many bookkeeping
-rows were skipped on that page. `/timeline details` includes those rows and
+Each entry starts with the local time, when known, a message number in
+this window, and the names available at the time. Parts of the same event
+share a number on that page. If an entry continues on the next page, that
+part gets its own number. You can see work starting and ending, tool results,
+charges, outstanding reservations, checks and landings. A reservation with
+a recorded result and a tool report that just repeats an ordinary command
+or folder change count as bookkeeping. When a page skips bookkeeping rows,
+the count appears at the bottom. `/timeline details` includes those rows and
 technical identifiers in the same order. It doesn't enable diagnostic mode.
 `/details on` doesn't expand a timeline. Log keeps its original syntax and
 oldest-first order. Detailed inspection and raw `/send` replies can include
@@ -848,7 +851,9 @@ artifact, use `/output @N [diagnostic|events|stdout|stderr]`, for example
 or the whole colony if none is selected. `@N` selects that message's agent,
 not just that event (the whole colony if there's no agent). The JSON fields
 are optional: `agent_id` (a UUID or `"all"`), `from` and `until`. Dates mean
-midnight UTC; timestamps require an RFC3339 offset. `from` is included and
+midnight UTC; timestamps require an RFC3339 offset. For a local time, use
+the UTC offset in effect on that date. For example, to start at 3 pm EST:
+`/timeline {"from":"2026-12-28T15:00:00-05:00"}`. `from` is included and
 `until` is excluded. Context-only records use the agent registered for that
 context. `"agent_id":"all"` also includes owner events without an agent.
 

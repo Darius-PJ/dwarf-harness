@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"uuid"
 
@@ -72,6 +73,113 @@ func (r *runner) incompleteHistory(row launcher.TimelineRow, m message, why stri
 	return strings.TrimSpace(text + " " + why)
 }
 
+func (r *runner) entryText(rows []launcher.TimelineRow, m message, agent string, page []launcher.TimelineRow) string {
+	main := rows[len(rows)-1]
+	switch main.Kind {
+	case ledger.TypePromotionFailed, ledger.TypeValidationAttemptFinished, ledger.TypeValidationMidTurnCheckFinished, ledger.TypeValidationEvidence:
+		return r.checkEntry(rows, m, agent)
+	case ledger.TypeRuntimePaidReceipt:
+		if main.Status == "unknown" && main.Withheld == "" && main.Join == "" && main.AttemptID != (uuid.UUID{}) {
+			for _, result := range page {
+				if result.Kind == ledger.TypeRuntimePaidResult && result.AttemptID == main.AttemptID &&
+					result.Status == "unknown" && result.Withheld == "" && result.Facts != nil && result.Facts.Money != nil {
+					return "The charge is unknown. The reservation isn't a bill."
+				}
+			}
+		}
+	case ledger.TypeRuntimeToolResult:
+		if main.Withheld == "" && main.Join == "" {
+			if text := resultUpdate(main, page, agent, m.number); text != "" {
+				return text
+			}
+		}
+	}
+	var parts []string
+	for _, row := range slices.Backward(rows) {
+		parts = append(parts, r.historyText(row, m, agent))
+	}
+	return strings.Join(parts, "\n")
+}
+
+// When the end is in sight, report only what the agent learned. Never
+// omit an unknown-outcome warning on the other side of a page boundary.
+func resultUpdate(row launcher.TimelineRow, page []launcher.TimelineRow, agent string, n uint64) string {
+	if row.ToolID == (uuid.UUID{}) {
+		return ""
+	}
+	for _, end := range page {
+		if end.ToolID != row.ToolID || end.Withheld != "" || end.Join != "" || end.Sequence >= row.Sequence {
+			continue
+		}
+		switch end.Kind {
+		case ledger.TypeRuntimeOnlineActionEnded:
+			v := row.Online
+			if v == nil || end.Online == nil || v.EndSequence != uint64(end.Sequence) {
+				continue
+			}
+			switch v.Outcome {
+			case "unknown":
+				return agent + " was told that the outcome is unknown."
+			case "not_sent":
+				return agent + " was told the action wasn't sent."
+			case "returned":
+				name := escape(v.Name)
+				if name == "" {
+					name = "The service"
+				}
+				text := fmt.Sprintf("%s's answer is stored: /output @%d.", name, n)
+				if v.RemoteError {
+					text += " The service reported an error."
+				}
+				if v.Withheld {
+					text += " The answer was withheld from " + agent + "."
+				}
+				return text
+			}
+		case ledger.TypeRuntimeFolderChangeResult:
+			v := row.Folder
+			if v == nil || v.Change != end.SourceSequence {
+				continue
+			}
+			switch {
+			case v.Native == "unknown":
+				return agent + " was told that the outcome is unknown."
+			case v.Native == "not_applied":
+				return agent + " was told the change wasn't applied."
+			case v.Outcome == "denied":
+				return "The result was withheld from " + agent + ". The change stays."
+			case v.Outcome != "ok":
+				return agent + "'s turn stopped. The change stays."
+			}
+		case ledger.TypeRuntimeCommandEnded:
+			v := row.Command
+			if v == nil || end.Command == nil || v.Sequence != end.Command.Sequence {
+				continue
+			}
+			var update string
+			if v.Withheld {
+				update = "The command result was withheld from " + agent + ". Any changes stay."
+			}
+			if v.NotReturned > end.Command.NotReturned {
+				update = strings.TrimSpace(update + " " + quantity(int64(v.NotReturned), "file wasn't returned.", "files weren't returned."))
+			}
+			switch {
+			case update != "":
+				return update
+			case v.Unknown > 0 || v.Closure == "unconfirmed":
+				return agent + " was told that the outcome is unknown."
+			case v.Outcome == "not_started":
+				return agent + " was told the command didn't start."
+			case v.Outcome == "stopped":
+				return agent + " was told the command stopped."
+			case v.Outcome == "exited" && v.ExitCode != nil:
+				return fmt.Sprintf("%s received the result of command @%d (exit %d).", agent, v.Sequence, *v.ExitCode)
+			}
+		}
+	}
+	return ""
+}
+
 func (r *runner) historyText(row launcher.TimelineRow, m message, agent string) string {
 	var f launcher.TimelineFacts
 	if row.Facts != nil {
@@ -134,25 +242,34 @@ func (r *runner) historyText(row launcher.TimelineRow, m message, agent string) 
 	case ledger.TypeLauncherCommandBound:
 		switch row.Operation {
 		case "message.send":
-			return "Your request to send a message was recorded."
+			return "You wrote a message."
 		case "turn.cancel":
-			return "Your request to cancel the turn was recorded."
+			return "You asked to stop this turn."
 		case "promotion.request":
-			return "Your request to land the change was recorded."
+			return "You asked to land this change."
 		}
 	case ledger.TypeRuntimeTurnBound:
 		return turnStarted
 	case ledger.TypeRuntimeTurnResult:
-		calls := "model call count unknown"
+		var calls string
 		if f.ModelCalls != nil {
 			calls = quantity(*f.ModelCalls, "model call", "model calls")
 		}
-		metrics := "time unknown, " + calls + ", cost unknown"
-		text := endingText(row.Status, row.Reason, "no recorded answer", metrics, false, false, n)
-		if row.Status == "yielded" {
-			text += " " + metrics
+		if row.Status == "finished" {
+			text := turnFinished
+			if calls != "" {
+				text += ", " + calls
+			}
+			return text + ". Costs: /spend."
 		}
-		return text + "\nSee /spend for costs."
+		text := endingText(row.Status, row.Reason, "no recorded answer", calls, false, false, n)
+		if row.Status == "yielded" && calls != "" {
+			text += " " + calls + "."
+		}
+		if row.Reason != "unresolved_result" {
+			text += " Costs: /spend."
+		}
+		return text
 	case ledger.TypeRuntimeWorkEnded:
 		switch row.Status {
 		case "interrupted":
@@ -198,8 +315,6 @@ func (r *runner) historyText(row launcher.TimelineRow, m message, agent string) 
 			name = f.Identity.AgentName
 		}
 		return r.toolResultText(&m, row.Operation, row.Status, target, site, name, receipt, n)
-	case ledger.TypeRuntimeCommandReturning:
-		return fmt.Sprintf("Command @%d began returning files. This doesn't confirm that any changed.", row.SourceSequence)
 	case ledger.TypeRuntimeFolderChangeIntended, ledger.TypeRuntimeFolderChangeResult:
 		return historyFolder(row, m)
 	case ledger.TypeRuntimeOnlineActionRequested:
@@ -248,9 +363,6 @@ func (r *runner) historyText(row launcher.TimelineRow, m message, agent string) 
 	case ledger.TypeFinalizationIntended:
 		return r.landingText(m, session.PromotionView{State: "finalizing"}, n)
 	case ledger.TypePromotionFailed, ledger.TypePromotionAccepted, ledger.TypePromotionNoChange:
-		if row.Kind == ledger.TypePromotionFailed && row.Subrow > 0 {
-			return r.historyCheck(row, m)
-		}
 		state := row.Status
 		if row.Kind == ledger.TypePromotionFailed {
 			switch state {
@@ -266,8 +378,6 @@ func (r *runner) historyText(row launcher.TimelineRow, m message, agent string) 
 			text += "\nFor the earlier landing's check output: " + r.outputCommand(n) + "."
 		}
 		return text
-	case ledger.TypeValidationAttemptFinished, ledger.TypeValidationMidTurnCheckFinished, ledger.TypeValidationEvidence:
-		return r.historyCheck(row, m)
 	case ledger.TypeValidationRequestEnded, ledger.TypeValidationMidTurnEnded, ledger.TypeValidationRequestChanged:
 		if text := validationStateText(row.Status); text != "" {
 			return text
@@ -340,7 +450,7 @@ func historyPayment(row launcher.TimelineRow, m message, v launcher.TimelineMone
 	var text string
 	switch row.Status {
 	case "reserved":
-		text = call + " reserved " + amount + ". This isn't a charge."
+		text = call + " reserved " + amount + ". This isn't a charge. See /spend."
 	case "usage":
 		text = call + " cost " + amount + "."
 	case "no_charge":
@@ -510,20 +620,77 @@ func checkLabel(name string) string {
 	return name
 }
 
-func (r *runner) historyCheck(row launcher.TimelineRow, m message) string {
-	name := checkLabel(row.CheckName)
-	text := checkResultText(name, row.Status)
-	if name == "" {
-		text = "A check " + checkOutcome(row.Status) + "."
+func (r *runner) checkEntry(rows []launcher.TimelineRow, m message, agent string) string {
+	main := rows[len(rows)-1]
+	landing := main.Kind == ledger.TypePromotionFailed
+	rejected := landing && main.Subrow == 0 && main.Status == ledger.FailedValidationFailed &&
+		main.Withheld == "" && main.Join == "" && len(rows) > 1
+	var failed, lines, advice, artifacts []string
+	failedCheck := main.Facts != nil && main.Facts.Checks != nil && checksCauseCode(session.ChecksCause(main.Facts.Checks.Cause)) == "checks_failed"
+	for _, row := range slices.Backward(rows) {
+		name := checkLabel(row.CheckName)
+		switch {
+		case row.Withheld == "withheld_local_content" && row.Output != nil && outputArtifact(row.Output.Artifact):
+			if !slices.Contains(artifacts, row.Output.Artifact) {
+				artifacts = append(artifacts, row.Output.Artifact)
+			}
+		case row.Withheld != "" || row.Join != "" || row.Facts != nil && row.Facts.Notice != "":
+			lines = append(lines, r.historyText(row, m, agent))
+		case landing && row.Subrow == 0:
+			if !rejected {
+				lines = append(lines, r.historyText(row, m, agent))
+			}
+		case row.TestName != "":
+			test := quoteValue(row.TestName)
+			check := " (check " + quoteValue(name) + ")"
+			if rejected && row.Status == "failed" {
+				failed = append(failed, test+check)
+				continue
+			}
+			outcome := checkOutcome(row.Status)
+			switch row.Status {
+			case "skipped", "missing", "unfinished":
+				outcome = "was " + row.Status
+			}
+			lines = append(lines, "Test "+test+" "+outcome+check+".")
+		case row.Facts != nil && row.Facts.Checks != nil:
+			lines = append(lines, r.historyText(row, m, agent))
+		case rejected && row.Status == "failed" && slices.ContainsFunc(rows, func(part launcher.TimelineRow) bool {
+			return part.AttemptID == row.AttemptID && part.TestName != "" && part.Status == "failed"
+		}):
+			// This check is named by the headline.
+		case name == "":
+			lines = append(lines, "A check "+checkOutcome(row.Status)+".")
+		default:
+			lines = append(lines, checkResultText(name, row.Status))
+		}
+		if (!landing || rejected || row.Subrow > 0) && row.Withheld == "" && row.Join == "" {
+			if text := r.checkAdvice(row.Reason, m.number, false); text != "" && !slices.Contains(advice, text) {
+				advice = append(advice, text)
+			}
+		}
 	}
-	if row.TestName != "" {
-		text = "Test " + quoteValue(row.TestName) + " didn't pass (check " + quoteValue(name) + ")."
+	if rejected {
+		head := failedTestsText(failed)
+		if len(failed) != 0 {
+			head += "."
+		}
+		lines = append([]string{head}, lines...)
+		if len(advice) == 0 {
+			advice = append(advice, "Fix the change before asking to land it again.")
+		}
 	}
-	if advice := r.checkAdvice(row.Reason, m.number, false); advice != "" {
-		text += " " + advice
+	if failedCheck && len(advice) == 0 {
+		advice = append(advice, "Fix the change or environment.")
 	}
-	if m.output.Sequence > 0 && row.Status != "passed" {
-		text += " For output: " + r.outputCommand(m.number) + "."
+	if len(artifacts) != 0 {
+		command := r.outputCommand(m.number)
+		if m.output.Sequence > 0 && !slices.Contains(artifacts, "diagnostic") {
+			command = r.outputFileCommand(m.number, artifacts[0])
+		}
+		lines = append(lines, "Check output is withheld here ("+strings.Join(artifacts, ", ")+"). To read what can be shown: "+command+".")
+	} else if m.output.Sequence > 0 && main.Status != "passed" && main.Visibility != "sealed" {
+		lines = append(lines, "For output: "+r.outputCommand(m.number)+".")
 	}
-	return text
+	return strings.Join(append(lines, advice...), "\n")
 }

@@ -320,6 +320,50 @@ func TestTimelineTimeWindowAndScanContinuation(t *testing.T) {
 	}
 }
 
+func TestTimelineResultsAndOpenHolds(t *testing.T) {
+	t.Parallel()
+	// Compare the page made from two owner-bound command pairs. Both
+	// tools succeeded, but one exit left a file's fate unknown.
+	q, err := NewTimeline(savedChapter(t, "f2/20", 106), launcher.InspectTimeline{View: "plain"}, false, cleanVeto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	for _, seq := range []int64{10, 20} {
+		tool := uuid.NewV7()
+		n := launcher.CommandNotice{Sequence: uint64(seq - 1), ToolID: tool, Outcome: "exited", ExitCode: new(int64), HasResults: true, Closure: "closed", Cleanup: "removed"}
+		if seq == 20 {
+			n.Unknown = 1
+		}
+		end := launcher.TimelineRow{Sequence: seq, SourceSequence: seq - 1, Kind: ledger.TypeRuntimeCommandEnded, Status: "exited", ToolID: tool, Command: &n}
+		report := launcher.TimelineRow{Sequence: seq + 1, Kind: ledger.TypeRuntimeToolResult, Operation: "command.run", Status: "ok", ToolID: tool, Command: &n}
+		call := openCall{ordinaryEnd: q.ordinaryCommandEnd(end)}
+		q.retainPlain(end, false)
+		q.retainPlain(report, call.repeatsEnd(report))
+	}
+	p, err := q.finishRecent(launcher.InspectionPage{View: "plain"})
+	if err != nil || p.Counted != 1 || len(p.Rows) != 3 || p.Rows[0].Sequence != 21 || p.Rows[1].Sequence != 20 || p.Rows[2].Sequence != 10 {
+		t.Fatalf("lost an unknown effect or repeated a normal end: %+v %v", p, err)
+	}
+
+	// End the read first after dispatch, then after the unknown result.
+	// A one-row cursor must not lose the preceding charge or report the
+	// same hold again after the result has taken over.
+	store := savedChapter(t, "f3/14", 174)
+	store.colony = uuid.MustParse("019a1300-0000-7000-8000-000000000001")
+	from := int64(1792972744000000000)
+	view := launcher.InspectTimeline{View: "plain", From: &from}
+	before := timeline(t, store, view, false, cleanVeto, 1)
+	store.through = 177
+	after := timeline(t, store, view, false, cleanVeto, 1)
+	// The unknown receipt is also a safety row, not a successful receipt.
+	if len(before) != 2 || len(after) != 3 || before[1].Sequence != 167 || after[2].Sequence != 167 ||
+		before[0].Sequence != 170 || before[0].Status != "reserved" || after[1].Sequence != 176 || after[1].Status != "unknown" ||
+		after[0].Sequence != 177 || after[0].Status != "unknown" || before[0].AttemptID != after[1].AttemptID {
+		t.Fatalf("hold not preserved across restart: before=%+v after=%+v", before, after)
+	}
+}
+
 func TestTimelineGuardAndNoEffects(t *testing.T) {
 	t.Parallel()
 	source := savedChapter(t, "f4/152", 378)

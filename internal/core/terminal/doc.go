@@ -79,7 +79,9 @@
 // subject. /status, /final and /cancel require that the report
 // be about the turn itself, not just one of its tools or calls.
 // In Plain, /timeline [details] [@N|JSON] shows recent events newest first.
-// Each event gets a window number and retains only its recorded coordinates.
+// Times are local; dates in filters still mean midnight UTC. Parts of one
+// event share a window number on a page. A split gets another on /more.
+// Each entry retains only its recorded coordinates.
 // Automatic details never expand a timeline. The details flag includes
 // bookkeeping and technical fields, not diagnostic authorization. Each page
 // may scan through the original fixed height again, even with dates or an

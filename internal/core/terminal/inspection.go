@@ -721,9 +721,10 @@ func (r *runner) inspectHelp() {
 		output = "Bare /output uses the latest output selector from an inspection row"
 		r.window("Bare /cause repeats the last refusal or cause shown here. For a check or landing, use /output @N diagnostic.")
 		help(`/timeline [details] [@N|JSON] | /more | /diagnostic on|off|status`)
-		help(`Newest events first, with UTC times and names as recorded. Use details for technical rows, including bookkeeping, not to turn on diagnostics. /details on doesn't change a timeline.`)
+		help(`Newest events first, with local times and names as recorded. Use details for technical rows, including bookkeeping, not to turn on diagnostics. /details on doesn't change a timeline.`)
 		help(`/timeline uses the agent selected when you type it, or the whole colony if none. @N selects a message's agent or, if unbound, the whole colony. For example: /timeline details @3`)
-		help(`/timeline {"agent_id":"all","from":"2026-01-01","until":"2026-02-01"} includes owner events. Any field can be omitted. Use an agent UUID instead of all for one agent. Dates start at midnight UTC or use RFC3339 with an offset; from is included, until isn't.`)
+		help(`/timeline {"agent_id":"all","from":"2026-01-01","until":"2026-02-01"} includes owner events. Any field can be omitted. Use an agent UUID instead of all for one agent. Dates start at midnight UTC; from is included, until isn't.`)
+		help(`For a local time, include the UTC offset for that date, for example /timeline {"from":"2026-12-28T15:00:00-05:00"}.`)
 		help(`Each page can scan the entire history as of the first read, even with filters. Long histories can take time. Use /more to continue checking or get older events.`)
 		help(`Use the first @N on a row with /details @N or /cause @N. /final @N reads a recorded answer for an available turn. Your old message text isn't shown again.`)
 		help(`/output @N follows a timeline command or stored service answer. Otherwise a command with that number takes priority over a check or landing. For checks use /diagnostic on, then /output @N diagnostic (or events, stdout or stderr).`)

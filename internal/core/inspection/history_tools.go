@@ -14,11 +14,12 @@ import (
 
 type openCall struct {
 	TimelineEvidence
-	row     launcher.TimelineRow
-	work    uuid.UUID
-	receipt int64
-	outcome string
-	guard   string
+	row         launcher.TimelineRow
+	work        uuid.UUID
+	receipt     int64
+	outcome     string
+	guard       string
+	ordinaryEnd bool
 }
 
 type openEffect struct {
@@ -209,7 +210,7 @@ func (q *Query) toolRows(ctx context.Context, rec ledger.Record, r *launcher.Tim
 			r.Join = ""
 			r.Facts = &launcher.TimelineFacts{Notice: "refused"}
 		}
-		return false, err
+		return c.repeatsEnd(*r), err
 	}
 	if s.owner != nil {
 		if err := s.owner.TimelineEffect(q.commit, q.index-1); err != nil {
@@ -232,8 +233,20 @@ func (q *Query) toolRows(ctx context.Context, rec ledger.Record, r *launcher.Tim
 	case ledger.TypeRuntimeCommandRequested, ledger.TypeRuntimeFolderChangeIntended, ledger.TypeRuntimeOnlineActionRequested:
 		return false, q.request(ctx, rec, r)
 	default:
-		return false, q.endEffect(ctx, rec, r)
+		return rec.Type == ledger.TypeRuntimeCommandReturning, q.endEffect(ctx, rec, r)
 	}
+}
+
+// Only the tool result can own a stored service answer. A folder change
+// or command, in contrast, already has a durable change or command number.
+func (c *openCall) repeatsEnd(r launcher.TimelineRow) bool {
+	if !c.ordinaryEnd || r.Status != "ok" {
+		return false
+	}
+	if n := r.Command; n != nil {
+		return n.HasResults && !n.Withheld && n.NotReturned == 0 && n.Unknown == 0 && !n.ReturnStopped
+	}
+	return r.Folder != nil && r.Folder.Native == "applied" && r.Folder.Cause == ""
 }
 
 func (c *openCall) accepts(outcome string) bool {
@@ -386,9 +399,23 @@ func (q *Query) endEffect(ctx context.Context, rec ledger.Record, r *launcher.Ti
 		c.guard = q.guard(rec.Payload)
 	}
 	if folder != nil {
+		c.ordinaryEnd = q.selectedRecent(*r) && folder.Outcome == "applied" && folder.Reason != "recovered"
 		return nil
 	}
-	return q.notice(ctx, r, c)
+	if err := q.notice(ctx, r, c); err != nil {
+		return err
+	}
+	c.ordinaryEnd = q.ordinaryCommandEnd(*r)
+	return nil
+}
+
+// The owner can add a missing-file count to the later tool result.
+// Only an ordinary, fully reported exit can be repeated bookkeeping.
+func (q *Query) ordinaryCommandEnd(r launcher.TimelineRow) bool {
+	n := r.Command
+	return n != nil && q.selection.View == "plain" && r.Join == "" && n.Outcome == "exited" && n.HasResults &&
+		n.Closure == "closed" && n.Cleanup == "removed" && !n.ReturnStopped && n.Unknown == 0 && n.NotReturned == 0 &&
+		q.disclose(q.plainRow(r), false).Withheld == ""
 }
 
 func (q *Query) notice(ctx context.Context, r *launcher.TimelineRow, c *openCall) error {

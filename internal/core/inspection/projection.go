@@ -73,6 +73,9 @@ func (q *Query) finishRows(base launcher.TimelineRow, finish ledger.ValidationAt
 		}
 		row := base
 		row.TestName = result.Name // never the package's import path
+		if q.selection.View == "plain" {
+			row.Status = result.Outcome // a failed check may also have skipped tests
+		}
 		rows = append(rows, row)
 	}
 	for _, artifact := range finish.Artifacts {

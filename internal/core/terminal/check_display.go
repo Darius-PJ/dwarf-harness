@@ -89,7 +89,11 @@ func (r *runner) checkText(m *message, kind, name string, v session.ChecksNotice
 	case kind == "checks.check_finished" && v.Outcome == "passed":
 		text = what + " passed."
 	case kind == "checks.check_finished" && (code == "checks_failed" || code == "checks_host_include_denied"):
-		text = what + " " + checkOutcome(v.Outcome) + ". "
+		text = what + " " + checkOutcome(v.Outcome) + "."
+		if m.timeline == "plain" {
+			break // checkEntry puts advice after the test names and output
+		}
+		text += " "
 		if advice := r.checkAdvice(c.Reason, n, true); advice != "" {
 			text += advice
 		} else {
@@ -409,14 +413,7 @@ func (r *runner) rejectedLanding(m message, v session.PromotionView, n uint64) s
 	if len(tests)+len(others) == 0 {
 		return "NOT LANDED: " + r.landingAdvice(v.Reason, n, m)
 	}
-	text := "NOT LANDED: required checks didn't pass."
-	switch len(tests) {
-	case 0:
-	case 1:
-		text = "NOT LANDED: a required test failed: " + tests[0]
-	default:
-		text = "NOT LANDED: required tests failed:\n" + strings.Join(tests, "\n")
-	}
+	text := failedTestsText(tests)
 	for _, other := range others {
 		text += "\n" + other
 	}
@@ -424,4 +421,15 @@ func (r *runner) rejectedLanding(m message, v session.PromotionView, n uint64) s
 		return text + "\n" + r.landingAdvice(v.Reason, n, m)
 	}
 	return text + "\nFor the test's output: " + r.outputCommand(n) + "\nAfter fixing the change: " + r.landCommand(m.ids, n, landRequest)
+}
+
+func failedTestsText(tests []string) string {
+	switch len(tests) {
+	case 0:
+		return "NOT LANDED: required checks didn't pass."
+	case 1:
+		return "NOT LANDED: a required test failed: " + tests[0]
+	default:
+		return "NOT LANDED: required tests failed:\n" + strings.Join(tests, "\n")
+	}
 }

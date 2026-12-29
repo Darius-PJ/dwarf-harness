@@ -3,6 +3,7 @@ package inspection
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
@@ -106,13 +107,7 @@ func (q *Query) observeRecent(ctx context.Context, record ledger.Record, rows []
 			q.retain(*row, 0)
 			continue
 		}
-		if count && row.Withheld == "" && row.Join == "" && row.Visibility != "sealed" && row.Facts == nil {
-			if s.upper.sequence == 0 || row.Sequence < s.upper.sequence || row.Sequence == s.upper.sequence && row.Subrow < s.upper.subrow {
-				s.counted++
-			}
-			continue
-		}
-		q.retain(q.plainRow(*row), 0)
+		q.retainPlain(*row, count)
 		if i == 0 {
 			for j, part := range parts {
 				part.AgentID = row.AgentID
@@ -121,6 +116,73 @@ func (q *Query) observeRecent(ctx context.Context, record ledger.Record, rows []
 		}
 	}
 	return nil
+}
+
+func (q *Query) retainPlain(row launcher.TimelineRow, count bool) {
+	s := q.recent
+	key := position{row.Sequence, row.Subrow, 0}
+	if s.upper.sequence != 0 && !key.before(s.upper) {
+		q.retain(row, 0) // match the previous boundary, without counting it
+		return
+	}
+	reservation := row.Kind == ledger.TypeRuntimePaidReserved
+	if (!reservation && !count) || row.Withheld != "" || row.Join != "" || row.Visibility == "sealed" || row.Facts != nil && !reservation {
+		q.retain(q.plainRow(row), 0)
+		return
+	}
+	if reservation || row.Kind == ledger.TypeRuntimeToolResult {
+		// A veto is news even when the notice would otherwise be routine.
+		plain := q.disclose(q.plainRow(row), false)
+		if plain.Withheld != "" {
+			q.retain(plain, 0)
+			return
+		}
+		if reservation {
+			a := s.paid[row.AttemptID]
+			a.row, a.pending, a.counted = plain, true, s.counted
+		}
+	}
+	s.counted++
+}
+
+// Reservations provisionally count as bookkeeping. At H, only the bounded
+// open-payment joins can still have one to display. Merge these into the
+// same tail, removing each from the counts of all newer candidates.
+func (q *Query) includeHolds() {
+	s := q.recent
+	var holds []*payment
+	for _, a := range s.paid {
+		if a.pending {
+			holds = append(holds, a)
+		}
+	}
+	slices.SortFunc(holds, func(a, b *payment) int {
+		if a.row.Sequence < b.row.Sequence {
+			return -1
+		}
+		if a.row.Sequence > b.row.Sequence {
+			return 1
+		}
+		return 0
+	})
+	for i, a := range holds {
+		s.counted--
+		hold := candidate{position: position{sequence: a.row.Sequence}, row: a.row, counted: a.counted - int64(i)}
+		j := len(s.tail)
+		for j > 0 && s.tail[j-1].sequence > hold.sequence {
+			j--
+			s.tail[j].counted--
+		}
+		if len(s.tail) == q.limits.rows {
+			s.excluded = true
+			if j == 0 {
+				continue
+			}
+			s.tail = s.tail[1:]
+			j--
+		}
+		s.tail = slices.Insert(s.tail, j, hold)
+	}
 }
 
 func (q *Query) retain(row launcher.TimelineRow, part int) {
@@ -181,6 +243,7 @@ func (q *Query) finishRecent(page launcher.InspectionPage) (launcher.InspectionP
 		// A formerly split source is no longer visible in the same shape.
 		return page, fail("inspection_cursor_lost")
 	}
+	q.includeHolds()
 	if err := q.discloseRecent(); err != nil {
 		return page, err
 	}
