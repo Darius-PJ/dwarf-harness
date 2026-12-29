@@ -420,7 +420,7 @@ func searchWarning(a string, v launcher.ToolsChangeResult) string {
 	if v.SitesLeft == 0 && !v.AllPublicHeld {
 		text += "\n" + a + " has no listed website yet, so a search finds nothing: /tools give " + a + " web SITE"
 	}
-	return text
+	return text + "\n" + landingWarning
 }
 
 func commandGrant(a string) string {
