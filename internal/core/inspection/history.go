@@ -43,6 +43,11 @@ type registration struct {
 	name    string
 }
 
+type credentialSource struct {
+	kind, locator string
+	version       uuid.UUID
+}
+
 type title struct {
 	agent    uuid.UUID
 	text     string
@@ -54,7 +59,7 @@ type history struct {
 	titles  map[uuid.UUID]title
 	labels  map[uuid.UUID]string
 	grants  map[uuid.UUID]ledger.Binding
-	sources map[uuid.UUID][2]string // credential scope to the kind and locator last bound
+	sources map[uuid.UUID]credentialSource // last bound, by credential scope
 	calls   map[uuid.UUID]*openCall
 	effects map[int64]launcher.TimelineRow
 	paid    map[uuid.UUID]*payment
@@ -65,7 +70,7 @@ type history struct {
 
 func newHistory() history {
 	return history{agents: make(map[uuid.UUID]registration), titles: make(map[uuid.UUID]title), labels: make(map[uuid.UUID]string),
-		grants: make(map[uuid.UUID]ledger.Binding), sources: make(map[uuid.UUID][2]string),
+		grants: make(map[uuid.UUID]ledger.Binding), sources: make(map[uuid.UUID]credentialSource),
 		calls: make(map[uuid.UUID]*openCall), effects: make(map[int64]launcher.TimelineRow), paid: make(map[uuid.UUID]*payment),
 		routes: make(map[uuid.UUID]route), causes: make(map[uuid.UUID]serviceCause), members: make(map[[2]uuid.UUID]int64)}
 }
@@ -274,12 +279,14 @@ func (q *Query) historicalRows(ctx context.Context, record ledger.Record, rows [
 	case ledger.TypeRuntimeCredentialChanged:
 		p, e := ledger.DecodeRuntimeCredentialChanged(record.Payload)
 		r.Status, err = p.Action, e
-		// Each host start binds its configured source again. Only another
-		// source, or giving one up, is a change the owner made.
-		source := [2]string{p.SourceKind, p.SourceLocator}
+		// Each host start binds its configured source again and retires the
+		// version it bound last. Only another source, or giving one up, is a
+		// change the owner made.
 		if p.Action == "bind" {
-			count = s.sources[p.ScopeID] == source && p.RevokePreviousVersion == (uuid.UUID{})
-			s.sources[p.ScopeID] = source
+			last := s.sources[p.ScopeID]
+			count = last.kind == p.SourceKind && last.locator == p.SourceLocator &&
+				(p.RevokePreviousVersion == (uuid.UUID{}) || p.RevokePreviousVersion == last.version)
+			s.sources[p.ScopeID] = credentialSource{p.SourceKind, p.SourceLocator, p.CredentialVersion}
 		} else {
 			delete(s.sources, p.ScopeID)
 		}
