@@ -23,6 +23,8 @@ type message struct {
 	selection                     uuid.UUID // optional enabled context for an agent-wide /service pointer
 	contextRevision, turnRevision int64
 	record                        uint64
+	timeline                      string // source view, only on a registered history row
+	restore                       uint64 // durable change or command printed in that row
 	extra                         string
 }
 
@@ -104,10 +106,11 @@ func (j job) metadata(result session.CommandResult) message {
 }
 
 type messageBook struct {
-	count, last uint64
-	recent      [256]message
-	accepted    []message // successful shorthand awaiting its turn's first report
-	verbose     bool
+	count, last                 uint64
+	firstTimeline, lastTimeline uint64
+	recent                      [256]message
+	accepted                    []message // successful shorthand awaiting its turn's first report
+	verbose                     bool
 }
 
 func (b *messageBook) lookup(n uint64) (message, bool) {
@@ -120,7 +123,7 @@ func (b *messageBook) first(subject launcher.InspectCause) uint64 {
 	first := b.count + 1
 	for i := range b.recent {
 		m := &b.recent[i]
-		if m.subject == subject && m.number != 0 && m.number < first && b.count+1-m.number < uint64(len(b.recent)) {
+		if m.timeline == "" && m.subject == subject && m.number != 0 && m.number < first && b.count+1-m.number < uint64(len(b.recent)) {
 			first = m.number
 		}
 	}
@@ -148,7 +151,7 @@ func (r *runner) acceptedMessage(m message) {
 
 func (r *runner) remember(m message) uint64 {
 	b := &r.messages
-	if m.subject.Kind == "turn" {
+	if m.timeline == "" && m.subject.Kind == "turn" {
 		for i, ack := range b.accepted {
 			if ack.ids == m.ids {
 				m.extra += ack.extra
@@ -157,7 +160,7 @@ func (r *runner) remember(m message) uint64 {
 			}
 		}
 	}
-	if a := r.agents[m.ids.agent]; a != nil && m.session == (uuid.UUID{}) {
+	if a := r.agents[m.ids.agent]; m.timeline == "" && a != nil && m.session == (uuid.UUID{}) {
 		m.session = a.SessionID
 	}
 	if r.connection != nil && m.number == 0 {
@@ -166,14 +169,28 @@ func (r *runner) remember(m message) uint64 {
 			m.id("colony_id", status.ColonyID)
 		}
 	}
-	b.count++
-	m.number = b.count
-	b.last = m.number
-	b.recent[m.number%uint64(len(b.recent))] = m
+	// A reply to an inspection is a new report, not another timeline row.
+	m.timeline, m.restore = "", 0
+	m = b.record(m)
 	if b.verbose {
 		r.showDetails(m, false, false)
 	}
 	return m.number
+}
+
+// History uses the same bounded book, but neither borrows today's session
+// nor satisfies a send waiting for its first live report.
+func (b *messageBook) record(m message) message {
+	b.count++
+	m.number, b.last = b.count, b.count
+	b.recent[m.number%uint64(len(b.recent))] = m
+	if m.timeline == "plain" {
+		if b.firstTimeline == 0 {
+			b.firstTimeline = m.number
+		}
+		b.lastTimeline = m.number
+	}
+	return m
 }
 
 func (b *messageBook) resolve(s string) (message, string) {
@@ -183,6 +200,9 @@ func (b *messageBook) resolve(s string) (message, string) {
 	}
 	if m, ok := b.lookup(n); ok {
 		return m, ""
+	}
+	if b.firstTimeline != 0 && b.firstTimeline <= n && n <= b.lastTimeline {
+		return message{}, timelineExpired
 	}
 	return message{}, fmt.Sprintf("Message @%d isn't available in this window; nothing was sent. Use /help or /timeline.", n)
 }
@@ -211,10 +231,14 @@ func (r *runner) inspectReference(name string, fields []string) {
 			// check/landing reference now, before the message ring can change.
 			m, problem := r.messages.resolve(fields[0])
 			q := &inspectionCommand{kind: name, commandSequence: n, referenceProblem: problem, localCauses: r.localCauses}
+			if m.timeline != "" && (m.output.Artifact == "command" || m.output.Artifact == "service") && !m.canReadOutput() {
+				r.wrongKind(m, "stored output")
+				return
+			}
 			if m.canReadOutput() {
 				q.origin, q.output = m, m.output
-				if m.output.Artifact == "service" {
-					q.commandSequence = 0 // an advertised service reference, not a command number
+				if m.output.Artifact == "service" || m.timeline != "" && m.output.Artifact == "command" {
+					q.commandSequence = 0 // follow the bound output, not a coincidental command number
 				}
 				if q.output.Artifact == "" {
 					q.output.Artifact = "diagnostic"
@@ -231,7 +255,7 @@ func (r *runner) inspectReference(name string, fields []string) {
 	q := &inspectionCommand{kind: name, origin: m, localCauses: r.localCauses}
 	switch name {
 	case "/output":
-		if len(fields) > 2 || len(fields) == 2 && (m.output.Artifact == "service" || !outputArtifact(fields[1])) {
+		if len(fields) > 2 || len(fields) == 2 && (m.output.Artifact == "service" || m.output.Artifact == "command" || !outputArtifact(fields[1])) {
 			r.cause(m.ids, "inspection_invalid_selection", "")
 			return
 		}
@@ -253,37 +277,47 @@ func (r *runner) inspectReference(name string, fields []string) {
 			return
 		}
 		q.cause = m.subject
-	case "/timeline":
-		q.selection.AgentID = m.ids.agent
 	}
 	if r.connection.Inspector == nil {
 		r.cause(lineIDs{}, "inspection_unsupported_host", "")
 		return
 	}
-	if name == "/timeline" {
-		what := m.subject.Kind
-		switch what {
-		case "":
-			what = "message"
-		case "paid":
-			what = "model call"
-		case "tool":
-			what = "tool call"
+	r.pending = append(r.pending, job{ids: m.ids, inspection: q})
+}
+
+func (r *runner) timelineReference(ref, view string) {
+	m, problem := r.messages.resolve(ref)
+	if view == "" {
+		if problem != "" {
+			r.window(problem)
+			return
 		}
-		scope := "this agent's history"
-		if m.ids.agent == (uuid.UUID{}) {
-			scope = "the whole colony's history"
+		if r.connection.Inspector == nil {
+			r.cause(lineIDs{}, "inspection_unsupported_host", "")
+			return
 		}
-		if r.cfg.Format == Log {
-			text := fmt.Sprintf("@%d agent=%s", m.number, m.ids.agent)
-			if m.subject.Kind != "" {
-				text += " " + m.subject.Kind + "=" + m.subject.ID.String()
+		text := fmt.Sprintf("@%d agent=%s", m.number, m.ids.agent)
+		if m.subject.Kind != "" {
+			text += " " + m.subject.Kind + "=" + m.subject.ID.String()
+		}
+		r.logMessage(m, m.ids, "timeline", text)
+	} else {
+		if problem != "" {
+			if n := changeSequence(ref); n == 0 || ref != fmt.Sprintf("@%d", n) {
+				r.timelineLine(timelineSyntax)
+			} else {
+				r.timelineLine(timelineExpired)
 			}
-			r.logMessage(m, m.ids, "timeline", text)
-		} else {
-			r.report(m, fmt.Sprintf("Showing %s, not just %s @%d.", scope, what, m.number))
+			return
 		}
+		if r.connection.Inspector == nil {
+			r.timelineLine(timelineUnsupported)
+			return
+		}
+		r.timelineLine(fmt.Sprintf("Showing %s, not just message @%d.", historyScope(m.ids.agent), m.number))
 	}
+	q := &inspectionCommand{kind: "/timeline", origin: m, localCauses: r.localCauses,
+		selection: launcher.InspectTimeline{AgentID: m.ids.agent, View: view}}
 	r.pending = append(r.pending, job{ids: m.ids, inspection: q})
 }
 
@@ -299,6 +333,10 @@ func (r *runner) detailsLine(arg string) {
 	m, problem := r.messages.resolve(arg)
 	if problem != "" {
 		r.detailLine(lineIDs{}, problem)
+		return
+	}
+	if m.timeline != "" {
+		r.showDetails(m, true, false)
 		return
 	}
 	if m.ids.context == (uuid.UUID{}) || r.disconnected || r.agents[m.ids.agent] == nil || r.owners[m.ids.context] != m.ids.agent {
@@ -356,7 +394,11 @@ func (r *runner) showDetails(m message, explicit, unknown bool) {
 	if m.number == r.messages.last {
 		last = ", the last message"
 	}
-	r.detailLine(m.ids, fmt.Sprintf("Details for @%d%s (%s):", m.number, last, r.label(m.ids)))
+	label := "recorded history"
+	if m.timeline == "" {
+		label = r.label(m.ids)
+	}
+	r.detailLine(m.ids, fmt.Sprintf("Details for @%d%s (%s):", m.number, last, label))
 	fields := message{}
 	fields.id("agent_id", m.ids.agent)
 	fields.id("session_id", m.session)

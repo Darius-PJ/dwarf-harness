@@ -11,12 +11,14 @@ import (
 // a value snapshot of its target, never a pointer into the live message ring.
 type inspectionCursor struct {
 	id     uuid.UUID
+	view   string
 	origin message
 	lookup *landingLookup
 }
 
 type inspectionReply struct {
 	origin          message
+	view            string
 	data            any
 	cache, keepLine bool
 }

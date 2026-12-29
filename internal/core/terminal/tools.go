@@ -431,6 +431,13 @@ func commandGrant(a string) string {
 		"- The sandbox is not yet qualified against hostile programs. Until landing checks run in the sandbox, code an agent writes in a Git project also runs under your account when you land it."
 }
 
+func rightChangeText(action, right string) string {
+	if action == "give" {
+		return "Given " + right
+	}
+	return "Taken away " + right
+}
+
 func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launcher.ToolsChangeResult) {
 	m.id("agent_id", v.AgentID)
 	m.id("workspace_id", v.WorkspaceID)
@@ -506,7 +513,7 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 	var text string
 	switch v.Outcome {
 	case "given":
-		text = "Given " + right + "."
+		text = rightChangeText("give", right) + "."
 		if v.Right == "search" {
 			text = "Given search through " + escape(v.Provider) + " / " + escape(v.Model) + "."
 		}
@@ -540,7 +547,7 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 			text += " " + a + " may already read all public websites; this site stays listed if that is taken away."
 		}
 	case "taken":
-		text = fmt.Sprintf("Taken away %s from %s; contexts created later don't get it. The next call is refused, also in a running turn. What was already done stays done.", right, contexts)
+		text = rightChangeText("take", right) + " from " + contexts + "; contexts created later don't get it. The next call is refused, also in a running turn. What was already done stays done."
 		if v.Site != "" && v.AllPublicHeld {
 			text += " All public websites are still allowed, so " + a + " can still read it, as a public website. To restrict " + a + " to listed sites: /tools take " + a + " web all"
 		}

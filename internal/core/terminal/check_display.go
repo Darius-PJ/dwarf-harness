@@ -11,6 +11,13 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
 )
 
+func hookRefusalText(name string) string {
+	if name != "" {
+		name = " " + name
+	}
+	return "The automatic check" + name + " couldn't start, so it didn't run. Review its definition and the check settings."
+}
+
 func (r *runner) checks(m message, kind string, v session.ChecksNotice) {
 	c := v.Cause
 	m.subject = launcher.InspectCause{}
@@ -58,12 +65,18 @@ func (r *runner) checks(m message, kind string, v session.ChecksNotice) {
 			delete(t.display.tools, v.ToolID)
 		}
 	}
+	if text := r.checkText(&m, kind, name, v, resultShown, r.messages.count+1); text != "" {
+		r.report(m, text)
+	}
+}
+
+func (r *runner) checkText(m *message, kind, name string, v session.ChecksNotice, resultShown bool, n uint64) string {
+	c := v.Cause
 	what := "Requested checks"
 	if name != "" {
 		what = "Check " + quoteValue(name)
 	}
 	code := checksCauseCode(c)
-	n := r.messages.count + 1
 	var text string
 	switch {
 	case kind == "checks.refused" || code == "checks_refused_before_admission":
@@ -71,7 +84,7 @@ func (r *runner) checks(m message, kind string, v session.ChecksNotice) {
 		if code == "checks_refused_before_admission" {
 			text += "Review the check names and read permissions."
 		} else {
-			text += r.advice(&m, code)
+			text += r.advice(m, code)
 		}
 	case kind == "checks.check_finished" && v.Outcome == "passed":
 		text = what + " passed."
@@ -83,25 +96,26 @@ func (r *runner) checks(m message, kind string, v session.ChecksNotice) {
 			text += "Fix the change or environment. For output: " + r.outputCommand(n) + "."
 		}
 	case kind == "checks.check_finished":
-		text = what + " " + checkOutcome(v.Outcome) + ". " + r.advice(&m, code)
+		text = what + " " + checkOutcome(v.Outcome) + ". " + r.advice(m, code)
 	case kind == "checks.ended" && resultShown && (code == "checks_finished" || code == "checks_host_include_denied"):
 		// The result speaks for itself. Still report any resource problem below.
 	default:
-		text = r.advice(&m, code)
+		text = r.advice(m, code)
+	}
+	if m.timeline != "" && kind == "checks.ended" && (v.Outcome == "cancelled" || v.Outcome == "interrupted") && code != "checks_"+v.Outcome {
+		text = validationStateText(v.Outcome) + " " + text
 	}
 	switch v.ResourceState {
 	case "quarantined":
-		if c.Code != "checks_native_quarantined" {
-			text += " " + r.advice(&m, checksCauseCode(session.ChecksCause{Code: "checks_native_quarantined", LiveInHost: c.LiveInHost}))
+		if c.Code != "checks_native_quarantined" || m.timeline != "" && code == "checks_interrupted" {
+			text += " " + r.advice(m, checksCauseCode(session.ChecksCause{Code: "checks_native_quarantined", LiveInHost: c.LiveInHost}))
 		}
 	case "cleanup_pending":
 		if code != "checks_cleanup_failed" {
-			text += " " + r.advice(&m, "checks_cleanup_failed")
+			text += " " + r.advice(m, "checks_cleanup_failed")
 		}
 	}
-	if text != "" {
-		r.report(m, strings.TrimSpace(text))
-	}
+	return strings.TrimSpace(text)
 }
 
 func checkOutcome(outcome string) string {
@@ -124,6 +138,10 @@ func checkOutcome(outcome string) string {
 		return "has an incomplete result"
 	}
 	return "has an unknown result"
+}
+
+func checkResultText(name, outcome string) string {
+	return "Check " + quoteValue(name) + " " + checkOutcome(outcome) + "."
 }
 
 func testName(node ledger.ValidationRequiredResult) string {
@@ -199,6 +217,24 @@ func (r *runner) unpairedChecks(checks []validationUpdate, views []session.Promo
 	}
 }
 
+func validationStateText(state string) string {
+	switch state {
+	case "recovery_pending":
+		return "Check recovery isn't finished. Restart the host before new work."
+	case "cancelled":
+		return "Checks were cancelled."
+	case "interrupted":
+		return "Checks were interrupted."
+	case "unavailable":
+		return "The check result is unavailable."
+	case "finished":
+		return "Checks ended."
+	case "stopping":
+		return "Checks are stopping. Wait until they stop before new work."
+	}
+	return ""
+}
+
 func (r *runner) validation(m message, v session.ValidationView, opening bool) {
 	m.validation = v.ValidationID
 	if v.Visibility == "released" && v.Incident != nil {
@@ -211,21 +247,8 @@ func (r *runner) validation(m message, v session.ValidationView, opening bool) {
 		return
 	}
 	n := r.messages.count + 1
-	var text string
-	switch v.State {
-	case "recovery_pending":
-		text = "Check recovery isn't finished. Restart the host before new work."
-	case "cancelled":
-		text = "Checks were cancelled."
-	case "interrupted":
-		text = "Checks were interrupted."
-	case "unavailable":
-		text = "The check result is unavailable."
-	case "finished":
-		text = "Checks ended."
-	case "stopping":
-		text = "Checks are stopping. Wait until they stop before new work."
-	default:
+	text := validationStateText(v.State)
+	if text == "" {
 		text = fmt.Sprintf("Checks haven't ended. See /timeline @%d.", n)
 	}
 	if v.Visibility != "released" {
@@ -269,7 +292,7 @@ func (r *runner) validation(m message, v session.ValidationView, opening bool) {
 				continue
 			}
 		}
-		text += "\n" + name + " " + checkOutcome(c.Outcome) + "."
+		text += "\n" + checkResultText(c.CheckID, c.Outcome)
 		if advice := r.checkAdvice(c.Reason, n, false); advice != "" && !(c.Reason == "checks_host_include_denied" && v.Reason == c.Reason && v.State == "unavailable") {
 			text += " " + advice
 		}
@@ -302,6 +325,9 @@ func (r *runner) landingText(m message, v session.PromotionView, n uint64) strin
 	switch v.State {
 	case "accepted":
 		text = "LANDED: main now has this change."
+		if m.timeline != "" {
+			text = "LANDED: this change went into main."
+		}
 	case "no_change":
 		text = "Nothing new to land; main didn't move."
 		// A sealed view includes the workspace only when there was no run.
@@ -309,7 +335,10 @@ func (r *runner) landingText(m message, v session.PromotionView, n uint64) strin
 			return text
 		}
 	case "conflict":
-		text = "NOT LANDED: the change conflicts with an earlier change. After updating it: " + r.landCommand(m.ids, n, landRequest)
+		text = "NOT LANDED: the change conflicts with an earlier change."
+		if m.timeline == "" {
+			text += " After updating it: " + r.landCommand(m.ids, n, landRequest)
+		}
 	case "cancelled":
 		text = "NOT LANDED: cancelled. Request it again only if still wanted."
 	case "dependency_failed":

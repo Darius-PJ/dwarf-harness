@@ -92,7 +92,7 @@ func (r *runner) onlineEvent(m message, v session.OnlineNotice) {
 	r.showOnline(m, n, false, "")
 }
 
-func (r *runner) showOnline(m message, v launcher.OnlineNotice, output bool, body string) {
+func (m *message) onlineIDs(v launcher.OnlineNotice) {
 	m.id("service_id", v.ServiceID)
 	m.id("binding_id", v.BindingID)
 	m.sequence("request_sequence", v.RequestSequence)
@@ -101,12 +101,24 @@ func (r *runner) showOnline(m message, v launcher.OnlineNotice, output bool, bod
 	if v.RequestSequence != 0 {
 		m.extra += " arguments_sha256=" + string(v.ArgumentsSHA256)
 	}
+}
+
+func (r *runner) showOnline(m message, v launcher.OnlineNotice, output bool, body string) {
+	m.onlineIDs(v)
 	m.output = launcher.InspectOutput{Sequence: int64(m.record), Artifact: "service"}
+	text := onlineText(m, v, r.messages.count+1, output, body)
+	if r.cfg.Format == Log {
+		r.logMessage(m, m.ids, "service.finished", fmt.Sprintf("sequence=%d remote_error=%t withheld=%t%s ", m.record, v.RemoteError, v.Withheld, m.extra)+r.label(m.ids)+": "+text)
+	} else {
+		r.report(m, text)
+	}
+}
+
+func onlineText(m message, v launcher.OnlineNotice, n uint64, output bool, body string) string {
 	name, action, kind := escape(v.Name), serviceQuote(v.Action, 128), serviceKind(v.Kind)
 	if name == "" {
 		name = "The service"
 	}
-	n := r.messages.count + 1
 	var text string
 	switch {
 	case output:
@@ -125,6 +137,9 @@ func (r *runner) showOnline(m message, v launcher.OnlineNotice, output bool, bod
 			text += "\n" + serviceReason(v.Cause, v.Name, v.Action)
 		}
 	case v.Outcome == "not_sent":
+		if m.timeline != "" && v.RequestSequence == 0 {
+			return "No service action was sent. " + serviceReason(v.Cause, v.Name, v.Action)
+		}
 		text = fmt.Sprintf("%s's action %s was not sent. %s No service action was sent.", name, action, serviceReason(v.Cause, v.Name, v.Action))
 	case v.Withheld:
 		text = fmt.Sprintf("%s returned an answer for %s, but it was withheld because the rights or turn changed. Any effects remain. See /cause @%d.", name, action, n)
@@ -133,13 +148,18 @@ func (r *runner) showOnline(m message, v launcher.OnlineNotice, output bool, bod
 	default:
 		text = fmt.Sprintf("%s reported completion of %s action %s. See /cause @%d.", name, kind, action, n)
 	}
-	text += fmt.Sprintf("\nuntrusted | %s action %s revision %d; claimed target: %s", kind, action, v.Revision, serviceQuote(v.Target, 256))
-	if !output && v.Outcome == "returned" {
+	target := serviceQuote(v.Target, 256)
+	if m.timeline != "" {
+		if v.RemoteError && v.Withheld {
+			text += "\nThe service also reported an error. This does not prove that nothing changed. It was not retried."
+		}
+		if v.Target == "" {
+			target = "not shown"
+		}
+	}
+	text += fmt.Sprintf("\nuntrusted | %s action %s revision %d; claimed target: %s", kind, action, v.Revision, target)
+	if !output && v.Outcome == "returned" && (m.timeline == "" || m.output.Sequence > 0) {
 		text += fmt.Sprintf("\nStored answer: /output @%d.", n)
 	}
-	if r.cfg.Format == Log {
-		r.logMessage(m, m.ids, "service.finished", fmt.Sprintf("sequence=%d remote_error=%t withheld=%t%s ", m.record, v.RemoteError, v.Withheld, m.extra)+r.label(m.ids)+": "+text)
-	} else {
-		r.report(m, text)
-	}
+	return text
 }

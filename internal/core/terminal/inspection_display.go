@@ -140,7 +140,7 @@ func rowMessage(row launcher.TimelineRow, origin message) message {
 		m.id("folder_id", row.Folder.FolderID)
 		m.sequence("change", uint64(row.Folder.Change))
 	}
-	landing := row.RequestID != (uuid.UUID{}) && row.Kind != ledger.TypePolicyActivationRequested && row.Kind != ledger.TypePolicyActivationHoldChanged && row.Kind != ledger.TypePolicyActivationEnded
+	landing := row.RequestID != (uuid.UUID{}) && row.Kind != ledger.TypeLauncherCommandBound && row.Kind != ledger.TypePolicyActivationRequested && row.Kind != ledger.TypePolicyActivationHoldChanged && row.Kind != ledger.TypePolicyActivationEnded
 	if landing {
 		m.id("landing", row.RequestID)
 	} else {

@@ -63,7 +63,7 @@ DwarfHarness: Help
   /changes [Agent] [before @N]   list the latest 20 folder changes
   /changes @N [before @M]   files changed by command @N
   /restore @N   put back one change or a command's files
-  /output @N   see what command @N printed
+  /output @N   read command output or a stored service answer
   /changes clear         drop all kept copies without changing your files
   /continue on Agent 8 30m $2.50   work through assigned tasks within all three limits
   /continue off Agent    finish this turn only; /continue stop Agent cancels it
@@ -72,8 +72,10 @@ DwarfHarness: Help
   /service Agent         whether an agent's model service is available
   /outages               current provider outages
   /spend                 money spent and money still reserved
-  /details               IDs behind the last message; /details on shows them for every message
-  /timeline /cause /output /tasks /storage /export   history and saved output; see /help inspect
+  /details [@N]          IDs for a message; /details on adds IDs outside the timeline
+  /timeline [details] [@N|JSON]   recent events, newest first; /more goes back further
+  /timeline {"from":"2026-01-01","until":"2026-02-01"}   January in UTC for the selected agent
+  /cause /output /tasks /storage /export   history and saved output; see /help inspect
   /send JSON             send a raw command
   /reconnect             connect again after the connection is lost
   /shutdown              stop the host; running work is stopped
@@ -96,7 +98,8 @@ look for the last ending. `/service` still accepts an agent UUID, and
 
 `/details` or `/details @N` shows the available IDs and revisions and gives
 you a fresh `command_id` for `/send`. It sends no work. `/details on` adds
-IDs automatically without making new command IDs; `/details off` stops it.
+IDs automatically outside the timeline without making new command IDs;
+`/details off` stops it.
 References cover the last 256 messages in this window, not lines of text.
 They survive `/reconnect`, not closing the window. They grant no permission
 to read content.
@@ -786,6 +789,9 @@ After attaching to a ready host, use `/help inspect` for the owner-only controls
 /more
 /timeline {"from":"2026-01-01","until":"2026-02-01"}
 /timeline {"agent_id":"all"}
+/timeline @3
+/timeline details @3
+/timeline details {"agent_id":"all","from":"2026-01-01"}
 /output
 /cause
 /spend
@@ -798,15 +804,38 @@ After attaching to a ready host, use `/help inspect` for the owner-only controls
 /diagnostic status
 ```
 
-You can inspect a message even after another agent speaks. `/cause @N` uses
-the original subject. `/timeline @N` shows that agent's history, not just the
-message (the whole colony's history if there's no agent). Detailed inspection
-and raw `/send` replies can include technical fields and IDs in either format.
+In the ordinary window, `/timeline` shows the newest recorded events first.
+Each line starts with its recorded UTC time (or says the time is unavailable),
+a message number in this window, and the names available at the time. You
+can see work starting and ending, tool results, charges and reservations,
+checks and landings. The count at the bottom tells you how many bookkeeping
+rows were skipped on that page. `/timeline details` includes those rows and
+technical identifiers in the same order. It doesn't enable diagnostic mode.
+`/details on` doesn't expand a timeline. Log keeps its original syntax and
+oldest-first order. Detailed inspection and raw `/send` replies can include
+technical fields and IDs in either format.
+
+Use the first `@N` on a row with `/details @N` for its recorded IDs or
+`/cause @N` for its original subject, even after switching agents. The
+timeline doesn't replay conversations. **Your old messages aren't shown
+again.** Where a turn has a recorded answer and its context is available,
+`/final @N` reads that answer. `/output @N` on a command or stored service
+answer uses that row's own source, not an unrelated command with the same
+number. A service request or ending isn't the stored answer: use its tool
+result. Check the heading to see which command or service you're reading.
+
+In `@3 … Command @635`, `@3` is the window message and `@635` is the
+durable command number. Use the numbers in `/changes` for `/restore`, not
+window numbers. If a number could be a different plain timeline message
+(even one the window has forgotten), the window refuses the restore. Open a
+fresh window and check `/changes` there. To use message references in that
+window, run `/timeline` there to get new numbers.
 
 For a check or failed landing, use its message number with `/cause @N`.
 For the output, type `/diagnostic on`, then `/output @N diagnostic`.
 An explicit artifact name selects this window's message even when a
-command has the same number. With just `/output @N`, the command wins.
+command has the same number. With just `/output @N`, a command takes
+priority over a check or landing.
 A check result points directly to its saved output. A landing looks up the
 failed or incomplete checks, including those of an earlier landing that
 blocked it. On a long history, use `/more` to continue the lookup; another
@@ -815,18 +844,20 @@ output; several matches give separate `/output @N diagnostic` choices. To select
 artifact, use `/output @N [diagnostic|events|stdout|stderr]`, for example
 `/output @N stderr`, even if another one is unavailable.
 
-`/timeline` uses the selected agent and a fixed durable ledger height. Its optional
-JSON accepts `agent_id` (a UUID or `"all"`), `from` and `until`; dates mean UTC midnight, timestamps
-require an RFC3339 offset, and the interval is `[from, until)`. Rows stay in ledger
-order, retain recorded context and turn links, and say `turn=none` where no turn
-was recorded. Context-only records inherit their agent from the context's recorded
-registration, never from the current selection. Records without either link stay
-unattributed and are excluded by an agent selection. Explicit `"agent_id":"all"`
-includes these owner-level records. `/more` continues the same query, including
-inside a multi-record commit; a new inspection query, or a mode
-change, discards it. Pages hold at most 32 rows and 128 KiB. A bounded
-scan may report progress and leave the rest for `/more`, without reporting a
-false end.
+`/timeline [details] [@N|JSON]` uses the agent selected when you type it,
+or the whole colony if none is selected. `@N` selects that message's agent,
+not just that event (the whole colony if there's no agent). The JSON fields
+are optional: `agent_id` (a UUID or `"all"`), `from` and `until`. Dates mean
+midnight UTC; timestamps require an RFC3339 offset. `from` is included and
+`until` is excluded. Context-only records use the agent registered for that
+context. `"agent_id":"all"` also includes owner events without an agent.
+
+`/more` continues the same selection where the read left off. A new query
+or a diagnostic mode change discards it. Each page (at most 32 rows and
+128 KiB) may scan the entire history up to the same fixed point, **even
+with filters**. Reading several pages of a long history can therefore take
+several full scans. If the window is still checking, type `/more` to continue;
+that isn't the beginning of the history.
 
 Ordinary rows preserve sealed validation evidence. Apart from owner notices
 and the explicit command output above, they omit local paths, free text and

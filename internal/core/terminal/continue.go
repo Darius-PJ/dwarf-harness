@@ -457,6 +457,14 @@ func (r *runner) listReason(agent uuid.UUID, v launcher.TaskListResult) (word, r
 	if v.TaskContextID != (uuid.UUID{}) {
 		t = r.title(lineIDs{agent: agent, context: v.TaskContextID})
 	}
+	dependency := ""
+	if v.Reason == "dependency_unlanded" || v.Reason == "dependency_stale" {
+		dependency = r.listSelector(lineIDs{agent: r.owners[v.RelatedContextID], context: v.RelatedContextID})
+	}
+	return listReasonText(v, a, t, dependency, r.messages.count+1)
+}
+
+func listReasonText(v launcher.TaskListResult, a, t, dependency string, n uint64) (word, reason, next string) {
 	c := a + "/" + t
 	resume := "/continue resume " + a
 	word = "stopped"
@@ -477,7 +485,7 @@ func (r *runner) listReason(agent uuid.UUID, v launcher.TaskListResult) (word, r
 		reason = t + map[string]string{"task_failed": " failed", "task_cancelled": " was cancelled", "assignment_changed": " is no longer assigned to " + a + " here"}[v.Reason]
 		next = resume + " goes on with the next task."
 	case "turn_failed":
-		reason, next = "its turn on "+t+" failed", fmt.Sprintf("See /cause @%d. If the turn hasn't ended, restart the host for recovery. Then %s.", r.messages.count+1, resume)
+		reason, next = "its turn on "+t+" failed", fmt.Sprintf("See /cause @%d. If the turn hasn't ended, restart the host for recovery. Then %s.", n, resume)
 	case "turn_cancelled":
 		word, reason, next = "paused", "you cancelled its turn on "+t, resume+" when it should go on."
 	case "no_progress":
@@ -501,7 +509,7 @@ func (r *runner) listReason(agent uuid.UUID, v launcher.TaskListResult) (word, r
 		item := listItem(v.Cause)
 		if item == "" {
 			reason = t + " could not start: a cause this window can't name"
-			next = fmt.Sprintf("See /cause @%d.", r.messages.count+1)
+			next = fmt.Sprintf("See /cause @%d.", n)
 		} else if v.Reason == "start_refused" {
 			reason, next = t+"'s turn was refused before it started ("+item+")", "Repair it, then "+resume+"."
 		} else {
@@ -512,12 +520,11 @@ func (r *runner) listReason(agent uuid.UUID, v launcher.TaskListResult) (word, r
 			}
 		}
 	case "dependency_unlanded", "dependency_stale":
-		d := r.listSelector(lineIDs{agent: r.owners[v.RelatedContextID], context: v.RelatedContextID})
 		word = "paused"
 		if v.Reason == "dependency_unlanded" {
-			reason, next = t+" depends on "+d+", whose change is not on main yet", "/land "+d+", wait for its result, then "+resume+"."
+			reason, next = t+" depends on "+dependency+", whose change is not on main yet", "/land "+dependency+", wait for its result, then "+resume+"."
 		} else {
-			reason, next = t+"'s working copy is older than "+d+"'s landed change and was not replaced", "Assign "+t+" to a fresh work context, then "+resume+"."
+			reason, next = t+"'s working copy is older than "+dependency+"'s landed change and was not replaced", "Assign "+t+" to a fresh work context, then "+resume+"."
 		}
 	default:
 		reason, next = "this build cannot read the continuing state", "Open the colony with a matching version of dwarf-harness."

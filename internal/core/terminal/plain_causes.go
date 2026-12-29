@@ -12,7 +12,7 @@ const (
 	folderAdvice = " /diagnostic on, then /storage shows where it is."
 )
 
-func commandRefusalText(agent, reason, dir string) string {
+func commandRefusalText(agent, reason, folder string) string {
 	switch reason {
 	case "command_busy":
 		return "Another command is running, and one runs at a time. Nothing ran; " + agent + " can try again."
@@ -23,9 +23,9 @@ func commandRefusalText(agent, reason, dir string) string {
 	case "command_input_bound":
 		return "The folder " + agent + " chose holds more than 4,096 files or 64 MiB, so it wasn't copied and nothing ran. " + agent + " can choose a subfolder."
 	case "command_storage_exposed":
-		return "Nothing ran: the colony's folder " + folderQuote(dir) + " can be read by other accounts or app packages, so a command could read it. Remove those permissions, or keep the colony under your profile."
+		return "Nothing ran: " + folder + " can be read by other accounts or app packages, so a command could read it. Remove those permissions, or keep the colony under your profile."
 	case "command_storage_location":
-		return "Nothing ran: the colony's folder " + folderQuote(dir) + " isn't on a local drive or is reached through a link, so its permissions can't be checked."
+		return "Nothing ran: " + folder + " isn't on a local drive or is reached through a link, so its permissions can't be checked."
 	case "command_unsupported":
 		return "Commands need Windows. Nothing ran."
 	case "command_failed":
@@ -95,17 +95,22 @@ func webText(agent string, c launcher.WebCause) string {
 
 func (r *runner) advice(m *message, code string) string {
 	command := "/service"
-	switch code {
-	case "credential_denied", "scoped_denied", "quota_exhausted", "rate_limited", "overloaded":
-		command = r.serviceCommand(m)
+	n := r.messages.count + 1
+	if m.timeline != "" {
+		command, n = "/outages", m.number
+	} else {
+		switch code {
+		case "credential_denied", "scoped_denied", "quota_exhausted", "rate_limited", "overloaded":
+			command = r.serviceCommand(m)
+		}
 	}
 	if code == "checks_failed" {
 		if m.output.Sequence == 0 {
 			return "A check failed. Fix the change or environment before running it again."
 		}
-		return "A check failed. Fix the change or environment; for output: " + r.outputCommand(r.messages.count+1) + "."
+		return "A check failed. Fix the change or environment; for output: " + r.outputCommand(n) + "."
 	}
-	return plainCause(code, command, r.messages.count+1, m.subject.Kind == "turn")
+	return plainCause(code, command, n, m.subject.Kind == "turn")
 }
 
 // Keep native diagnostics, open tokens and provider-supplied strings out of

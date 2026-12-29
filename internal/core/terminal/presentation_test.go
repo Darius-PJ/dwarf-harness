@@ -175,6 +175,68 @@ func TestPlainDeniedToolAndReference(t *testing.T) {
 			t.Fatalf("details lost the original target: %s", got)
 		}
 	}
+
+	// A fresh window has only the history just read. A paid call, a command
+	// and copied evidence in the same turn have different follow-up targets.
+	r, out, a, b = plainWindow()
+	r.connection.ctx = t.Context()
+	paid, landing, oldSession := uuid.NewV7(), uuid.NewV7(), uuid.NewV7()
+	rows := []launcher.TimelineRow{
+		{Kind: ledger.TypeRuntimePaidResult, Sequence: 101, AttemptID: paid, Status: "unknown", Purpose: "search", Facts: &launcher.TimelineFacts{Money: &launcher.TimelineMoney{Micros: "12345"}}},
+		{Kind: ledger.TypeRuntimeCommandEnded, Sequence: 94, SourceSequence: 76, ToolID: tool, Operation: "command.run", Status: "stopped", SessionID: oldSession, Join: "unavailable",
+			Command: &launcher.CommandNotice{ToolID: tool, Sequence: 76, Agent: "Scout", Workspace: "Notes", Containment: "appcontainer", LimitMS: 120000, Outcome: "stopped", Closure: "closed", Cleanup: "removed"}},
+		{Kind: ledger.TypePromotionFailed, Sequence: 65, Subrow: 1, SourceSequence: 44, RequestID: landing, ValidationID: uuid.NewV7(), AttemptID: uuid.NewV7(), CheckName: "unit", Status: "failed"},
+	}
+	for i := range rows {
+		rows[i].AgentID, rows[i].ContextID, rows[i].TurnID = a.agent, a.context, a.turn
+	}
+	rows[0].SessionID = oldSession
+	rows[0].Facts.Identity = &launcher.TimelineIdentity{AgentName: "Scout", ContextTitle: "Earlier title", Ordinal: 2}
+	r.connection.Inspector = inspectionPeer(t, func(req launcher.Request) any {
+		page := launcher.InspectionPage{QueryID: uuid.NewV7(), ThroughSequence: 101, Mode: "ordinary"}
+		switch q := req.Arguments.(type) {
+		case launcher.InspectTimeline:
+			page.Kind, page.View, page.Rows = "timeline", q.View, rows
+		case launcher.InspectCause:
+			if q.Kind != "paid" || q.ID != paid {
+				t.Errorf("selected the parent instead of the paid attempt: %+v", q)
+			}
+			page.Rows = []launcher.TimelineRow{{Kind: "cause", Sequence: 101, AttemptID: paid, Cause: &launcher.InspectionCause{Class: "refused", Code: "overloaded", Evidence: "recorded"}}}
+		case launcher.InspectOutput:
+			page.Kind = "output"
+			body := "wrong command"
+			switch {
+			case q.Artifact == "command" && q.Sequence == 76:
+				body = "sandbox output"
+			case q.Artifact == "diagnostic" && q.Sequence == 44:
+				body, page.Mode = "earlier check", "diagnostic"
+			}
+			page.Rows = []launcher.TimelineRow{{Kind: "output", Sequence: q.Sequence, Text: body, Output: &launcher.InspectionOutput{SourceSequence: q.Sequence, Artifact: q.Artifact, Availability: "available"}}}
+		default:
+			t.Error("unexpected inspection", req.Operation)
+			return nil
+		}
+		return page
+	})
+	inspectLine(t, r, "/timeline")
+	if got := out.String(); !strings.Contains(got, "Earlier title (2)") || !strings.Contains(got, "$0.012345") || !strings.Contains(got, "@76") || strings.Contains(got, paid.String()) {
+		t.Fatalf("lost the recorded name, hold or durable command: %s", got)
+	}
+	r.line("/context Builder/General work")
+	out.Reset()
+	r.line("/details @1")
+	r.line("/details @3")
+	got = out.String()
+	if !strings.Contains(got, paid.String()) || !strings.Contains(got, oldSession.String()) || strings.Contains(got, r.agents[a.agent].SessionID.String()) || strings.Contains(got, b.agent.String()) {
+		t.Fatalf("historical IDs replaced by current ones: %s", got)
+	}
+	out.Reset()
+	inspectLine(t, r, "/cause @1")
+	inspectLine(t, r, "/output @2")
+	inspectLine(t, r, "/output @3 diagnostic")
+	if got := out.String(); !strings.Contains(got, "sandbox output") || !strings.Contains(got, "earlier check") || strings.Contains(got, "wrong command") {
+		t.Fatalf("opened a colliding command or the landing instead of its check: %s", got)
+	}
 }
 
 func TestPlainIncompleteCost(t *testing.T) {

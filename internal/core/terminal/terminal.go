@@ -1023,7 +1023,7 @@ func (r *runner) line(line string) {
 	}
 	if len(fields) == 1 && strings.HasPrefix(fields[0], "@") && !strings.Contains(fields[0], "/") {
 		switch name {
-		case "/cause", "/timeline":
+		case "/cause":
 			r.inspectReference(name, fields)
 			return
 		case "/context":
@@ -2194,7 +2194,7 @@ func (r *runner) event(e session.Event) {
 		r.observeValidation(m, v, false)
 	case session.ValidationHookRefusal:
 		if r.cfg.Format == Plain {
-			r.report(m, "The automatic check "+quoteValue(v.HookID)+" couldn't start, so it didn't run. Review its definition and the check settings.")
+			r.report(m, hookRefusalText(quoteValue(v.HookID)))
 		} else {
 			r.logMessage(m, ids, "validation", fmt.Sprintf("hook=%s refused reason=%s; review the hook's check definition and validation settings", v.HookID, v.Reason))
 		}
@@ -2247,7 +2247,7 @@ func (r *runner) event(e session.Event) {
 				delete(r.listStarts, ids.agent)
 				r.report(m, fmt.Sprintf("%s started a turn on %s (turn %d of %d).", r.agentName(ids.agent), r.title(ids), change.TurnsStarted, change.Limits.MaxTurns))
 			} else {
-				r.report(m, "started")
+				r.report(m, turnStarted)
 			}
 			return
 		}

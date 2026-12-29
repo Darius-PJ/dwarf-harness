@@ -240,11 +240,19 @@ func (r *runner) paid(m message, v ledger.RuntimePaidResult) {
 	case "correction":
 		r.report(m, "Call costs changed; this turn's cost is incomplete here. See /spend.")
 	default:
-		r.report(m, "a model call's outcome is unknown, so its money stays reserved. See /spend.")
+		r.report(m, unknownPayment("a model call", "its money"))
 	}
 	if v.BoundViolation {
-		r.report(m, "A model call exceeded its money limit; more paid work is blocked. Check /spend before changing the block.")
+		r.report(m, overrunText("A model call", "is"))
 	}
+}
+
+func unknownPayment(call, amount string) string {
+	return call + "'s outcome is unknown, so " + amount + " stays reserved. See /spend."
+}
+
+func overrunText(call, when string) string {
+	return call + " exceeded its money limit; more paid work " + when + " blocked. Check /spend before changing the block."
 }
 
 func reasonText(reason string, n uint64) (string, string) {
@@ -272,6 +280,8 @@ func reasonText(reason string, n uint64) (string, string) {
 	}
 }
 
+const turnStarted = "started"
+
 func (r *runner) ending(t *turnState) {
 	d := &t.display
 	m := turnMessage(t.ids)
@@ -286,28 +296,32 @@ func (r *runner) ending(t *turnState) {
 	if len(d.displayed) != 0 {
 		clause = "the live text isn't a recorded answer"
 	}
-	switch d.result.Outcome {
+	r.report(m, endingText(d.result.Outcome, d.result.Reason, clause, metrics, complete, d.holdShown, r.messages.count+1))
+	d.displayed = nil
+}
+
+func endingText(outcome, reason, clause, metrics string, complete, holdShown bool, n uint64) string {
+	switch outcome {
 	case "yielded":
-		r.report(m, yieldText(d.result.Reason))
+		return yieldText(reason)
 	case "finished":
 		prefix := "finished; "
 		if complete {
 			prefix = "finished in "
 		}
-		r.report(m, prefix+metrics)
+		return prefix + metrics
 	case "cancelled":
-		r.report(m, "cancelled; "+clause+" ("+metrics+"). Start new work only if still wanted.")
+		return "cancelled; " + clause + " (" + metrics + "). Start new work only if still wanted."
 	case "interrupted":
-		r.report(m, "cut off; can't resume; "+clause+" ("+metrics+"). Send that work again if still wanted.")
+		return "cut off; can't resume; " + clause + " (" + metrics + "). Send that work again if still wanted."
 	default:
-		reason, next := reasonText(d.result.Reason, r.messages.count+1)
-		text := "FAILED: " + reason + "; " + clause + " (" + metrics + ")."
-		if d.result.Reason != "unresolved_result" || !d.holdShown {
+		why, next := reasonText(reason, n)
+		text := "FAILED: " + why + "; " + clause + " (" + metrics + ")."
+		if reason != "unresolved_result" || !holdShown {
 			text += "\n" + next
 		}
-		r.report(m, text)
+		return text
 	}
-	d.displayed = nil
 }
 
 func (r *runner) historical(ids lineIDs, last *session.SnapshotTurn, opening bool) {
@@ -432,12 +446,12 @@ func (r *runner) plainTurn(ids lineIDs, v session.TurnView, source turnRead) {
 	r.report(m, prefix+state)
 }
 
-func toolWords(v ledger.RuntimeToolStarted) (past, action string) {
+func toolWords(operation string, target *ledger.Resource) (past, action string) {
 	path := "a file (name unavailable)"
-	if v.Target != nil && v.Target.PathPrefix != "" {
-		path = quoteValue(v.Target.PathPrefix)
+	if target != nil && target.PathPrefix != "" {
+		path = quoteValue(target.PathPrefix)
 	}
-	switch v.Operation {
+	switch operation {
 	case "service.read", "service.change":
 		return "called a service", "call a service"
 	case "service.inspect":
@@ -449,7 +463,7 @@ func toolWords(v ledger.RuntimeToolStarted) (past, action string) {
 	case "file.read":
 		return "read " + path, "read " + path
 	case "file.search":
-		if v.Target != nil && v.Target.PathPrefix == "" {
+		if target != nil && target.PathPrefix == "" {
 			path = "the workspace root"
 		}
 		return "searched files under " + path, "search files under " + path
@@ -460,7 +474,7 @@ func toolWords(v ledger.RuntimeToolStarted) (past, action string) {
 	case "checks.run":
 		return "checks finished", "run checks"
 	case "context.inspect", "turn.inspect", "task.inspect":
-		kind, _, _ := strings.Cut(v.Operation, ".")
+		kind, _, _ := strings.Cut(operation, ".")
 		return "read the " + kind + " status", "read the " + kind + " status"
 	case "task.create":
 		return "created a task", "create a task"
@@ -522,13 +536,17 @@ func (r *runner) flushTools(t *turnState) {
 			delete(t.display.tools, id)
 			continue
 		}
-		_, action := toolWords(start)
-		if action == "" {
-			action = "use a tool"
-		}
-		r.report(toolMessage(message{ids: t.ids}, start, id), fmt.Sprintf("Started to %s; the result is unknown. Check /cause @%d before sending that work again.", action, r.messages.count+1))
+		r.report(toolMessage(message{ids: t.ids}, start, id), unknownToolText(start.Operation, start.Target, r.messages.count+1))
 		delete(t.display.tools, id)
 	}
+}
+
+func unknownToolText(operation string, target *ledger.Resource, n uint64) string {
+	_, action := toolWords(operation, target)
+	if action == "" {
+		action = "use a tool"
+	}
+	return fmt.Sprintf("Started to %s; the result is unknown. Check /cause @%d before sending that work again.", action, n)
 }
 
 func (r *runner) finishTool(ids lineIDs, id uuid.UUID) displayTool {
@@ -584,6 +602,10 @@ func (r *runner) showCommand(m message, row launcher.TimelineRow) {
 }
 
 func commandText(v launcher.CommandNotice) string {
+	return commandSentence(v, false)
+}
+
+func commandSentence(v launcher.CommandNotice, historical bool) string {
 	agent, where, cmd := escape(v.Agent), escape(v.Workspace), escape(v.Command)
 	if where == "" {
 		where = "(name unavailable)"
@@ -599,18 +621,39 @@ func commandText(v launcher.CommandNotice) string {
 	}
 	label := fmt.Sprintf("Command @%d", v.Sequence)
 	seconds := strconv.FormatFloat(float64(v.LimitMS)/1000, 'f', -1, 64)
-	if v.Reason == "host_lost" {
-		return commandRecoveryText(session.CommandRecovery{Sequence: v.Sequence, Agent: v.Agent, Directory: v.Directory,
-			Closure: v.Closure, Cleanup: v.Cleanup, Interrupted: true, Project: v.Project, Applied: v.Applied, Unknown: v.Unknown}, true)
-	}
+	const missingFiles = " The file results are unavailable; check what changed before trying again."
 	var text string
 	switch {
+	case v.Reason == "host_lost":
+		recovery := session.CommandRecovery{Sequence: v.Sequence, Agent: v.Agent, Directory: v.Directory,
+			Closure: v.Closure, Cleanup: v.Cleanup, Interrupted: true, Project: v.Project, Applied: v.Applied, Unknown: v.Unknown}
+		if !historical {
+			return commandRecoveryText(recovery, true)
+		}
+		missing := ""
+		if !v.HasResults {
+			missing = missingFiles
+		}
+		text = recoveredCommand(recovery, true, "", missing)
 	case v.Closure == "unconfirmed" || v.Reason == "command_unconfirmed":
-		text = fmt.Sprintf("It is unknown whether every process of command @%d ended. No files were returned; its working copy is kept at %s. Restart dwarf-harness; each start checks again.", v.Sequence, folderQuote(v.Directory))
+		if historical {
+			text = fmt.Sprintf("It wasn't confirmed that every process of command @%d ended. Its working copy was kept. Each start checks again.", v.Sequence)
+		} else {
+			text = fmt.Sprintf("It is unknown whether every process of command @%d ended. No files were returned; its working copy is kept at %s. Restart dwarf-harness; each start checks again.", v.Sequence, folderQuote(v.Directory))
+		}
+	case v.Outcome == "" && historical:
+		text = fmt.Sprintf("%s was requested in %s, without network: %s (limit %s s).", label, where, cmd, seconds)
 	case v.Outcome == "":
 		text = fmt.Sprintf("%s started in %s, without network: %s (limit %s s).", label, where, cmd, seconds)
 	case v.Outcome == "not_started":
-		text = commandRefusalText(agent, v.Reason, v.Directory)
+		folder := "the colony's folder"
+		if !historical {
+			folder += " " + folderQuote(v.Directory)
+		}
+		text = commandRefusalText(agent, v.Reason, folder)
+		if historical && v.Sequence != 0 {
+			text = label + ": " + text
+		}
 	case v.Outcome == "stopped":
 		reason := "the sandbox failed"
 		switch v.Reason {
@@ -635,6 +678,15 @@ func commandText(v launcher.CommandNotice) string {
 			text += ". It changed more than 512 files or 16 MiB, or left more than 8,192 files, so none were returned."
 		case v.Reason == "command_collect_failed":
 			text += ", but its files couldn't be read back in time or completely, so none were returned."
+		case historical && !v.HasResults:
+			text += "."
+			if v.Closure == "closed" {
+				text += " Every process ended."
+			}
+			if v.NotReturned != 0 {
+				text += " Not returned: " + quantity(int64(v.NotReturned), "file", "files") + "."
+			}
+			text += missingFiles
 		case v.Applied == 0 && v.NotReturned == 0 && v.Unknown == 0 && !v.ReturnStopped:
 			text += ". No files changed."
 		default:
@@ -654,10 +706,15 @@ func commandText(v launcher.CommandNotice) string {
 	default:
 		text = label + " has no confirmed result."
 	}
-	if v.Outcome == "exited" && v.Withheld {
+	if v.Withheld && (historical || v.Outcome == "exited") {
 		text += " The result was withheld from " + agent + " because its rights or the turn changed meanwhile. What was already done stays done."
 	}
-	if v.Cleanup == "pending" {
+	if v.Reason == "host_lost" {
+		return text // Recovery already reported its own cleanup decision.
+	}
+	if historical && v.Cleanup == "pending" {
+		text += "\n" + label + " ended, but its working copy couldn't be removed then. Each start checks again."
+	} else if v.Cleanup == "pending" {
 		text += "\n" + label + " ended, but its working copy at " + folderQuote(v.Directory) + " couldn't be removed yet. The next start tries again."
 	}
 	return text
@@ -843,14 +900,18 @@ func (r *runner) toolResult(m message, v ledger.RuntimeToolResult) {
 	m = toolMessage(m, start, v.ToolID)
 	m.sequence("started", uint64(v.StartedSequence))
 	m.sequence("receipt", uint64(v.EffectReceiptSequence))
-	past, action := toolWords(start)
-	n := r.messages.count + 1
+	text := r.toolResultText(&m, start.Operation, v.Outcome, start.Target, tool.webSite, r.names[m.ids.agent], v.EffectReceiptSequence != 0, r.messages.count+1)
+	r.report(m, text)
+}
+
+func (r *runner) toolResultText(m *message, operation, outcome string, target *ledger.Resource, site, name string, receipt bool, n uint64) string {
+	past, action := toolWords(operation, target)
 	if action == "" {
 		var text string
-		switch start.Operation {
+		switch operation {
 		case "unrecognized":
 			command := "/tools"
-			if name := r.names[m.ids.agent]; name != "" {
+			if name != "" {
 				command += " " + escape(name)
 			}
 			text = "A tool call was refused before it ran: the agent asked for a tool that doesn't exist, doesn't hold the right for it, or named something its rights don't cover. Nothing was done. " + command + " shows its rights."
@@ -858,35 +919,32 @@ func (r *runner) toolResult(m message, v ledger.RuntimeToolResult) {
 			text = "A tool call wasn't valid, so nothing was done; the agent was told what to correct."
 		default:
 			text = "A tool returned a result without its operation details; its effect is unknown."
-			if v.Outcome == "denied" || v.Outcome == "invalid_argument" {
+			if outcome == "denied" || outcome == "invalid_argument" {
 				text = "A tool was refused; its operation details are missing."
 			}
 		}
-		r.report(m, fmt.Sprintf("%s See /cause @%d.", text, n))
-		return
+		return fmt.Sprintf("%s See /cause @%d.", text, n)
 	}
-	if v.Outcome == "ok" {
-		if start.Operation == "web.read" && tool.webSite != "" {
-			past = "read a page of " + escape(tool.webSite)
+	if outcome == "ok" {
+		if operation == "web.read" && site != "" {
+			past = "read a page of " + escape(site)
 		}
-		r.report(m, past)
-		return
+		return past
 	}
 	text := "couldn't " + action
-	if v.Outcome == "denied" && v.EffectReceiptSequence != 0 {
-		r.report(m, fmt.Sprintf("%s: it was refused after it started. It may already have run; anything it changed stays changed. See /cause @%d.", text, n))
-		return
+	if outcome == "denied" && receipt {
+		return fmt.Sprintf("%s: it was refused after it started. It may already have run; anything it changed stays changed. See /cause @%d.", text, n)
 	}
-	if start.Operation == "checks.run" {
+	if operation == "checks.run" {
 		text = "checks didn't finish"
 	}
-	switch v.Outcome {
+	switch outcome {
 	case "denied":
 		text += ": not permitted; nothing was done."
 	case "invalid_argument":
 		text += ": the agent's request wasn't valid; nothing was done."
 	case "busy":
-		if start.Operation == "web.search" {
+		if operation == "web.search" {
 			text = searchBusy
 		} else {
 			text += ": something else was using it."
@@ -900,11 +958,11 @@ func (r *runner) toolResult(m message, v ledger.RuntimeToolResult) {
 	case "unknown_effect":
 		text += fmt.Sprintf("; whether it took effect is unknown. Check /cause @%d before sending that work again.", n)
 	default:
-		if _, ok := hostCauses[v.Outcome]; ok {
-			text += ": " + r.advice(&m, v.Outcome)
+		if _, ok := hostCauses[outcome]; ok {
+			text += ": " + r.advice(m, outcome)
 		} else {
 			text += fmt.Sprintf(". See /cause @%d.", n)
 		}
 	}
-	r.report(m, text)
+	return text
 }

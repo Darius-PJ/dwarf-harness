@@ -24,6 +24,10 @@ func (r *runner) commandRecovery(reports []launcher.CommandRecovery) {
 }
 
 func commandRecoveryText(r session.CommandRecovery, historical bool) string {
+	return recoveredCommand(r, historical, " at "+folderQuote(r.Directory), "")
+}
+
+func recoveredCommand(r session.CommandRecovery, historical bool, location, missingFiles string) string {
 	line := fmt.Sprintf("Command @%d (%s)", r.Sequence, escape(r.Agent))
 	if r.Interrupted {
 		line += " was cut off when the host stopped."
@@ -32,17 +36,20 @@ func commandRecoveryText(r session.CommandRecovery, historical bool) string {
 	}
 	switch {
 	case historical && r.Closure == "unconfirmed":
-		line += " At recovery, the host couldn't confirm that its processes had ended. It kept the working copy at " + folderQuote(r.Directory) + "."
+		line += " At recovery, the host couldn't confirm that its processes had ended. It kept the working copy" + location + "."
 	case r.Closure == "unconfirmed":
-		line += " This start couldn't confirm that its processes ended; its working copy is kept at " + folderQuote(r.Directory) + " and checked again at the next start."
+		line += " This start couldn't confirm that its processes ended; its working copy is kept" + location + " and checked again at the next start."
 	case historical && r.Cleanup == "pending":
-		line += " Every process had ended, but the host couldn't remove the working copy at " + folderQuote(r.Directory) + " during recovery."
+		line += " Every process had ended, but the host couldn't remove the working copy" + location + " during recovery."
 	case r.Cleanup == "pending":
-		line += " Every process has ended, but its working copy at " + folderQuote(r.Directory) + " couldn't be removed yet. The next start tries again."
+		line += " Every process has ended, but its working copy" + location + " couldn't be removed yet. The next start tries again."
 	case historical:
 		line += " Every process had ended and the working copy was removed."
 	default:
 		line += " Every process has ended and its working copy is removed."
+	}
+	if missingFiles != "" {
+		return line + missingFiles
 	}
 	if r.Interrupted && (r.Closure != "unconfirmed" || r.Applied+r.Unknown != 0) {
 		count := quantity(int64(r.Applied), "file", "files")

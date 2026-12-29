@@ -187,7 +187,27 @@ func causeFields(row launcher.TimelineRow) string {
 }
 
 func (r *runner) inspectionLine(name, rest string) {
+	view := ""
+	if name == "/timeline" {
+		fields := strings.Fields(rest)
+		if r.cfg.Format == Plain {
+			view = "plain"
+			if len(fields) > 0 && fields[0] == "details" {
+				view = "details"
+				rest = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rest), "details"))
+				fields = fields[1:]
+			}
+		}
+		if len(fields) == 1 && strings.HasPrefix(fields[0], "@") && !strings.Contains(fields[0], "/") {
+			r.timelineReference(fields[0], view)
+			return
+		}
+	}
 	if r.connection.Inspector == nil {
+		if view != "" {
+			r.timelineLine(timelineUnsupported)
+			return
+		}
 		r.cause(lineIDs{}, "inspection_unsupported_host", "")
 		return
 	}
@@ -203,9 +223,14 @@ func (r *runner) inspectionLine(name, rest string) {
 	case "/timeline":
 		selection, err := parseTimeline(rest, r.selected.agent)
 		if err != nil {
-			r.cause(lineIDs{}, "inspection_invalid_selection", "")
+			if view != "" {
+				r.timelineLine(timelineSyntax)
+			} else {
+				r.cause(lineIDs{}, "inspection_invalid_selection", "")
+			}
 			return
 		}
+		selection.View = view
 		command.selection = selection
 	case "/spend":
 		selection, err := parseTimeline(rest, uuid.UUID{})
@@ -314,9 +339,9 @@ func (r *runner) inspect(j *job) (inspectionReply, error) {
 		cursor = inspectionCursor{}
 	}
 	r.inspectionQuery = inspectionCursor{}
-	reply := inspectionReply{origin: q.origin}
+	reply := inspectionReply{origin: q.origin, view: q.selection.View}
 	if q.kind == "/more" {
-		reply.origin = cursor.origin
+		reply.origin, reply.view = cursor.origin, cursor.view
 	}
 	inspector, ctx := j.connection.Inspector, j.connection.ctx
 	if inspector == nil {
@@ -328,7 +353,9 @@ func (r *runner) inspect(j *job) (inspectionReply, error) {
 			m.id("query_id", cursor.id)
 		}
 		r.post(j.connection, func() {
-			if r.cfg.Format == Plain {
+			if reply.view != "" {
+				r.timelineLine("Reading verified history; no work is starting.")
+			} else if r.cfg.Format == Plain {
 				r.report(m, "Reading verified history; no work is starting.")
 			} else {
 				r.queryLine(m, "inspection", "scanning verified history")
@@ -387,6 +414,8 @@ func (r *runner) inspect(j *job) (inspectionReply, error) {
 		status, err := inspector.Diagnostic(ctx, q.enabled)
 		if q.enabled == nil || err != nil || status.Enabled == r.inspectionDiagnostic {
 			r.inspectionQuery = cursor
+		} else {
+			r.inspectionQuery.view = cursor.view // /more can explain the lost view
 		}
 		if err == nil {
 			r.inspectionDiagnostic = status.Enabled
@@ -397,6 +426,9 @@ func (r *runner) inspect(j *job) (inspectionReply, error) {
 	}
 	if err != nil {
 		return reply, err
+	}
+	if reply.view != "" && (page.View != reply.view || page.Kind != "timeline") {
+		return reply, inspectionFailure("inspection_unsupported_host")
 	}
 	if lookup := cursor.lookup; lookup != nil {
 		lookup.collect(page, reply.origin)
@@ -417,7 +449,7 @@ func (r *runner) inspect(j *job) (inspectionReply, error) {
 		}
 	}
 	if page.Next {
-		r.inspectionQuery = inspectionCursor{id: page.QueryID, origin: reply.origin, lookup: cursor.lookup}
+		r.inspectionQuery = inspectionCursor{id: page.QueryID, origin: reply.origin, lookup: cursor.lookup, view: reply.view}
 	}
 	if reply.data == nil {
 		reply.data = page
@@ -431,7 +463,7 @@ func (r *runner) inspectionResult(reply inspectionReply, err error) {
 	if !reply.keepLine {
 		r.finishOutput()
 	}
-	if reply.cache {
+	if reply.cache && m.timeline == "" {
 		if _, ok := r.messages.lookup(m.number); ok {
 			slot := &r.messages.recent[m.number%uint64(len(r.messages.recent))]
 			slot.output.Sequence = m.output.Sequence
@@ -442,6 +474,10 @@ func (r *runner) inspectionResult(reply inspectionReply, err error) {
 		var cause interface{ InspectionCause() string }
 		if errors.As(err, &cause) && inspectionCauses[cause.InspectionCause()].Next != "" {
 			code = cause.InspectionCause()
+		}
+		if reply.view != "" {
+			r.timelineLine(r.timelineFailure(code))
+			return
 		}
 		if m.output.Artifact == "service" && code == "inspection_output_not_recorded" {
 			r.servicesNotice(m, "cause="+code, "There is no stored service answer to show.")
@@ -500,6 +536,10 @@ func (r *runner) inspectionResult(reply inspectionReply, err error) {
 		}
 		r.say(lineIDs{}, "diagnostic", mode+"; private to this connection")
 	case launcher.InspectionPage:
+		if p.View != "" && r.cfg.Format == Plain {
+			r.timelinePage(p)
+			return
+		}
 		for _, row := range p.Rows {
 			r.inspectionRow(row, p, m)
 		}
@@ -680,15 +720,24 @@ func (r *runner) inspectHelp() {
 	if r.cfg.Format == Plain {
 		output = "Bare /output uses the latest output selector from an inspection row"
 		r.window("Bare /cause repeats the last refusal or cause shown here. For a check or landing, use /output @N diagnostic.")
-		r.window("/cause @N | /timeline @N | /output @N [diagnostic|events|stdout|stderr]")
+		help(`/timeline [details] [@N|JSON] | /more | /diagnostic on|off|status`)
+		help(`Newest events first, with UTC times and names as recorded. Use details for technical rows, including bookkeeping, not to turn on diagnostics. /details on doesn't change a timeline.`)
+		help(`/timeline uses the agent selected when you type it, or the whole colony if none. @N selects a message's agent or, if unbound, the whole colony. For example: /timeline details @3`)
+		help(`/timeline {"agent_id":"all","from":"2026-01-01","until":"2026-02-01"} includes owner events. Any field can be omitted. Use an agent UUID instead of all for one agent. Dates start at midnight UTC or use RFC3339 with an offset; from is included, until isn't.`)
+		help(`Each page can scan the entire history as of the first read, even with filters. Long histories can take time. Use /more to continue checking or get older events.`)
+		help(`Use the first @N on a row with /details @N or /cause @N. /final @N reads a recorded answer for an available turn. Your old message text isn't shown again.`)
+		help(`/output @N follows a timeline command or stored service answer. Otherwise a command with that number takes priority over a check or landing. For checks use /diagnostic on, then /output @N diagnostic (or events, stdout or stderr).`)
+		help(`/restore takes the change or command number from /changes, not a message number. If they conflict, use /changes in a fresh window.`)
 		r.window("For a landing, /output @N diagnostic looks up failed checks. Type /more if the search isn't finished. Another inspection command replaces the search.")
 	} else {
 		help = func(text string) { r.say(lineIDs{}, "inspection", text) }
+		help(`/timeline [{"agent_id":"UUID|all","from":"TIME","until":"TIME"}] | /more | /diagnostic on|off|status`)
+		help("bare /timeline selects the current agent, or all agents when none is selected; agent_id=all also includes owner-level records; dates are UTC YYYY-MM-DD or RFC3339 with an offset; range is [from,until), order is ledger sequence")
 	}
-	help(`/timeline [{"agent_id":"UUID|all","from":"TIME","until":"TIME"}] | /more | /diagnostic on|off|status`)
-	help("bare /timeline selects the current agent, or all agents when none is selected; agent_id=all also includes owner-level records; dates are UTC YYYY-MM-DD or RFC3339 with an offset; range is [from,until), order is ledger sequence")
 	help("pages are fixed-height, at most 32 rows and 128 KiB; scans continue automatically up to 256 times, then /more continues; reads change no colony state")
-	help("/output @N shows command @N's untrusted output first, otherwise this window's check or landing. Add diagnostic, events, stdout or stderr to select the window reference only.")
+	if r.cfg.Format == Log {
+		help("/output @N shows command @N's untrusted output first, otherwise this window's check or landing. Add diagnostic, events, stdout or stderr to select the window reference only.")
+	}
 	help("ordinary pages withhold local paths and check output text; /diagnostic on is connection-local and resets on reconnect; a mode change discards the query")
 	help(output + `; /output {"sequence":N,"artifact":"diagnostic|events|stderr|stdout","offset":N}; /more reads the next 16 KiB page`)
 	help(`/export {"selector":{"kind":"agent","agent_id":"UUID","from":"TIME","until":"TIME"},"out":"NEW_FILE"}; or selector {"kind":"turn|task|landing","id":"UUID"}; optional bodies [{"source_sequence":N,"artifact":"events|stdout|stderr"}]`)

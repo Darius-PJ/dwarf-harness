@@ -78,6 +78,18 @@ func (r *runner) folderLine(name string, fields []string) {
 		r.folderMessage(message{}, "outcome=invalid", "Use /changes [Agent|@N] [before @M], /changes clear or /restore @N. Nothing was sent.")
 		return
 	}
+	if restore, ok := command.Arguments.(launcher.FolderRestore); ok {
+		n := uint64(restore.IntentSequence)
+		b := &r.messages
+		// An evicted number inside the span might be a timeline row. Never
+		// silently interpret it as an unrelated durable change.
+		if b.firstTimeline != 0 && b.firstTimeline <= n && n <= b.lastTimeline {
+			if m, found := b.lookup(n); !found || m.timeline == "plain" && m.restore != n {
+				r.window(fmt.Sprintf(`@%d is a message in this window, not a change. To put something back, use the number in "/changes".`, n))
+				return
+			}
+		}
+	}
 	j := job{command: command}
 	if j.mutation() {
 		changing := func(j job) bool { return j.folder() && j.mutation() }

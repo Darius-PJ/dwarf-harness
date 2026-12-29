@@ -175,7 +175,7 @@ func (r *runner) help() {
   /changes [Agent] [before @N]   list the latest 20 folder changes
   /changes @N [before @M]   files changed by command @N
   /restore @N   put back one change or a command's files
-  /output @N   see what command @N printed
+  /output @N   read command output or a stored service answer
   /changes clear         drop all kept copies without changing your files
   /continue on Agent 8 30m $2.50   work through assigned tasks within all three limits
   /continue off Agent    finish this turn only; /continue stop Agent cancels it
@@ -184,8 +184,10 @@ func (r *runner) help() {
   /service Agent         whether an agent's model service is available
   /outages               current provider outages
   /spend                 money spent and money still reserved
-  /details               IDs behind the last message; /details on shows them for every message
-  /timeline /cause /output /tasks /storage /export   history and saved output; see /help inspect
+  /details [@N]          IDs for a message; /details on adds IDs outside the timeline
+  /timeline [details] [@N|JSON]   recent events, newest first; /more goes back further
+  /timeline {"from":"2026-01-01","until":"2026-02-01"}   January in UTC for the selected agent
+  /cause /output /tasks /storage /export   history and saved output; see /help inspect
   /send JSON             send a raw command
   /reconnect             connect again after the connection is lost
   /shutdown              stop the host; running work is stopped
@@ -221,15 +223,12 @@ func (r *runner) eligibility(ids lineIDs, v *session.EligibilityView, changed bo
 	m := message{ids: ids, record: v.ThroughSequence}
 	m.id("operation_id", v.OperationID)
 	m.sequence("eligibility_version", uint64(v.Version))
+	text := eligibilityText(v.State)
 	if v.State == "eligible" {
 		if changed {
-			r.report(m, "The hold on new work was released.")
+			r.report(m, text)
 		}
 		return
-	}
-	text := "New work is held."
-	if v.State == "first_action_required" {
-		text = "Only your first action can start. Other work is on hold."
 	}
 	if first := v.FirstAction; first != nil {
 		m.id("action_id", first.Declaration.ActionID)
@@ -271,6 +270,17 @@ func (r *runner) eligibility(ids lineIDs, v *session.EligibilityView, changed bo
 		}
 	}
 	r.report(m, text+"\n"+holdAdvice)
+}
+
+func eligibilityText(state string) string {
+	switch state {
+	case "eligible":
+		return "The hold on new work was released."
+	case "first_action_required":
+		return "Only your first action can start. Other work is on hold."
+	default:
+		return "New work is held."
+	}
 }
 
 func (r *runner) serviceRecovery(v session.ServiceRecovery) {
@@ -319,14 +329,22 @@ func (r *runner) serviceProblem(m message, spec ledger.ServiceCauseSpec, phase s
 		return
 	}
 	command := r.serviceCommand(&m)
+	r.report(m, serviceProblemText(spec.Code, spec.Provider, phase, command, r.messages.count+1))
+}
+
+func serviceCauseText(code, provider, command string, n uint64) string {
+	cause := plainCause(code, command, n, false)
+	if provider != "" {
+		cause = strings.Replace(cause, "The provider", providerName(provider), 1)
+	}
+	return cause
+}
+
+func serviceProblemText(code, provider, phase, command string, n uint64) string {
 	if phase == "ended" {
-		r.report(m, "This outage ended; work wasn't resent. Check "+command+" before sending that work again.")
-		return
+		return "This outage ended; work wasn't resent. Check " + command + " before sending that work again."
 	}
-	cause := plainCause(spec.Code, command, r.messages.count+1, false)
-	if spec.Provider != "" {
-		cause = strings.Replace(cause, "The provider", providerName(spec.Provider), 1)
-	}
+	cause := serviceCauseText(code, provider, command, n)
 	prefix := "Service is unavailable: "
 	switch phase {
 	case "pending":
@@ -336,13 +354,13 @@ func (r *runner) serviceProblem(m message, spec ledger.ServiceCauseSpec, phase s
 	case "join":
 		prefix = "This outage affects this agent: "
 	}
-	if phase == "pending" && spec.Code != "unreachable" && !strings.Contains(cause, command) {
+	if phase == "pending" && code != "unreachable" && !strings.Contains(cause, command) {
 		cause += " See " + command + " before new work."
 	}
-	if phase != "pending" && spec.Code != "unreachable" {
+	if phase != "pending" && code != "unreachable" {
 		cause += " Work wasn't resent."
 	}
-	r.report(m, prefix+cause)
+	return prefix + cause
 }
 
 // The outage notice and the affected agent's service update can arrive in

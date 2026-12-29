@@ -78,6 +78,16 @@
 // report's binding, /timeline its agent (or all if absent), /cause its
 // subject. /status, /final and /cancel require that the report
 // be about the turn itself, not just one of its tools or calls.
+// In Plain, /timeline [details] [@N|JSON] shows recent events newest first.
+// Each event gets a window number and retains only its recorded coordinates.
+// Automatic details never expand a timeline. The details flag includes
+// bookkeeping and technical fields, not diagnostic authorization. Each page
+// may scan through the original fixed height again, even with dates or an
+// agent filter. /more continues the scan or goes back to older events.
+// A command or service reference reads its bound output, never a different
+// command with the same number. /restore still uses durable change numbers;
+// a conflicting plain history number cannot submit a restore. Log retains
+// the original ascending timeline and grammar.
 // /output @N [diagnostic|events|stdout|stderr] reads the check's finish
 // record. For a landing, the command worker first reads its failed attempts
 // with Cause, using the failed request when one is supplied. /more continues
