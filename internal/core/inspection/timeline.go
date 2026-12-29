@@ -750,6 +750,9 @@ func (q *Query) project(record ledger.Record) ([]launcher.TimelineRow, error) {
 		return nil, err
 	}
 	if sealed {
+		if q.recent != nil {
+			q.recent.sealedSequence = row.Sequence
+		}
 		coarse := q.visibility(row, true)
 		if coarse.Visibility == "sealed" {
 			return []launcher.TimelineRow{coarse}, nil
@@ -759,6 +762,9 @@ func (q *Query) project(record ledger.Record) ([]launcher.TimelineRow, error) {
 	for i := range rows {
 		rows[i].Subrow = int64(i)
 		rows[i] = q.visibility(rows[i], sealed)
+		if q.recent != nil && sealed && rows[i].Visibility == "sealed" {
+			return []launcher.TimelineRow{sealedRow(row, rows[i].Withheld)}, nil
+		}
 	}
 	return rows, nil
 }

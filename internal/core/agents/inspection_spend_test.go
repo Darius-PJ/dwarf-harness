@@ -121,6 +121,48 @@ func TestInspectionSpendSavedMoney(t *testing.T) {
 	if f.store.Durable() != before || !sameProjectionState(baseline, f.service.p) {
 		t.Fatal("inspection changed colony state")
 	}
+
+	// A new admission clears the condition, not the earlier observation.
+	paid := newPaidFixture(t)
+	now := paid.service.p.reviewFloor + int64(time.Hour)
+	refusal := serviceMoneyRefusal(t, paid, now)
+	serviceRecord(t, paid.service, refusal)
+	serviceRecord(t, paid.service, serviceAdmissionClear(t, paid, refusal.CauseID, now+1))
+	history, err := inspection.NewTimeline(paid.store, launcher.InspectTimeline{View: "plain", AgentID: paid.origin.AgentID}, false,
+		func(inspection.ContentClass, []byte) inspection.VetoResult { return inspection.Clean })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer history.Close()
+	var observed []string
+	for {
+		page, err := history.Next(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range page.Rows {
+			if r.Kind != ledger.TypeRuntimeServiceObserved {
+				continue
+			}
+			if r.Status == "demand_withdrawn" {
+				if r.SessionID != (uuid.UUID{}) || r.ContextID != (uuid.UUID{}) || r.TurnID != (uuid.UUID{}) {
+					t.Fatalf("invented withdrawal origin: %+v", r)
+				}
+			} else if r.SessionID != paid.origin.SessionID || r.ContextID != paid.origin.ContextID || r.TurnID != paid.turn {
+				t.Fatalf("lost observation origin: %+v", r)
+			}
+			if r.Facts == nil || r.Facts.Service == nil || r.Facts.Service.Cause != "owner_money_exhausted" {
+				t.Fatalf("lost underlying cause: %+v", r)
+			}
+			observed = append(observed, r.Status+":"+r.Reason)
+		}
+		if !page.Next {
+			break
+		}
+	}
+	if !slices.Equal(observed, []string{"demand_withdrawn:budget_available", "cause_clear:budget_available", "money_refusal:money_exhausted"}) {
+		t.Fatalf("money observations: %v", observed)
+	}
 }
 
 func TestInspectionSpendCorrectionFailureAndConservativeHold(t *testing.T) {

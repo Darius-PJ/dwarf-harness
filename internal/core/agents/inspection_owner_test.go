@@ -20,6 +20,7 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/internal/core/credentials"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/inspection"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/ledgerstore"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/terminal"
 )
 
@@ -217,6 +218,30 @@ func TestInspectionSourceBoundObject(t *testing.T) {
 	}
 	if data, err = f.service.ReadInspectionObject(context.Background(), source, "argument"); err == nil || len(data) != 0 {
 		t.Fatal("result source selected a different artifact")
+	}
+
+	// The native ending stands even if the command text and manifest
+	// results have disappeared from the private object store.
+	missing := ledger.ObjectRef{SHA256: ledger.Digest(sha256.Sum256([]byte("missing"))), Bytes: 7}
+	end := source
+	end.Type, end.TurnID, end.OperationID = ledger.TypeRuntimeCommandEnded, uuid.NewV7(), uuid.NewV7()
+	evidence := inspection.TimelineEvidence{
+		Start:   ledger.RuntimeToolStarted{ToolID: result.ToolID, ParentTurnID: end.TurnID, Operation: "command.run", RequestObject: missing},
+		Command: &ledger.CommandRunArguments{Containment: "appcontainer", Limits: ledger.CommandLimits{WallMS: 1000}},
+		End:     &ledger.CommandEndArguments{RequestSequence: 2, Outcome: "exited", ExitCode: new(int64(4)), Closure: "closed", Cleanup: "pending", Results: &missing},
+		Agent:   "Scout-0", Request: 2,
+	}
+	sub := ledger.CommandSubmission{Schema: 18, Actor: "core", Operation: "command.end", TurnID: end.TurnID, Arguments: *evidence.End,
+		Origin: ledger.Origin{AgentID: end.AgentID, SessionID: end.ExecutionSessionID, ContextID: end.ContextID}}
+	digest, err := sub.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	end.Payload = paidEncode(t, ledger.RuntimeCommandEnded{CommandID: end.OperationID, Submission: sub, SubmissionSHA256: digest})
+	notice, reason := f.service.TimelineNotice(context.Background(), ledger.Commit{Records: []ledger.Record{end}}, 0, evidence, result.ToolID)
+	n, ok := notice.(session.CommandNotice)
+	if !ok || reason != "unavailable" || n.Outcome != "exited" || n.ExitCode == nil || *n.ExitCode != 4 || n.Closure != "closed" || n.Cleanup != "pending" || n.Command != "" || n.HasResults {
+		t.Fatalf("ending without private evidence: %+v, %q", notice, reason)
 	}
 	source.ContextID = other.ContextID
 	if data, err = f.service.ReadInspectionObject(context.Background(), source, "result"); err == nil || len(data) != 0 {

@@ -405,6 +405,38 @@ func TestTimelineGuardAndNoEffects(t *testing.T) {
 
 func TestTimelineDiagnosticVeto(t *testing.T) {
 	t.Parallel()
+	// The guard is lost after a sealed attempt passed the initial veto,
+	// but before the scan can release its pending page.
+	from := int64(1793000824000000000)
+	q, err := NewTimeline(savedChapter(t, "f2/20", 106), launcher.InspectTimeline{View: "details", From: &from, Until: new(from + 1)}, true, cleanVeto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	q.limits.commits = 1
+	var guarded []launcher.TimelineRow
+	for {
+		page, err := q.Next(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.ScanPending && q.reader.Cursor() >= 74 {
+			q.veto = nil
+		}
+		for _, r := range page.Rows {
+			if r.Sequence == 74 {
+				guarded = append(guarded, r)
+			}
+		}
+		if !page.Next {
+			break
+		}
+	}
+	if len(guarded) != 1 || guarded[0].Status != "sealed" || guarded[0].Withheld != "credential_guard_unavailable" ||
+		guarded[0].AttemptID != (uuid.UUID{}) || guarded[0].SourceSequence != 0 || guarded[0].Output != nil {
+		t.Fatalf("guard lost during scan: %+v", guarded)
+	}
+
 	source := savedChapter(t, "f4/17", 394)
 	clean := timeline(t, source, launcher.InspectTimeline{}, true, cleanVeto, 32)
 	for _, row := range []struct {

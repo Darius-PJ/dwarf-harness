@@ -148,6 +148,11 @@ type serviceCause struct {
 }
 
 func serviceFacts(r *launcher.TimelineRow, cause ledger.ServiceCauseSpec) {
+	if r.Kind == ledger.TypeRuntimeServiceObserved {
+		// Evidence about a cause is not itself a change in that cause.
+		r.Facts = &launcher.TimelineFacts{Service: &launcher.TimelineService{Provider: cause.Provider, Cause: cause.Code}}
+		return
+	}
 	r.Reason = cause.Code
 	if cause.Provider != "" {
 		r.Facts = &launcher.TimelineFacts{Service: &launcher.TimelineService{Provider: cause.Provider}}
@@ -163,10 +168,14 @@ func (q *Query) serviceRow(record ledger.Record, r *launcher.TimelineRow) (bool,
 		if err != nil {
 			return false, err
 		}
-		if err := inherit(r, launcher.TimelineRow{AgentID: p.AgentID}); err != nil {
+		origin := launcher.TimelineRow{AgentID: p.AgentID, TurnID: p.Source.TurnID}
+		if o := p.Source.Origin; o != nil {
+			origin.SessionID, origin.ContextID = o.SessionID, o.ContextID
+		}
+		if err := inherit(r, origin); err != nil {
 			return false, err
 		}
-		r.Status, r.Reason = "observed", p.Source.Reason
+		r.Status, r.Reason = p.Source.Kind, p.Source.Reason
 		if p.Cause != nil {
 			serviceFacts(r, *p.Cause)
 			return false, nil

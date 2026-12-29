@@ -123,6 +123,10 @@ func (q *Query) visibility(row launcher.TimelineRow, sealed bool) launcher.Timel
 			}
 		}
 	}
+	return sealedRow(row, reason)
+}
+
+func sealedRow(row launcher.TimelineRow, reason string) launcher.TimelineRow {
 	status := "sealed"
 	if row.Join != "" {
 		status = "record_unavailable"

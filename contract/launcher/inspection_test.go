@@ -52,6 +52,12 @@ func TestInspectionRoundTripAndDisclosure(t *testing.T) {
 	if _, err := Encode(reply, "inspect.timeline"); err == nil {
 		t.Fatal("plain facts escaped on a technical page")
 	}
+	r := &recent.Rows[0]
+	r.Facts = nil
+	r.Web = &WebNotice{ToolID: r.ToolID, Outcome: "denied", Cause: WebCause{Code: "web_right_taken"}}
+	if _, err := Encode(reply, "inspect.timeline"); err == nil {
+		t.Fatal("a successful read carried a denial")
+	}
 	page.Rows[0].ChangedPath = "private/path-sentinel"
 	response := Response{Envelope: testEnvelope("response"), RPCID: 1, Code: OK, Last: true, Result: page}
 	if _, err := Encode(response, "inspect.timeline"); err == nil {

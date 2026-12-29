@@ -53,15 +53,17 @@ type candidate struct {
 	position
 	row     launcher.TimelineRow
 	counted int64 // suppressed raw rows strictly older than this candidate
+	sealed  bool  // diagnostic access did not change the source's visibility
 }
 
 type recentScan struct {
-	owner    TimelineOwner
-	upper    position
-	matched  bool
-	tail     []candidate
-	excluded bool
-	counted  int64
+	owner          TimelineOwner
+	upper          position
+	matched        bool
+	tail           []candidate
+	excluded       bool
+	counted        int64
+	sealedSequence int64
 	history
 }
 
@@ -134,7 +136,38 @@ func (q *Query) retain(row launcher.TimelineRow, part int) {
 		s.excluded = true
 		s.tail = s.tail[1:]
 	}
-	s.tail = append(s.tail, candidate{key, row, s.counted})
+	s.tail = append(s.tail, candidate{key, row, s.counted, row.Sequence == s.sealedSequence})
+}
+
+// One sealed source can expand into many diagnostic rows. Decide disclosure
+// for the whole group before packing even its newest member. A split source
+// has no safe replacement if any of its detail has already left the cursor.
+func (q *Query) discloseRecent() error {
+	s := q.recent
+	out := s.tail[:0]
+	for i := 0; i < len(s.tail); {
+		first := s.tail[i]
+		start := len(out)
+		for i < len(s.tail) && s.tail[i].sequence == first.sequence {
+			c := s.tail[i]
+			i++
+			c.row = q.disclose(c.row, c.sealed)
+			if c.sealed && c.row.Visibility == "sealed" {
+				if first.subrow != 0 || first.part != 0 || first.sequence == s.upper.sequence {
+					return fail("inspection_cursor_lost")
+				}
+				first.row = sealedRow(first.row, c.row.Withheld)
+				out = append(out[:start], first)
+				for i < len(s.tail) && s.tail[i].sequence == first.sequence {
+					i++
+				}
+				break
+			}
+			out = append(out, c)
+		}
+	}
+	s.tail = out
+	return nil
 }
 
 // Finish a page only at the verified H. The count above its oldest key
@@ -148,14 +181,15 @@ func (q *Query) finishRecent(page launcher.InspectionPage) (launcher.InspectionP
 		// A formerly split source is no longer visible in the same shape.
 		return page, fail("inspection_cursor_lost")
 	}
+	if err := q.discloseRecent(); err != nil {
+		return page, err
+	}
 	page.Counted, page.Next = s.counted, false
 	var oldest position
 	for i := len(s.tail) - 1; i >= 0; i-- {
 		candidate := s.tail[i]
 		trial := page
-		// The tail can span multiple scan-progress replies. Apply the
-		// outgoing veto here, not once when the source first entered it.
-		trial.Rows = append(trial.Rows, q.disclose(candidate.row))
+		trial.Rows = append(trial.Rows, candidate.row)
 		trial.Next = i > 0 || s.excluded
 		trial.Counted = s.counted
 		if trial.Next {
@@ -200,7 +234,7 @@ func (q *Query) plainRow(row launcher.TimelineRow) launcher.TimelineRow {
 		row.Facts = nil
 		return row
 	}
-	if row.Join != "" && row.Facts == nil {
+	if row.Join != "" && row.Facts == nil && row.Command == nil {
 		row.Facts = &launcher.TimelineFacts{Notice: "unavailable"}
 	}
 	if row.Withheld == "" {
@@ -214,12 +248,18 @@ func (q *Query) plainRow(row launcher.TimelineRow) launcher.TimelineRow {
 	return row
 }
 
-func (q *Query) disclose(row launcher.TimelineRow) launcher.TimelineRow {
+func (q *Query) disclose(row launcher.TimelineRow, sealed bool) launcher.TimelineRow {
 	if row.Visibility == "sealed" && row.Kind != ledger.TypeValidationVisibilityChanged {
 		return row
 	}
 	f := row.Facts
-	if row.Command != nil || row.Folder != nil || row.Web != nil || row.Searched != nil || row.Online != nil ||
+	if sealed {
+		// Even a row with no display strings may identify an attempt.
+		row = q.visibility(row, true)
+		if row.Visibility == "sealed" {
+			return row
+		}
+	} else if row.Command != nil || row.Folder != nil || row.Web != nil || row.Searched != nil || row.Online != nil ||
 		row.CheckName != "" || row.TestName != "" || row.WorkspacePath != "" || row.ChangedPath != "" ||
 		f != nil && (f.Identity != nil || f.Right != nil || f.Tool != nil || f.Service != nil || f.Checks != nil) {
 		raw, err := json.Marshal(row)

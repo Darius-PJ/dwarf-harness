@@ -42,6 +42,11 @@ func (historyOwner) TimelineSearch(p ledger.Profile) bool {
 
 func (o historyOwner) TimelineNotice(ctx context.Context, c ledger.Commit, i int, e inspection.TimelineEvidence, r *launcher.TimelineRow) error {
 	value, reason := o.service.TimelineNotice(ctx, c, i, e, r.ToolID)
+	if command, ok := value.(session.CommandNotice); ok {
+		n := launcher.CommandNotice(command)
+		r.Command, r.Join = &n, reason
+		return nil
+	}
 	switch reason {
 	case "content_withheld", "credential_guard_unavailable":
 		r.Withheld = reason
@@ -55,9 +60,6 @@ func (o historyOwner) TimelineNotice(ctx context.Context, c ledger.Commit, i int
 	case session.OnlineNotice:
 		n := wireOnlineNotice(v)
 		r.Online = &n
-	case session.CommandNotice:
-		n := launcher.CommandNotice(v)
-		r.Command = &n
 	case session.FolderNotice:
 		n := wireFolderNotice(v)
 		r.Folder = &n

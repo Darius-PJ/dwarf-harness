@@ -80,7 +80,8 @@ func TimelineEffect(c ledger.Commit, i int) error {
 // TimelineNotice never consults the live projection or walks the log. Only
 // objects owned by the source-bound notice below may supply display fields.
 // The second result distinguishes a missing object, unsupported content and
-// a credential veto; none is a successful generic tool outcome.
+// a credential veto. A command ending can still supply its independent
+// closure and cleanup facts alongside a problem with private evidence.
 func (s *Service) TimelineNotice(ctx context.Context, c ledger.Commit, i int, e inspection.TimelineEvidence, tool uuid.UUID) (any, string) {
 	if i < 0 || i >= len(c.Records) {
 		return nil, "unavailable"
@@ -128,48 +129,59 @@ func (s *Service) TimelineNotice(ctx context.Context, c ledger.Commit, i int, e 
 			return nil, "unavailable"
 		}
 		n := session.CommandNotice{Agent: e.Agent, ToolID: tool, Sequence: e.Request, Workspace: e.Label}
+		var missing string
 		if a := e.Command; a != nil {
 			if a.Containment != "appcontainer" {
 				return nil, "unsupported"
 			}
 			raw, reason := read(start.RequestObject)
-			if reason != "" {
+			if reason == "" {
+				var inv modelToolInvocation
+				if decodeLoopJSON(raw, &inv) == nil && inv.Operation == start.Operation {
+					n.Command = commandSummary(raw)
+				}
+				if n.Command == "" {
+					reason = "unsupported"
+				}
+			}
+			if reason != "" && e.End == nil {
 				return nil, reason
 			}
-			var inv modelToolInvocation
-			if decodeLoopJSON(raw, &inv) != nil || inv.Operation != start.Operation {
-				return nil, "unsupported"
-			}
-			n.Command = commandSummary(raw)
-			if n.Command == "" {
-				return nil, "unsupported"
-			}
+			missing = reason
 			n.LimitMS, n.Containment, n.Project = a.Limits.WallMS, a.Containment, a.Kind == "workspace"
 		} else {
 			n.Outcome = "not_started"
 		}
 		if end := e.End; end != nil {
 			n.Outcome, n.Reason, n.ExitCode, n.Closure, n.Cleanup = end.Outcome, end.Reason, end.ExitCode, end.Closure, end.Cleanup
-			n.HasResults = end.Results != nil
 			n.Withheld = result.Outcome == "denied" || result.Outcome == "unavailable" && (end.Outcome == "exited" || end.Outcome == "stopped")
 			if end.Results != nil {
 				raw, reason := read(*end.Results)
-				if reason != "" {
-					return nil, reason
+				if reason == "" && countCommandResults(raw, &n) != nil {
+					reason = "unsupported"
 				}
-				if countCommandResults(raw, &n) != nil {
-					return nil, "unsupported"
+				n.HasResults = reason == ""
+				// A veto takes precedence over a missing object. The empty
+				// summary and HasResults say which facts are absent.
+				if missing == "" || reason == "content_withheld" || reason == "credential_guard_unavailable" {
+					missing = reason
 				}
+			}
+			if missing != "" {
+				return n, missing
 			}
 		}
 		if r.Type == ledger.TypeRuntimeToolResult {
 			raw, reason := read(result.ResultObject)
-			if reason != "" {
-				return nil, reason
-			}
 			out, err := decodeCommandEnvelope(raw, result)
-			if err != nil {
-				return nil, "unsupported"
+			if reason != "" || err != nil {
+				if reason == "" {
+					reason = "unsupported"
+				}
+				if e.End != nil {
+					return n, reason
+				}
+				return nil, reason
 			}
 			if out.Data != nil {
 				n.NotReturned = max(n.NotReturned, out.Data.FilesTotal-n.Applied-n.Unknown)
@@ -215,6 +227,9 @@ func (s *Service) TimelineNotice(ctx context.Context, c ledger.Commit, i int, e 
 			if n.Cause == "" && result.Outcome == "denied" {
 				n.Cause = "right_taken"
 			}
+		}
+		if strings.ContainsAny(n.Target, "/\\?") {
+			n.Target = ""
 		}
 		return n, ""
 	case "web.read", "unrecognized":

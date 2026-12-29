@@ -204,7 +204,12 @@ func (q *Query) toolRows(ctx context.Context, rec ledger.Record, r *launcher.Tim
 			}
 			return false, nil
 		}
-		return false, q.notice(ctx, r, c)
+		err = q.notice(ctx, r, c)
+		if r.Operation == "unrecognized" && r.Status == "denied" && r.Join == "unsupported" {
+			r.Join = ""
+			r.Facts = &launcher.TimelineFacts{Notice: "refused"}
+		}
+		return false, err
 	}
 	if s.owner != nil {
 		if err := s.owner.TimelineEffect(q.commit, q.index-1); err != nil {
