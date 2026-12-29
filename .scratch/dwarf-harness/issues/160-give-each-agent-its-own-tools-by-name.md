@@ -115,3 +115,5 @@ Canonical sections (resolved through the parent specification’s reading map):
 2026-12-28 — The proof in the built program passed all 20 of its checks on Windows (see the Answer). An earlier run found a fault of ticket [142](142-read-only-the-ledger-tail-in-cores-agent-service.md) that made a host start slowly on a long history; CoderIndexFix fixed it in 4a46650 and fee9d1f, ReviewIndexFix approved both with no blocking finding, and they are on `main` since check 287 (run 52308745158) on 9a7ddf9. The proof's program was built with it.
 
 2026-12-28 — Close review: ReviewClose160166 approved this close with no blocking finding.
+
+2026-12-29 — Ticket [167](167-run-a-landings-checks-in-the-sandbox-starting-with-python.md) is resolved: a landing's Python tests and Go test programs run in the offline sandbox, while Git, Go builds and Go output conversion still run under the owner's account. The limit above about landing checks describes the build before it.
