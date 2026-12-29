@@ -106,16 +106,17 @@ func closureEntry(entry os.DirEntry, attempt uuid.UUID) bool {
 	return entry.Type().IsRegular() && (entry.Name() == "closure-"+attempt.String() || temporaryName(entry.Name(), ".private-"))
 }
 
-// Prepared is after the host export, before the native executor is opened.
-// Only after durable closure and retirement of n can h already be gone.
+// Only v<UUID> puts Prepared between host export and native open. The old
+// mid-turn a<suffix> layout has the same directory names but no phase rule.
 func checkAttemptLayout(root string, attempt uuid.UUID, prepared, closed bool) error {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return err
 	}
+	modern := strings.HasPrefix(filepath.Base(root), "v")
 	host, native := false, false
 	for _, entry := range entries {
-		if prepared && closureEntry(entry, attempt) {
+		if modern && prepared && closureEntry(entry, attempt) {
 			continue
 		}
 		if !entry.IsDir() || entry.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 {
@@ -130,7 +131,7 @@ func checkAttemptLayout(root string, attempt uuid.UUID, prepared, closed bool) e
 			return ErrUnavailable
 		}
 	}
-	if native && !prepared || !host && (native || prepared && !closed) {
+	if modern && (native && !prepared || !host && (native || prepared && !closed)) {
 		return ErrUnavailable
 	}
 	return nil

@@ -85,7 +85,13 @@ func (s *Service) midTurnTransition(ctx context.Context, id uuid.UUID, operation
 	return receipt, err
 }
 
-func (s *Service) midTurnCapture(runtime *validationRuntime, plan validationPlan) (*workspace.CapturedScratch, error) {
+type midTurnCapture struct {
+	root    string
+	info    os.FileInfo
+	scratch *workspace.CapturedScratch
+}
+
+func (s *Service) midTurnCapture(runtime *validationRuntime, plan validationPlan) (*midTurnCapture, error) {
 	m := plan.midturn
 	ids := submissionIDs{m.turn.origin.AgentID, m.turn.origin.SessionID, m.turn.origin.ContextID}
 	release, err := s.acquireScope(m.ctx, keyFor(ids, "context"))
@@ -115,17 +121,23 @@ func (s *Service) midTurnCapture(runtime *validationRuntime, plan validationPlan
 	if err := os.Mkdir(root, 0700); err != nil {
 		return nil, err
 	}
+	// Load the file ID now: Windows otherwise resolves it lazily at cleanup.
+	info, err := validationDirectory(root)
+	if err != nil || info == nil || !os.SameFile(info, info) {
+		return nil, ErrUnavailable
+	}
+	owned := &midTurnCapture{root: root, info: info}
 	captured, err := writer.CaptureForValidation(m.ctx, root, runtime.capacity.PerJob.MaterializedBytes)
 	if err != nil {
-		_ = os.Remove(root)
-		return nil, err
+		return owned, err
 	}
+	owned.scratch = captured
 	if err := s.publishMidTurnBodies(m.ctx, m.turn.credential, []loopContent{{raw: captured.RawManifest()}, {raw: captured.MaterializedManifest()}}); err != nil {
-		return captured, err
+		return owned, err
 	}
 	capture := ledger.MidTurnCaptureArguments{RunID: m.request.RunID, CaptureID: uuid.NewV7(), ScratchID: captured.ScratchID(), ParentScratchID: captured.ParentScratchID(), ObjectFormat: captured.ObjectFormat(), Tree: captured.Tree(), CaptureInputsRevision: int64(captured.InputsRevision()), CaptureInputsSHA256: captured.InputsSHA256(), RawManifestSHA256: captured.RawManifestSHA256(), MaterializedManifestSHA256: captured.MaterializedManifestSHA256(), PinID: uuid.NewV7()}
 	_, err = s.midTurnTransition(m.ctx, m.request.RunID, "capture", capture, nil, true)
-	return captured, err
+	return owned, err
 }
 
 func midTurnRunnerDigest(ctx context.Context) (ledger.Digest, error) {
@@ -326,25 +338,27 @@ func midTurnStopReason(m *midTurnPlan, err error) (string, string) {
 	return "unavailable", "subject_unavailable"
 }
 
-// Release follows durable check finishes, never an unrecorded child result.
-// Capture and root removal precede the ending so its resource state is observed.
-// A quarantined tree is never removed or treated as reusable.
-func midTurnRelease(runtime *validationRuntime, m *midTurnPlan, captured *workspace.CapturedScratch, results []validation.Result, quarantine bool, removeRoot bool) bool {
-	pending := false
-	for _, result := range results {
-		if _, exists := result.MidTurn(); exists && result.Release() != nil {
-			pending = true
+// Never release the subject or remove its parent through a replacement.
+func (c *midTurnCapture) release(removeRoot bool) error {
+	sameRoot := func() bool {
+		info, err := validationDirectory(c.root)
+		return err == nil && info != nil && os.SameFile(c.info, info)
+	}
+	if c.scratch != nil {
+		if !sameRoot() {
+			return ErrUnavailable
+		}
+		if err := c.scratch.Release(); err != nil {
+			return err
 		}
 	}
-	if !quarantine && captured != nil && captured.Release() != nil {
-		pending = true
-	}
-	if removeRoot && !quarantine && !pending {
-		if err := os.Remove(midTurnRoot(runtime, m.request.RunID)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			pending = true
+	if removeRoot {
+		if !sameRoot() {
+			return ErrUnavailable
 		}
+		return os.Remove(c.root)
 	}
-	return pending
+	return nil
 }
 
 func midTurnEndArguments(run *midTurnRun, outcome, reason, resources string, elapsed *int64) ledger.MidTurnEndArguments {
@@ -453,7 +467,7 @@ func (s *Service) runMidTurn(runtime *validationRuntime, plan validationPlan, li
 				outcome, reason = "unavailable", "checks_time_bound"
 				break
 			}
-			result, finish, runErr := s.midTurnAttempt(runtime, plan, captured, i)
+			result, finish, runErr := s.midTurnAttempt(runtime, plan, captured.scratch, i)
 			if errors.Is(runErr, errMidTurnRecording) || errors.Is(runErr, ErrIntegrity) {
 				s.midTurnFailed(runtime, runErr)
 				return
@@ -463,7 +477,9 @@ func (s *Service) runMidTurn(runtime *validationRuntime, plan validationPlan, li
 				return
 			}
 			quarantined = finish.NativeState == "quarantined" || finish.Attempt.ClosureProof == "unconfirmed"
-			cleanupPending = midTurnRelease(runtime, m, nil, []validation.Result{result}, quarantined, false) || cleanupPending
+			if _, exists := result.MidTurn(); exists && result.Release() != nil {
+				cleanupPending = true
+			}
 			s.mu.Lock()
 			hasStart := s.p.midturn[m.request.RunID].attempts[i].start != nil
 			s.mu.Unlock()
@@ -484,7 +500,9 @@ func (s *Service) runMidTurn(runtime *validationRuntime, plan validationPlan, li
 			}
 		}
 	}
-	cleanupPending = midTurnRelease(runtime, m, captured, nil, quarantined, !cleanupPending) || cleanupPending
+	if !quarantined && captured != nil && captured.release(!cleanupPending) != nil {
+		cleanupPending = true
+	}
 	resources := "released"
 	if cleanupPending {
 		resources = "cleanup_pending"

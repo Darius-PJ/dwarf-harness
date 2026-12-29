@@ -84,7 +84,8 @@ func reconcileMidTurnSlot(ctx context.Context, paths validation.MidTurnPaths, st
 }
 
 // The capture contains its export and the recorded attempts. A crash
-// before Prepared can also leave one private copy, but never a native slot.
+// before Prepared can also leave one private copy. Old attempts could
+// already contain the native directory at that point.
 func checkCaptureLayout(root string, run *midTurnRun) error {
 	attempts := make(map[string]midTurnAttempt)
 	needSubject := false
@@ -92,7 +93,7 @@ func checkCaptureLayout(root string, run *midTurnRun) error {
 		if a.start != nil {
 			paths := validation.MidTurnLayout(root, a.start.ExecutionID, a.start.NativeRootID)
 			attempts[filepath.Base(paths.Attempt)] = a
-			needSubject = needSubject || a.finish == nil
+			needSubject = needSubject || a.start.ExecutionID == a.start.NativeRootID && a.finish == nil
 		}
 	}
 	entries, err := os.ReadDir(root)
@@ -187,15 +188,29 @@ func (s *Service) ReconcileMidTurnChecks(ctx context.Context) ([]MidTurnRecovery
 		// Reconcile every stage before consuming any durable proof.
 		capture, err := validationDirectory(root)
 		held := err != nil || capture != nil && checkCaptureLayout(root, run) != nil
-		current := false
+		current, legacyHeld := false, false
 		scanned := map[string]os.FileInfo{}
 		for i, a := range run.attempts {
 			if held || a.start == nil {
 				continue
 			}
 			paths := validation.MidTurnLayout(root, a.start.ExecutionID, a.start.NativeRootID)
-			modern := a.start.ExecutionID == a.start.NativeRootID
-			current = current || modern
+			if a.start.ExecutionID != a.start.NativeRootID {
+				// Historical jobs had no check slot. Walk unfinished host
+				// owners with their original limits; a missing native root
+				// is handled by the quarantine pass below.
+				if a.finish == nil {
+					for _, host := range paths.HostOwners {
+						var recovered checkRecovery
+						if err := recovered.owner(ctx, paths.Attempt, host, 0, nil); err != nil {
+							reports = append(reports, s.midTurnRecoveryReport(id, "recovery_pending", "checks_host_recovery_pending", host))
+							legacyHeld = true
+						}
+					}
+				}
+				continue
+			}
+			current = true
 			info, err := validationDirectory(paths.Attempt)
 			if err != nil || info == nil && a.finish == nil {
 				held = true
@@ -210,24 +225,18 @@ func (s *Service) ReconcileMidTurnChecks(ctx context.Context) ([]MidTurnRecovery
 				held = true
 				continue
 			}
-			if modern {
-				recovered, err := reconcileMidTurnSlot(ctx, paths, a.start, a.finish, check.Processes)
-				if recovered.unboundProfile {
-					reports = append(reports, s.midTurnRecoveryReport(id, "interrupted", "checks_profile_unbound", ""))
-				}
-				held = err != nil
-				continue
+			recovered, err := reconcileMidTurnSlot(ctx, paths, a.start, a.finish, check.Processes)
+			if recovered.unboundProfile {
+				reports = append(reports, s.midTurnRecoveryReport(id, "interrupted", "checks_profile_unbound", ""))
 			}
-			for _, host := range paths.HostOwners {
-				var recovered checkRecovery
-				if err := recovered.owner(ctx, paths.Attempt, host, check.Processes, nil); err != nil {
-					held = true
-				}
-			}
+			held = err != nil
 		}
 		if held {
 			pending++
 			reports = append(reports, s.midTurnRecoveryReport(id, "recovery_pending", "checks_recovery_pending", root))
+			continue
+		}
+		if legacyHeld {
 			continue
 		}
 		quarantined, cleanupPending := false, false

@@ -15,6 +15,55 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/internal/core/workspace"
 )
 
+func TestMidTurnCaptureCollision(t *testing.T) {
+	t.Parallel()
+	var f *validationFixture
+	var posts atomic.Int64
+	f = newValidationFixture(t, []string{"package check\n"}, false, func(w http.ResponseWriter, r *http.Request) {
+		model, _ := turnRequest(t, r)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if posts.Add(1) == 1 {
+			fmt.Fprint(w, turnAnthropic(model, turnCalls("checks_run_v1", midTurnArguments(f.registered.ID, false)), ""))
+			return
+		}
+		fmt.Fprint(w, turnAnthropic(model, nil, "answer"))
+	})
+	f.capacity.Validation.MidTurnChecks = midTurnBounds(1, 900000)
+	f.activate(t)
+	midTurnGrant(t, f, bindingOf(f.origin), f.registered.ID)
+	const sentinel = "not a validation capture"
+	f.service.deps.afterLoopCommit = func(receipt ledger.RuntimeLoopReceipt) {
+		if receipt.Submission.Operation != "tool.begin" {
+			return
+		}
+		loop := f.service.loop
+		loop.mu.Lock()
+		id := loop.turns[receipt.Submission.TurnID].tools[0].effectID
+		loop.mu.Unlock()
+		if err := os.WriteFile(midTurnRoot(f.service.validation, id), []byte(sentinel), 0600); err != nil {
+			t.Error(err)
+		}
+	}
+	midTurnEnable(t, f, validationSeedRoot(t))
+	_, start := f.send(t)
+	_, events := f.finished(t, start.TurnID)
+	f.service.mu.Lock()
+	runs := midTurnReplaySnapshot(f.service.p)
+	f.service.mu.Unlock()
+	if len(runs) != 1 {
+		t.Fatalf("missing run: %v", f.toolResults(t, events))
+	}
+	for id, run := range runs {
+		if run.capture != nil || run.ending == nil || run.ending.Reason != "subject_unavailable" || run.ending.ResourceState != "not_started" {
+			t.Fatalf("expected refusal before capture: %+v", run.ending)
+		}
+		data, err := os.ReadFile(midTurnRoot(f.service.validation, id))
+		if err != nil || string(data) != sentinel {
+			t.Fatalf("capture refusal changed an unrelated file: %q %v", data, err)
+		}
+	}
+}
+
 func TestMidTurnChecksAuthorityScratch(t *testing.T) {
 	t.Parallel()
 	const own = "package check\nfunc Value() int { return 1 }\n"

@@ -210,6 +210,57 @@ func midTurnReplaySnapshot(p projection) map[uuid.UUID]midTurnRun {
 	return out
 }
 
+func TestMidTurnLegacyCaptureRecovery(t *testing.T) {
+	t.Parallel()
+	f, commits := midTurnGoldenFixture(t)
+	// Stop the copied ledger at the first capture, before any Prepared record.
+	cut := slices.IndexFunc(commits, func(c ledger.Commit) bool {
+		return len(c.Records) > 1 && c.Records[1].Type == ledger.TypeValidationMidTurnCaptured
+	})
+	if cut < 0 {
+		t.Fatal("missing captured prefix")
+	}
+	if err := f.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	segment := filepath.Join(f.root, "log", ledger.SegmentName(1))
+	lines := bytes.SplitAfter(readTestFile(t, segment), []byte("\n"))
+	writeTestFile(t, segment, bytes.Join(lines[:commits[cut].Last], nil))
+	var err error
+	f.store, _, err = ledgerstore.Open(f.root, ledger.Defined())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.service, _, err = Open(t.Context(), f.store, f.root, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := f.service
+	s.validation = &validationRuntime{runsRoot: filepath.Join(f.root, "validation", "runs")}
+	for id, run := range s.p.midturn {
+		if run.capture == nil || run.ending != nil {
+			continue
+		}
+		root := midTurnRoot(s.validation, id)
+		// Only the old runner could have opened n before recording a start.
+		for _, sub := range []string{"subject", "a12345678/h", "a12345678/n"} {
+			if err := os.MkdirAll(filepath.Join(root, sub), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reports, err := s.ReconcileMidTurnChecks(t.Context())
+		end := s.p.midturn[id].ending
+		if err != nil || end == nil || end.Outcome != "interrupted" || end.ResourceState != "released" || len(end.NotRunCheckIDs) != len(run.request.Checks) || s.validation.midTurnPending != 0 {
+			t.Fatalf("legacy pre-start recovery: ending=%+v reports=%+v err=%v", end, reports, err)
+		}
+		if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("legacy capture retained: %v", err)
+		}
+		return
+	}
+	t.Fatal("no unfinished capture")
+}
+
 func TestMidTurnFrozenReplay(t *testing.T) {
 	t.Parallel()
 	f, commits := midTurnGoldenFixture(t)
