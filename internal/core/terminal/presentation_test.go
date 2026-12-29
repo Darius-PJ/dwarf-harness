@@ -266,6 +266,71 @@ func TestPlainDeniedToolAndReference(t *testing.T) {
 	}
 }
 
+func TestTimelineCheckOutput(t *testing.T) {
+	t.Parallel()
+	r, out, a, _ := plainWindow()
+	row := launcher.TimelineRow{AgentID: a.agent, ContextID: a.context, ValidationID: uuid.NewV7(), Sequence: 70,
+		Kind: ledger.TypeValidationMidTurnCheckFinished, Status: "interrupted", CheckName: "unit"}
+	r.timelinePage(launcher.InspectionPage{View: "plain", Rows: []launcher.TimelineRow{row}})
+	if got := out.String(); !strings.Contains(got, "unit") || strings.Contains(got, "/output") {
+		t.Fatalf("suggested output for a check without an attempt: %s", got)
+	}
+	row.Status, row.AttemptID, row.Subrow = "failed", uuid.NewV7(), 1
+	row.Output = &launcher.InspectionOutput{SourceSequence: 70, Artifact: "stdout", Availability: "recorded"}
+	r.timelinePage(launcher.InspectionPage{View: "details", Rows: []launcher.TimelineRow{row}})
+	out.Reset()
+	r.line("/details @2")
+	if got := out.String(); !strings.Contains(got, "source_sequence=70 artifact=stdout") {
+		t.Fatalf("lost the check's recorded stream: %s", got)
+	}
+}
+
+func TestTimelinePageBoundary(t *testing.T) {
+	t.Parallel()
+	r, out, a, _ := plainWindow()
+	attempt := uuid.NewV7()
+	receipt := launcher.TimelineRow{Sequence: 85, Kind: ledger.TypeRuntimePaidReceipt, AttemptID: attempt, Status: "unknown"}
+	charge := launcher.TimelineRow{Sequence: 84, Kind: ledger.TypeRuntimePaidResult, AttemptID: attempt, Status: "unknown",
+		Reason: "unreachable", Facts: &launcher.TimelineFacts{Money: &launcher.TimelineMoney{Micros: "12345"}}}
+	show := func(rows ...launcher.TimelineRow) string {
+		out.Reset()
+		r.timelinePage(launcher.InspectionPage{View: "plain", Rows: rows, Next: true})
+		return out.String()
+	}
+	if got := show(receipt); !strings.Contains(got, "unknown") || !strings.Contains(got, "reserved") {
+		t.Fatal("lost the warning when the amount is on the next page", got)
+	}
+	if got := show(receipt, charge); strings.Count(got, "unknown") != 1 || !strings.Contains(got, "$0.012345") ||
+		!strings.Contains(got, "host stopped") || !strings.Contains(got, "wasn't resent") {
+		t.Fatal("expected one hold with both possible causes, not an invitation to retry", got)
+	}
+	check := launcher.TimelineRow{AgentID: a.agent, ContextID: a.context, ValidationID: uuid.NewV7(),
+		Kind: ledger.TypeValidationAttemptFinished, Sequence: 80, Status: "sealed", Visibility: "sealed", Withheld: "withheld_local_content"}
+	newer, older := check, check
+	newer.Sequence, newer.Kind, older.Sequence = 81, ledger.TypeValidationRequestEnded, 79
+	if got := show(newer, check, older); strings.Count(got, "withheld") != 1 || !strings.Contains(got, "3 records") || !strings.Contains(got, "/output @3") {
+		t.Fatal("lost the count or output reference for the withheld checks", got)
+	}
+	out.Reset()
+	r.line("/details @3")
+	if got := out.String(); !strings.Contains(got, "source_sequence=80") {
+		t.Fatal("the number must lead to the newest check with output", got)
+	}
+}
+
+func TestLogTimelineRecovery(t *testing.T) {
+	t.Parallel()
+	r, out, _, _ := plainWindow()
+	r.cfg.Format = Log
+	r.inspectionRow(launcher.TimelineRow{Sequence: 650, Kind: ledger.TypeRuntimeCommandEnded, Command: &launcher.CommandNotice{
+		Agent: "Scout", Sequence: 635, Outcome: "unknown", Reason: "host_lost", Closure: "closed", Cleanup: "removed", Applied: 1, HasResults: true,
+	}}, launcher.InspectionPage{Kind: "timeline"}, message{})
+	const recovery = "Command @635 (Scout) was cut off when the host stopped. Every process had ended and the working copy was removed. 1 file had been returned (/changes Scout); the others were not."
+	if !strings.Contains(out.String(), recovery) {
+		t.Fatalf("changed Log recovery: %s", out)
+	}
+}
+
 func TestPlainVetoedRefusal(t *testing.T) {
 	t.Parallel()
 	r, out, a, _ := plainWindow()

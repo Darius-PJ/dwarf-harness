@@ -24,7 +24,7 @@ func (r *runner) incompleteHistory(row launcher.TimelineRow, m message, why stri
 		text = "NOT LANDED."
 	case row.Kind == ledger.TypeValidationHookRefused:
 		text = hookRefusalText("")
-	case row.Kind == ledger.TypeRuntimeFolderChangeResult:
+	case row.Kind == ledger.TypeRuntimeFolderChangeIntended, row.Kind == ledger.TypeRuntimeFolderChangeResult:
 		text = historyFolder(row, m)
 	case row.Kind == ledger.TypeRuntimePaidReserved:
 		text = "Money was reserved for a paid call. This isn't a charge. See /spend."
@@ -58,13 +58,7 @@ func (r *runner) incompleteHistory(row launcher.TimelineRow, m message, why stri
 		text = "The change wasn't applied."
 	}
 	if row.Visibility == "sealed" {
-		why = "Check details are withheld."
-		if m.canReadOutput() {
-			why += " To read what can be shown: " + r.outputCommand(m.number) + "."
-		}
-		if row.Withheld != "withheld_local_content" {
-			why += " " + r.timelineFailure(row.Withheld)
-		}
+		why = r.withheldChecks(row, m, 1)
 	} else if row.Withheld == "withheld_local_content" {
 		if o := row.Output; o != nil && outputArtifact(o.Artifact) {
 			why = "Check output is withheld here. To read what can be shown: " + r.outputFileCommand(m.number, o.Artifact) + "."
@@ -78,20 +72,51 @@ func (r *runner) incompleteHistory(row launcher.TimelineRow, m message, why stri
 	return strings.TrimSpace(text + " " + why)
 }
 
+func (r *runner) withheldChecks(row launcher.TimelineRow, m message, count int) string {
+	text := "Check details are withheld"
+	if count > 1 {
+		text += fmt.Sprintf(" (%d records)", count)
+	}
+	text += "."
+	if m.canReadOutput() {
+		text += " To read what can be shown: " + r.outputCommand(m.number) + "."
+	}
+	if row.Withheld != "withheld_local_content" {
+		text += " " + r.timelineFailure(row.Withheld)
+	}
+	return text
+}
+
+func legacyRightText(row launcher.TimelineRow, count int) string {
+	subject := "A right was"
+	if count > 1 {
+		subject = fmt.Sprintf("%d rights were", count)
+	}
+	var name string
+	if row.Purpose == "grantee" && row.Facts != nil && row.Facts.Identity != nil && row.Facts.Identity.AgentName != "" {
+		agent, label := historyLabels(row)
+		name = agent
+		if row.Facts.Identity.ContextTitle != "" {
+			name = label
+		}
+	}
+	if row.Status == "issued" {
+		if name == "" {
+			return subject + " given."
+		}
+		return subject + " given to " + name + "."
+	}
+	if name == "" {
+		return subject + " taken away."
+	}
+	return subject + " taken from " + name + "."
+}
+
 func (r *runner) entryText(rows []launcher.TimelineRow, m message, agent string, page []launcher.TimelineRow) string {
 	main := rows[len(rows)-1]
 	switch main.Kind {
 	case ledger.TypePromotionFailed, ledger.TypeValidationAttemptFinished, ledger.TypeValidationMidTurnCheckFinished, ledger.TypeValidationEvidence:
 		return r.checkEntry(rows, m, agent)
-	case ledger.TypeRuntimePaidReceipt:
-		if main.Status == "unknown" && main.Withheld == "" && main.Join == "" && main.AttemptID != (uuid.UUID{}) {
-			for _, result := range page {
-				if result.Kind == ledger.TypeRuntimePaidResult && result.AttemptID == main.AttemptID &&
-					result.Status == "unknown" && result.Withheld == "" && result.Facts != nil && result.Facts.Money != nil {
-					return "The charge is unknown. The reservation isn't a bill."
-				}
-			}
-		}
 	case ledger.TypeRuntimeToolResult:
 		if main.Withheld == "" && main.Join == "" {
 			if text := resultUpdate(main, page, agent, m.number); text != "" {
@@ -115,6 +140,10 @@ func resultUpdate(row launcher.TimelineRow, page []launcher.TimelineRow, agent s
 	if row.ToolID == (uuid.UUID{}) {
 		return ""
 	}
+	subject := agent + " "
+	if _, label := historyLabels(row); label != "DwarfHarness" {
+		subject, agent = "", "the agent"
+	}
 	for _, end := range page {
 		if end.ToolID != row.ToolID || end.Withheld != "" || end.Join != "" || end.Sequence >= row.Sequence {
 			continue
@@ -127,9 +156,9 @@ func resultUpdate(row launcher.TimelineRow, page []launcher.TimelineRow, agent s
 			}
 			switch v.Outcome {
 			case "unknown":
-				return agent + " was told that the outcome is unknown."
+				return subject + "was told that the outcome is unknown."
 			case "not_sent":
-				return agent + " was told the action wasn't sent."
+				return subject + "was told the action wasn't sent."
 			case "returned":
 				name := escape(v.Name)
 				if name == "" {
@@ -156,13 +185,13 @@ func resultUpdate(row launcher.TimelineRow, page []launcher.TimelineRow, agent s
 				}
 				return "The tool call was refused."
 			case v.Native == "unknown":
-				return agent + " was told that the outcome is unknown."
+				return subject + "was told that the outcome is unknown."
 			case v.Native == "not_applied":
-				return agent + " was told the change wasn't applied."
+				return subject + "was told the change wasn't applied."
 			case v.Outcome != "ok":
-				return agent + "'s turn stopped. The change stays."
+				return "The turn stopped. The change stays."
 			default:
-				return agent + " was told the change went in."
+				return subject + "was told the change went in."
 			}
 		case ledger.TypeRuntimeCommandEnded:
 			v := row.Command
@@ -180,13 +209,13 @@ func resultUpdate(row launcher.TimelineRow, page []launcher.TimelineRow, agent s
 			case update != "":
 				return update
 			case v.Unknown > 0 || v.Closure == "unconfirmed":
-				return agent + " was told that the outcome is unknown."
+				return subject + "was told that the outcome is unknown."
 			case v.Outcome == "not_started":
-				return agent + " was told the command didn't start."
+				return subject + "was told the command didn't start."
 			case v.Outcome == "stopped":
-				return agent + " was told the command stopped."
+				return subject + "was told the command stopped."
 			case v.Outcome == "exited" && v.ExitCode != nil:
-				return fmt.Sprintf("%s received the result of command @%d (exit %d).", agent, v.Sequence, *v.ExitCode)
+				return fmt.Sprintf("%sreceived the result of command @%d (exit %d).", subject, v.Sequence, *v.ExitCode)
 			}
 		}
 	}
@@ -298,8 +327,6 @@ func (r *runner) historyText(row launcher.TimelineRow, m message, agent string) 
 		switch row.Status {
 		case "waiting_resource", "held":
 			return fmt.Sprintf("This turn was put on hold. See /cause @%d before starting new work.", n)
-		case "reconciling":
-			return "The host began checking what happened to work already started."
 		case "stopping":
 			reason, next := reasonText(row.Reason, n)
 			return "Stopping this turn: " + reason + ". " + next
@@ -336,6 +363,41 @@ func (r *runner) historyText(row launcher.TimelineRow, m message, agent string) 
 		return "An online service connection or its list of actions changed."
 	case ledger.TypeRuntimeServiceObserved, ledger.TypeRuntimeServiceCauseChanged, ledger.TypeRuntimeServiceAgentChanged, ledger.TypeRuntimeServiceOutageNotice:
 		return historyService(row, m, f.Service)
+	case ledger.TypeRuntimePaidRouteConfigured:
+		switch row.Purpose {
+		case "model":
+			return "The model settings were changed."
+		case "search":
+			return "Search settings were changed."
+		default:
+			return "The settings for paid calls were changed."
+		}
+	case ledger.TypeRuntimeCredentialChanged:
+		switch row.Status {
+		case "bind":
+			return "A key was linked for paid calls."
+		case "revoke":
+			return "A key was removed from use for paid calls."
+		default:
+			return "The key used for paid calls was changed."
+		}
+	case ledger.TypeRuntimeSpendConfigured:
+		return "A spending limit was changed. See /spend."
+	case ledger.TypeRuntimePaidOverrunAcknowledged:
+		return "You acknowledged a cost above its limit. See /spend."
+	case ledger.TypeRuntimeReviewRequested:
+		return "A review was requested."
+	case ledger.TypeRuntimeReviewResult:
+		switch row.Status {
+		case "approve":
+			return "The reviewer approved the work."
+		case "reject":
+			return "The reviewer rejected the work."
+		case "fail":
+			return "The reviewer marked the task as failed."
+		default:
+			return "A review result was recorded."
+		}
 	case ledger.TypeRuntimePaidReceipt:
 		if row.Status == "unknown" {
 			return unknownPayment("A paid call", "its money")
@@ -343,12 +405,6 @@ func (r *runner) historyText(row launcher.TimelineRow, m message, agent string) 
 	case ledger.TypeRuntimeGrantIssued, ledger.TypeRuntimeGrantRevoked:
 		if f.Right != nil {
 			return historyRight(*f.Right)
-		}
-		if row.Status == "issued" {
-			return "A right was given. Who received it and what it covered aren't shown."
-		}
-		if row.Status == "revoked" {
-			return "A right was taken away. Who held it and what it covered aren't shown."
 		}
 	case ledger.TypeRuntimeEligibilityChanged:
 		return eligibilityText(row.Status)
@@ -360,12 +416,18 @@ func (r *runner) historyText(row launcher.TimelineRow, m message, agent string) 
 		return historyTaskList(row, m, agent)
 	case ledger.TypeWorkspaceRegistered:
 		return "A project was registered. This doesn't give anyone access."
+	case ledger.TypeScratchClosed:
+		return "The working copy was closed."
 	case ledger.TypeScratchChanged:
 		return quantity(row.ChangedCount, "file", "files") + " changed in the working copy."
 	case ledger.TypeScratchMergeBack:
 		switch row.Status {
 		case ledger.MergeBackMerged:
 			return "Changes were merged into the working copy, not landed on main."
+		case ledger.MergeBackFastForward:
+			return "The working copy was updated. This didn't land the change on main."
+		case ledger.MergeBackWriteFailed:
+			return "The merge couldn't be written to the working copy. Check the files before trying again."
 		case ledger.MergeBackConflict:
 			return "Changes conflicted with the working copy and couldn't be merged."
 		case ledger.MergeBackPrepared:
@@ -373,6 +435,10 @@ func (r *runner) historyText(row launcher.TimelineRow, m message, agent string) 
 		}
 	case ledger.TypePromotionAdmitted:
 		return "The change was submitted for landing. It hadn't landed yet."
+	case ledger.TypeGenerationDerived:
+		if row.Status == ledger.GenerationConflict {
+			return "A conflict was found while preparing the change for landing."
+		}
 	case ledger.TypeFinalizationIntended:
 		return r.landingText(m, session.PromotionView{State: "finalizing"}, n)
 	case ledger.TypePromotionFailed, ledger.TypePromotionAccepted, ledger.TypePromotionNoChange:
@@ -403,7 +469,13 @@ func (r *runner) historyText(row launcher.TimelineRow, m message, agent string) 
 			return "Check details were released. That alone doesn't land a change."
 		case "sealed":
 			return "Check details were withheld."
+		case "audit_only_obsolete":
+			return "These checks no longer count for landing. Their details were kept for audit only."
 		}
+	case ledger.TypePolicyActivationRequested:
+		return "A policy change was requested."
+	case ledger.TypePolicyActivated:
+		return "A policy change took effect."
 	case ledger.TypePolicyActivationHoldChanged:
 		switch row.Status {
 		case ledger.HoldNone:
@@ -414,8 +486,11 @@ func (r *runner) historyText(row launcher.TimelineRow, m message, agent string) 
 			return "The policy change was put on hold until its scheduled time."
 		}
 	case ledger.TypePolicyActivationEnded:
-		if row.Status == ledger.ActivationCancelled {
+		switch row.Status {
+		case ledger.ActivationCancelled:
 			return "The policy change was cancelled."
+		case ledger.ActivationReplaced:
+			return "The request to change the policy was replaced."
 		}
 	}
 	return r.incompleteHistory(row, m, unknownHistory(m))
@@ -445,12 +520,23 @@ func (r *runner) historicalNotice(row launcher.TimelineRow, m message, agent str
 	case row.Web != nil:
 		return webText(agent, row.Web.Cause)
 	case row.Searched != nil:
-		return searchText(agent, *row.Searched)
+		return historyAction(row, agent, searchText(agent, *row.Searched))
+	case row.Kind == ledger.TypeRuntimeFolderChangeIntended:
+		return historyAction(row, agent, fmt.Sprintf("%s asked to %s (change @%d). This doesn't confirm a change.", agent, folderRequest(*row.Folder), row.Sequence))
 	case row.Folder.Native != "":
-		return historicalChange(agent, *row.Folder)
+		return historyAction(row, agent, historicalChange(agent, *row.Folder))
 	default:
 		return folderText(agent, *row.Folder, true)
 	}
+}
+
+// Only remove a subject supplied by the formatter itself, never a name
+// inside quoted content, a follow-up command or a fallback attribution.
+func historyAction(row launcher.TimelineRow, agent, text string) string {
+	if _, label := historyLabels(row); label != "DwarfHarness" {
+		return strings.TrimPrefix(text, agent+" ")
+	}
+	return text
 }
 
 func historyPayment(row launcher.TimelineRow, m message, v launcher.TimelineMoney) string {
@@ -485,7 +571,9 @@ func historyPayment(row launcher.TimelineRow, m message, v launcher.TimelineMone
 			text += fmt.Sprintf("\nThe provider refused the call. See /cause @%d.", m.number)
 		case "exhausted":
 			text += "\n" + plainCause("quota_exhausted", "/outages", m.number, false)
-		case "credential_denied", "scoped_denied", "quota_exhausted", "rate_limited", "overloaded", "unreachable", "owner_money_exhausted":
+		case "unreachable":
+			text += "\n" + recordedUnreachable
+		case "credential_denied", "scoped_denied", "quota_exhausted", "rate_limited", "overloaded", "owner_money_exhausted":
 			text += "\n" + plainCause(row.Reason, "/outages", m.number, false)
 		default:
 			text += fmt.Sprintf("\nThe call reported an error. See /cause @%d.", m.number)
@@ -505,15 +593,19 @@ func historyService(row launcher.TimelineRow, m message, v *launcher.TimelineSer
 			cause = v.Cause
 		}
 	}
+	explanation := serviceCauseText(cause, provider, "/outages", m.number)
+	if cause == "unreachable" {
+		explanation = recordedUnreachable
+	}
 	if row.Kind == ledger.TypeRuntimeServiceObserved {
 		// Evidence for a problem or for clearing it isn't an outage edge.
 		switch row.Status {
 		case "money_refusal":
 			return "The request was refused because your budget was used up. Check /spend."
 		case "paid_call":
-			return "There was a problem with a paid call. " + serviceCauseText(cause, provider, "/outages", m.number)
+			return "There was a problem with a paid call. " + explanation
 		case "integrity_refusal", "process_refusal":
-			return "The request was refused. " + serviceCauseText(cause, provider, "/outages", m.number)
+			return "The request was refused. " + explanation
 		case "cause_clear", "demand_withdrawn":
 			text := "The service problem was cleared."
 			if row.Status == "demand_withdrawn" {
@@ -535,7 +627,6 @@ func historyService(row launcher.TimelineRow, m message, v *launcher.TimelineSer
 	phase := row.Status
 	switch phase {
 	case "pending", "ended":
-		return serviceProblemText(row.Reason, provider, phase, "/outages", m.number)
 	case "began":
 		phase = "start"
 	case "lost":
@@ -547,11 +638,11 @@ func historyService(row launcher.TimelineRow, m message, v *launcher.TimelineSer
 	case "withdrawn":
 		return "The pending service notice was withdrawn."
 	case "active":
-		return "A service problem was recorded: " + serviceCauseText(row.Reason, provider, "/outages", m.number)
+		return "A service problem was recorded: " + explanation
 	default:
 		return unknownHistory(m)
 	}
-	return serviceProblemText(row.Reason, provider, phase, "/outages", m.number)
+	return serviceProblemText(cause, explanation, phase, "/outages")
 }
 
 func historyRight(v launcher.TimelineRight) string {
@@ -663,6 +754,22 @@ func historicalChange(agent string, v launcher.FolderNotice) string {
 		}
 		return text
 	}
+	what := fmt.Sprintf("%s's request to %s (change @%d)", agent, folderRequest(v), v.Change)
+	text := what + " wasn't applied."
+	if v.Cause == "recovered" {
+		text = recoveredChange(what, v.Native, v.Created)
+	} else if v.Native == "unknown" {
+		// A concurrent edit during normal execution can also leave the
+		// result unknown. The status alone doesn't prove a host stop.
+		text = what + " has an unknown result. Check the files and /changes before trying again."
+	}
+	if v.Outcome == "denied" {
+		text += " The tool call was refused."
+	}
+	return text
+}
+
+func folderRequest(v launcher.FolderNotice) string {
 	action := "rewrite"
 	switch v.Operation {
 	case "folder.rename":
@@ -676,23 +783,11 @@ func historicalChange(agent string, v launcher.FolderNotice) string {
 			action = "create"
 		}
 	}
-	what := fmt.Sprintf("%s's request to %s %s", agent, action, folderQuote(v.Path))
+	what := action + " " + folderQuote(v.Path)
 	if v.NewPath != "" {
 		what += " to " + folderQuote(v.NewPath)
 	}
-	what += fmt.Sprintf(" in %s (change @%d)", escape(v.Folder), v.Change)
-	text := what + " wasn't applied."
-	if v.Cause == "recovered" {
-		text = recoveredChange(what, v.Native, v.Created)
-	} else if v.Native == "unknown" {
-		// A concurrent edit during normal execution can also leave the
-		// result unknown. The status alone doesn't prove a host stop.
-		text = what + " has an unknown result. Check the files and /changes before trying again."
-	}
-	if v.Outcome == "denied" {
-		text += " The tool call was refused."
-	}
-	return text
+	return what + " in " + escape(v.Folder)
 }
 
 func checkLabel(name string) string {

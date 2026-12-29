@@ -23,6 +23,7 @@ func recentConsumption() ledger.Consumption {
 		ledger.TypeRuntimeToolRightsReceipt, ledger.TypeRuntimeTaskChanged, ledger.TypeRuntimeTaskListChanged, ledger.TypeRuntimeCapacityConfigured, ledger.TypeRuntimeLocalUsed,
 		ledger.TypeRuntimePaidRouteConfigured, ledger.TypeRuntimePaidReserved, ledger.TypeRuntimePaidDispatchIntent, ledger.TypeRuntimePaidResult,
 		ledger.TypeRuntimeCredentialChanged, ledger.TypeRuntimeSpendConfigured, ledger.TypeRuntimePaidOverrunAcknowledged,
+		ledger.TypeRuntimeReviewRequested, ledger.TypeRuntimeReviewResult,
 		ledger.TypeRuntimeCommandReturning, ledger.TypeRuntimeCommandEnded, ledger.TypeRuntimeFolderChangeIntended, ledger.TypeRuntimeFolderChangeResult,
 		ledger.TypeRuntimeOnlineServiceChanged, ledger.TypeRuntimeOnlineActionRequested, ledger.TypeRuntimeOnlineActionEnded,
 		ledger.TypeRuntimeEligibilityChanged, ledger.TypeRuntimeServiceObserved, ledger.TypeRuntimeServiceCauseChanged, ledger.TypeRuntimeServiceAgentChanged, ledger.TypeRuntimeServiceOutageNotice,
@@ -52,8 +53,9 @@ type history struct {
 	agents  map[uuid.UUID]registration
 	titles  map[uuid.UUID]title
 	labels  map[uuid.UUID]string
+	grants  map[uuid.UUID]ledger.Binding
 	calls   map[uuid.UUID]*openCall
-	effects map[int64]*openEffect
+	effects map[int64]launcher.TimelineRow
 	paid    map[uuid.UUID]*payment
 	routes  map[uuid.UUID]route
 	causes  map[uuid.UUID]serviceCause
@@ -62,12 +64,14 @@ type history struct {
 
 func newHistory() history {
 	return history{agents: make(map[uuid.UUID]registration), titles: make(map[uuid.UUID]title), labels: make(map[uuid.UUID]string),
-		calls: make(map[uuid.UUID]*openCall), effects: make(map[int64]*openEffect), paid: make(map[uuid.UUID]*payment),
+		grants: make(map[uuid.UUID]ledger.Binding),
+		calls:  make(map[uuid.UUID]*openCall), effects: make(map[int64]launcher.TimelineRow), paid: make(map[uuid.UUID]*payment),
 		routes: make(map[uuid.UUID]route), causes: make(map[uuid.UUID]serviceCause), members: make(map[[2]uuid.UUID]int64)}
 }
 
 func (h *history) size() int {
-	return len(h.agents) + len(h.titles) + len(h.labels) + len(h.calls) + len(h.effects) + len(h.paid) + len(h.routes) + len(h.causes) + len(h.members)
+	return len(h.agents) + len(h.titles) + len(h.labels) + len(h.grants) + len(h.calls) + len(h.effects) + len(h.paid) +
+		len(h.routes) + len(h.causes) + len(h.members)
 }
 
 func (h *history) checkOrigin(r launcher.TimelineRow) error {
@@ -171,15 +175,7 @@ func (q *Query) historicalRows(ctx context.Context, record ledger.Record, rows [
 		r.RequestID, r.Operation, r.Status = p.RequestID, p.Operation, "recorded"
 	case ledger.TypeRuntimeGrantIssued, ledger.TypeRuntimeGrantRevoked, ledger.TypeRuntimeToolRightsReceipt:
 		if record.TypeVersion == 1 && record.Type != ledger.TypeRuntimeToolRightsReceipt {
-			// An old grant can cover several operations; the envelope actor
-			// need not be the grantee. Never infer a recipient or scope.
-			if record.Type == ledger.TypeRuntimeGrantIssued {
-				_, err = ledger.DecodeRuntimeGrantIssued(record.Payload)
-				r.Status = "issued"
-			} else {
-				_, err = ledger.DecodeRuntimeGrantRevoked(record.Payload)
-				r.Status = "revoked"
-			}
+			err = q.oldGrant(record, r)
 			break
 		}
 		if s.owner == nil {
@@ -216,6 +212,11 @@ func (q *Query) historicalRows(ctx context.Context, record ledger.Record, rows [
 		}
 		r.Status = right.Action
 		r.Facts = &launcher.TimelineFacts{Right: &right}
+	case ledger.TypeRuntimeReviewRequested:
+		_, err = ledger.DecodeRuntimeReviewRequested(record.Payload)
+	case ledger.TypeRuntimeReviewResult:
+		p, e := ledger.DecodeRuntimeReviewResult(record.Payload)
+		r.Status, err = p.Verdict, e
 	case ledger.TypeRuntimeTaskChanged:
 		p, e := ledger.DecodeRuntimeTaskChanged(record.Payload)
 		err = e
@@ -264,11 +265,19 @@ func (q *Query) historicalRows(ctx context.Context, record ledger.Record, rows [
 			r.Facts = &launcher.TimelineFacts{ModelCalls: &p.ModelCalls}
 		}
 	case ledger.TypeRuntimeContinuationChanged:
-		count = slices.Contains([]string{"ready", "model_pending", "tool_pending", "finishing", "terminal"}, r.Status) && (r.Reason == "" || r.Reason == "none")
+		count = r.Status == "reconciling" || slices.Contains([]string{"ready", "model_pending", "tool_pending", "finishing", "terminal"}, r.Status) && (r.Reason == "" || r.Reason == "none")
 	case ledger.TypeRuntimeToolStarted, ledger.TypeRuntimeToolResult, ledger.TypeRuntimeCommandRequested, ledger.TypeRuntimeCommandReturning,
 		ledger.TypeRuntimeCommandEnded, ledger.TypeRuntimeFolderChangeIntended, ledger.TypeRuntimeFolderChangeResult,
 		ledger.TypeRuntimeOnlineServiceChanged, ledger.TypeRuntimeOnlineActionRequested, ledger.TypeRuntimeOnlineActionEnded:
 		count, err = q.toolRows(ctx, record, r)
+	case ledger.TypeRuntimeCredentialChanged:
+		p, e := ledger.DecodeRuntimeCredentialChanged(record.Payload)
+		r.Status, err = p.Action, e
+		count = record.Actor != ledger.ActorOwner
+	case ledger.TypeRuntimeSpendConfigured:
+		_, err = ledger.DecodeRuntimeSpendConfigured(record.Payload)
+	case ledger.TypeRuntimePaidOverrunAcknowledged:
+		_, err = ledger.DecodeRuntimePaidOverrunAcknowledged(record.Payload)
 	case ledger.TypeRuntimePaidRouteConfigured, ledger.TypeRuntimePaidReserved, ledger.TypeRuntimePaidDispatchIntent, ledger.TypeRuntimePaidResult:
 		count, err = q.moneyRow(record, r)
 	case ledger.TypeRuntimeServiceObserved, ledger.TypeRuntimeServiceCauseChanged, ledger.TypeRuntimeServiceAgentChanged, ledger.TypeRuntimeServiceOutageNotice:
@@ -310,7 +319,7 @@ func (q *Query) historicalRows(ctx context.Context, record ledger.Record, rows [
 		count = r.Status == "clean"
 	case ledger.TypeFinalizationIntended:
 		count = r.Status == "intended"
-	case ledger.TypePolicyActivationHoldChanged, ledger.TypePolicyActivationEnded:
+	case ledger.TypePolicyActivationRequested, ledger.TypePolicyActivationHoldChanged, ledger.TypePolicyActivationEnded, ledger.TypePolicyActivated:
 	case ledger.TypeValidationRequested, ledger.TypeValidationAttemptQueued, ledger.TypeValidationAttemptStarted, ledger.TypeValidationMidTurnRequested,
 		ledger.TypeValidationMidTurnCaptured, ledger.TypeValidationMidTurnCheckStarted:
 		count = true
@@ -321,6 +330,16 @@ func (q *Query) historicalRows(ctx context.Context, record ledger.Record, rows [
 	case ledger.TypeValidationRequestEnded, ledger.TypeValidationMidTurnCheckFinished, ledger.TypeValidationMidTurnEnded:
 		if r.Visibility != "sealed" && r.Join == "" {
 			parts, err = q.checkRows(ctx, record, r)
+			// The individual results speak for a completed run. A skipped
+			// check, resource warning or incomplete end still needs its row.
+			if record.Type == ledger.TypeValidationMidTurnEnded && err == nil && r.Status == "finished" && r.Reason == "completed" &&
+				len(parts) == 0 && r.Facts != nil && r.Facts.Checks != nil && r.Facts.Checks.ResourceState == "released" &&
+				q.disclose(q.plainRow(*r), false).Withheld == "" {
+				count, r.Facts = true, nil
+				if c := s.calls[r.ToolID]; c != nil && c.Start.Operation == "checks.run" && c.sameOrigin(*r) {
+					c.ordinaryEnd = true
+				}
+			}
 		}
 	default:
 		var receipt bool
@@ -330,6 +349,44 @@ func (q *Query) historicalRows(ctx context.Context, record ledger.Record, rows [
 		}
 	}
 	return parts, count, err
+}
+
+// A v1 grant can cover several operations. The envelope names the actor,
+// not necessarily the recipient. Confirm the binding before using that
+// row's historical name; never reassign the event for filtering.
+func (q *Query) oldGrant(record ledger.Record, r *launcher.TimelineRow) error {
+	var recipient ledger.Binding
+	if record.Type == ledger.TypeRuntimeGrantIssued {
+		p, err := ledger.DecodeRuntimeGrantIssued(record.Payload)
+		if err != nil {
+			return err
+		}
+		r.Status = "issued"
+		if q.selection.View == "plain" {
+			if _, exists := q.recent.grants[p.GrantID]; exists {
+				return fail("inspection_inconsistent")
+			}
+			if r.Withheld = q.guard(record.Payload); r.Withheld == "" {
+				recipient = p.Grantee
+			}
+			q.recent.grants[p.GrantID] = recipient
+		}
+	} else {
+		p, err := ledger.DecodeRuntimeGrantRevoked(record.Payload)
+		if err != nil {
+			return err
+		}
+		r.Status = "revoked"
+		if q.selection.View == "plain" {
+			r.Withheld = q.guard(record.Payload)
+			recipient = q.recent.grants[p.GrantID]
+			delete(q.recent.grants, p.GrantID)
+		}
+	}
+	if r.Withheld == "" && recipient.AgentID != (uuid.UUID{}) && r.AgentID == recipient.AgentID && r.ContextID == recipient.ContextID {
+		r.Purpose = "grantee"
+	}
+	return nil
 }
 
 func (q *Query) checkRows(ctx context.Context, record ledger.Record, r *launcher.TimelineRow) ([]launcher.TimelineRow, error) {

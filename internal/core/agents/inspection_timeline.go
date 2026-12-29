@@ -285,10 +285,20 @@ func (s *Service) TimelineNotice(ctx context.Context, c ledger.Commit, i int, e 
 			return nil, "unsupported"
 		}
 		n := session.FolderNotice{ToolID: tool, Operation: start.Operation, Outcome: result.Outcome, FolderID: a.WorkspaceID, Folder: request.Folder, Path: a.Path, NewPath: a.NewPath, Created: start.Operation == "folder.write" && a.ExpectedSHA256 == "absent"}
-		if end := e.Native; end != nil {
+		if r.Type == ledger.TypeRuntimeFolderChangeIntended || e.Native != nil {
 			intent := e.Intent
-			if intent == nil || intent.ToolID != tool || intent.FolderID != a.WorkspaceID || uint64(end.IntentSequence) != e.Request ||
+			if intent == nil || intent.ToolID != tool || intent.FolderID != a.WorkspaceID ||
 				request.Folder == "" || !matchesFolderPaths(intent.Entries, n) {
+				return nil, "unsupported"
+			}
+			if r.Type == ledger.TypeRuntimeFolderChangeIntended {
+				if r.Seq != e.Request {
+					return nil, "unsupported"
+				}
+				return n, ""
+			}
+			end := e.Native
+			if uint64(end.IntentSequence) != e.Request {
 				return nil, "unsupported"
 			}
 			n.Change, n.Native, n.Cause = e.Request, end.Outcome, end.Reason

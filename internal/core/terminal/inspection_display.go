@@ -9,6 +9,9 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
 )
 
+// Recovery also records "unreachable" for a call in flight at host loss.
+const recordedUnreachable = "No answer was recorded: the provider couldn't be reached, or the host stopped before the answer came. The message wasn't resent. Check the connection before sending it again."
+
 func (r *runner) inspectionAdvice(code string, n uint64, m message) string {
 	switch code {
 	case "diagnostic_required":
@@ -278,6 +281,8 @@ func (r *runner) inspectionRow(row launcher.TimelineRow, page launcher.Inspectio
 		check := row.ValidationID != (uuid.UUID{}) && c.Evidence != "live" && (row.Purpose == "validation" || row.Purpose == "")
 		if row.Withheld != "" {
 			text += r.inspectionAdvice(row.Withheld, n, m)
+		} else if code == "unreachable" && c.Evidence == "recorded" {
+			text += recordedUnreachable
 		} else if _, known := inspectionCauses[code]; known {
 			text += r.inspectionAdvice(code, n, m)
 		} else if check {

@@ -329,7 +329,8 @@ func (r *runner) serviceProblem(m message, spec ledger.ServiceCauseSpec, phase s
 		return
 	}
 	command := r.serviceCommand(&m)
-	r.report(m, serviceProblemText(spec.Code, spec.Provider, phase, command, r.messages.count+1))
+	cause := serviceCauseText(spec.Code, spec.Provider, command, r.messages.count+1)
+	r.report(m, serviceProblemText(spec.Code, cause, phase, command))
 }
 
 func serviceCauseText(code, provider, command string, n uint64) string {
@@ -340,11 +341,10 @@ func serviceCauseText(code, provider, command string, n uint64) string {
 	return cause
 }
 
-func serviceProblemText(code, provider, phase, command string, n uint64) string {
+func serviceProblemText(code, cause, phase, command string) string {
 	if phase == "ended" {
 		return "This outage ended; work wasn't resent. Check " + command + " before sending that work again."
 	}
-	cause := serviceCauseText(code, provider, command, n)
 	prefix := "Service is unavailable: "
 	switch phase {
 	case "pending":

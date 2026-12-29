@@ -141,12 +141,17 @@ func validRecentFolder(r TimelineRow, f *FolderNotice, view string) bool {
 		return false
 	}
 	switch r.Kind {
-	case "runtime.folder_change_result":
-		// The native end knows the change, not the later tool outcome.
-		return view == "plain" && f.Change == r.SourceSequence && f.Native == r.Status && f.Cause == r.Reason && f.Outcome == "" &&
-			f.FolderID != (uuid.UUID{}) && f.Folder != "" && f.Path != "" &&
-			slices.Contains([]string{"folder.write", "folder.edit", "folder.rename", "folder.delete"}, f.Operation) &&
-			(f.NewPath != "") == (f.Operation == "folder.rename") && (!f.Created || f.Operation == "folder.write")
+	case "runtime.folder_change_intended", "runtime.folder_change_result":
+		// Both records know the request. Neither knows the tool outcome.
+		if view != "plain" || f.Outcome != "" || f.FolderID == (uuid.UUID{}) || f.Folder == "" || f.Path == "" ||
+			!slices.Contains([]string{"folder.write", "folder.edit", "folder.rename", "folder.delete"}, f.Operation) ||
+			(f.NewPath != "") != (f.Operation == "folder.rename") || f.Created && f.Operation != "folder.write" {
+			return false
+		}
+		if r.Kind == "runtime.folder_change_intended" {
+			return r.Status == "requested" && r.Reason == "" && f.Change == 0 && f.Native == "" && f.Cause == ""
+		}
+		return f.Change == r.SourceSequence && f.Native == r.Status && f.Cause == r.Reason
 	case "runtime.tool_result":
 		return r.Status == f.Outcome && f.Change < r.Sequence && (f.Change == 0 || f.Change > r.SourceSequence) &&
 			(r.Reason == "" || r.Reason == f.Cause) && (r.Status != "ok" || f.Native == "" || f.Native == "applied") &&

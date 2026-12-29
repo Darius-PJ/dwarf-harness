@@ -375,6 +375,35 @@ func TestFolderOwnerCommands(t *testing.T) {
 		}
 	}
 	check("blue")
+	// A later result must not consume an intent: a page or time boundary
+	// can separate the two. Each source has its own guarded description.
+	history, err := client.Timeline(ctx, launcher.InspectTimeline{View: "plain"}, nil)
+	var requested, applied int
+	for {
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range history.Rows {
+			if v := row.Folder; v != nil && v.Folder == "Field notes" && v.Path == "note.txt" {
+				switch row.Status {
+				case "requested":
+					if v.Native != "" || v.Outcome != "" {
+						t.Fatal("an intent borrowed a later result", row)
+					}
+					requested++
+				case "applied":
+					applied++
+				}
+			}
+		}
+		if !history.Next {
+			break
+		}
+		history, err = client.InspectionNext(ctx, history.QueryID, nil)
+	}
+	if requested != 2 || applied != 2 {
+		t.Fatalf("create and edit: %d requests, %d results", requested, applied)
+	}
 	command("/tools take "+agent+" change folder "+filepath.ToSlash(strings.ToLower(path))+"/", "Taken away change folder", "/restore still work")
 	command("/tools take "+agent+" read folder", "Taken away read in every folder")
 	if got := rights(); len(got) != 0 {

@@ -88,6 +88,33 @@ func (r *runner) timelinePage(p launcher.InspectionPage) {
 		rows := remaining[:end]
 		remaining = remaining[end:]
 		row := rows[end-1]
+		run := 1
+		if p.View == "plain" {
+			if coveredOnPage(row, p.Rows) {
+				// A work ending can also report an unknown tool effect.
+				// Only the ending itself is repeated by the turn result.
+				if end == 1 {
+					continue
+				}
+				rows = rows[:end-1]
+				row = rows[len(rows)-1]
+			} else if end == 1 && (sealedCheck(row) || legacyRight(row)) {
+				for len(remaining) > 0 && sameReport(row, remaining[0]) {
+					next := remaining[0]
+					if sealedCheck(row) {
+						// Prefer the newest direct check selector, then a
+						// landing lookup, then the newest record itself.
+						chosen, candidate := timelineMessage(row, p), timelineMessage(next, p)
+						if chosen.output.Sequence == 0 && (candidate.output.Sequence != 0 || !chosen.canReadOutput() && candidate.canReadOutput()) {
+							row = next
+						}
+					}
+					remaining = remaining[1:]
+					run++
+				}
+				rows = []launcher.TimelineRow{row}
+			}
+		}
 		m := r.messages.record(entryMessage(rows, p))
 		if m.output.Sequence > 0 && (r.lastOutput == nil || r.lastOutput.output.Sequence != m.output.Sequence || r.lastOutput.output.Artifact != "diagnostic") {
 			r.lastOutput = &m
@@ -109,10 +136,16 @@ func (r *runner) timelinePage(p launcher.InspectionPage) {
 		}
 		agent, label := historyLabels(row)
 		var text string
-		if p.View == "details" {
+		switch {
+		case p.View == "details":
 			label = "DwarfHarness"
 			text = r.technicalTimeline(row, m)
-		} else {
+		case legacyRight(row):
+			text = legacyRightText(row, run)
+			label = "DwarfHarness"
+		case run > 1:
+			text = r.withheldChecks(row, m, run)
+		default:
 			text = r.entryText(rows, m, agent, p.Rows)
 		}
 		prefix := fmt.Sprintf("%s@%d %s: ", stamp, m.number, label)
@@ -134,6 +167,68 @@ func (r *runner) timelinePage(p launcher.InspectionPage) {
 	} else {
 		r.timelineLine("Beginning of this selection.")
 	}
+}
+
+func plainSource(row launcher.TimelineRow) bool {
+	return row.Join == "" && row.Withheld == "" && row.Visibility != "sealed" && (row.Facts == nil || row.Facts.Notice == "")
+}
+
+// Match only facts that the stronger entry actually reports on this
+// page. A time boundary, /more or withheld evidence can split any pair.
+func coveredOnPage(row launcher.TimelineRow, page []launcher.TimelineRow) bool {
+	if !plainSource(row) {
+		return false
+	}
+	switch row.Kind {
+	case ledger.TypeRuntimeFolderChangeIntended:
+		return row.Status == "requested" && slices.ContainsFunc(page, func(end launcher.TimelineRow) bool {
+			return end.Kind == ledger.TypeRuntimeFolderChangeResult && end.SourceSequence == row.Sequence &&
+				end.ToolID == row.ToolID && end.Operation == row.Operation && end.Status == "applied" &&
+				end.Reason == "" && plainSource(end) && (row.Folder == nil || end.Folder != nil)
+		})
+	case ledger.TypeRuntimePaidReceipt:
+		return row.Status == "unknown" && row.AttemptID != (uuid.UUID{}) && slices.ContainsFunc(page, func(result launcher.TimelineRow) bool {
+			return result.Kind == ledger.TypeRuntimePaidResult && result.AttemptID == row.AttemptID && result.Status == "unknown" &&
+				plainSource(result) && result.Facts != nil && result.Facts.Money != nil && result.Facts.Money.Micros != ""
+		})
+	case ledger.TypeRuntimeWorkEnded:
+		if row.Operation != "turn.start" || row.WorkID != row.TurnID || row.Status == "unknown" {
+			return false
+		}
+	case ledger.TypeRuntimeContinuationChanged:
+		if row.Status != "terminal" {
+			return false
+		}
+	default:
+		return false
+	}
+	return row.TurnID != (uuid.UUID{}) && slices.ContainsFunc(page, func(result launcher.TimelineRow) bool {
+		return result.Kind == ledger.TypeRuntimeTurnResult && result.TurnID == row.TurnID && result.Subrow == 0 && plainSource(result) &&
+			result.Facts != nil && result.Facts.ModelCalls != nil && (row.Kind == ledger.TypeRuntimeContinuationChanged || row.Status == result.Status)
+	})
+}
+
+func sealedCheck(row launcher.TimelineRow) bool {
+	return row.Visibility == "sealed" && row.Status == "sealed" && row.Join == "" && row.Withheld != "" &&
+		row.Kind != ledger.TypePromotionFailed && row.Kind != ledger.TypeValidationHookRefused
+}
+
+func legacyRight(row launcher.TimelineRow) bool {
+	return plainSource(row) && (row.Facts == nil || row.Facts.Right == nil) &&
+		(row.Kind == ledger.TypeRuntimeGrantIssued && row.Status == "issued" || row.Kind == ledger.TypeRuntimeGrantRevoked && row.Status == "revoked")
+}
+
+func sameReport(first, next launcher.TimelineRow) bool {
+	_, label := historyLabels(first)
+	_, other := historyLabels(next)
+	if label != other {
+		return false
+	}
+	if sealedCheck(first) {
+		return sealedCheck(next) && first.Withheld == next.Withheld
+	}
+	return legacyRight(next) && first.Kind == next.Kind && first.Purpose == next.Purpose &&
+		first.AgentID == next.AgentID && first.ContextID == next.ContextID
 }
 
 func (r *runner) technicalTimeline(row launcher.TimelineRow, m message) string {
@@ -220,9 +315,11 @@ func timelineMessage(row launcher.TimelineRow, p launcher.InspectionPage) messag
 			m.subject = turnMessage(m.ids).subject
 		}
 	case ledger.TypeValidationAttemptFinished, ledger.TypeValidationMidTurnCheckFinished:
-		// A sealed finish has no public attempt ID. Its own sequence still
-		// selects that finish under the output reader's diagnostic guard.
-		m.output = launcher.InspectOutput{Sequence: row.Sequence, Artifact: "diagnostic"}
+		// Only a sealed finish lacks the public attempt ID by design.
+		// Keep explicit streams and don't invent an interrupted attempt.
+		if row.Visibility == "sealed" && m.output.Artifact == "" {
+			m.output = launcher.InspectOutput{Sequence: row.Sequence, Artifact: "diagnostic"}
+		}
 	case ledger.TypePromotionFailed:
 		if row.RequestID != (uuid.UUID{}) {
 			m.subject = launcher.InspectCause{Kind: "landing", ID: row.RequestID}

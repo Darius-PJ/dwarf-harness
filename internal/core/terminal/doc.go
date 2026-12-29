@@ -81,7 +81,9 @@
 // In Plain, /timeline [details] [@N|JSON] shows recent events newest first.
 // Times are local; dates in filters still mean midnight UTC. Parts of one
 // event share a window number on a page. A split gets another on /more.
-// Each entry retains only its recorded coordinates.
+// Adjacent identical check-withholding notices and older rights changes
+// show a count. A group points to its newest check with an output selector,
+// otherwise its newest landing lookup or its newest record.
 // Automatic details never expand a timeline. The details flag includes
 // bookkeeping and technical fields, not diagnostic authorization. Each page
 // may scan through the original fixed height again, even with dates or an

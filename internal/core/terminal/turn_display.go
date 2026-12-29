@@ -637,13 +637,13 @@ func commandSentence(v launcher.CommandNotice, historical bool, format Format) s
 		recovery := session.CommandRecovery{Sequence: v.Sequence, Agent: v.Agent, Directory: v.Directory,
 			Closure: v.Closure, Cleanup: v.Cleanup, Interrupted: true, Project: v.Project, Applied: v.Applied, Unknown: v.Unknown}
 		if !historical {
-			return commandRecoveryText(recovery, true)
+			return commandRecoveryText(recovery, true, format)
 		}
 		missing := ""
 		if !v.HasResults {
 			missing = missingFiles
 		}
-		text = recoveredCommand(recovery, true, "", missing)
+		text = recoveredCommand(recovery, true, format, "", missing)
 	case v.Closure == "unconfirmed" || v.Reason == "command_unconfirmed":
 		if historical {
 			text = fmt.Sprintf("It wasn't confirmed that every process of command @%d ended. Its working copy was kept. Each start checks again.", v.Sequence)

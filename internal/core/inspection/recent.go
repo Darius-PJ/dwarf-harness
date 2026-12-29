@@ -126,12 +126,9 @@ func (q *Query) retainPlain(row launcher.TimelineRow, count bool) {
 		q.retain(row, 0) // match the previous boundary, without counting it
 		return
 	}
-	var open *openEffect
-	switch row.Kind {
-	case ledger.TypeRuntimePaidReserved:
-		open = &s.paid[row.AttemptID].openEffect
-	case ledger.TypeRuntimeFolderChangeIntended:
-		open = s.effects[row.Sequence]
+	var open *payment
+	if row.Kind == ledger.TypeRuntimePaidReserved {
+		open = s.paid[row.AttemptID]
 	}
 	if open == nil && (!count || row.Facts != nil) || row.Withheld != "" || row.Join != "" || row.Visibility == "sealed" {
 		q.retain(q.plainRow(row), 0)
@@ -151,23 +148,17 @@ func (q *Query) retainPlain(row launcher.TimelineRow, count bool) {
 	s.counted++
 }
 
-// A reservation or folder intent counts as bookkeeping unless it is still
-// open at H. Merge those bounded joins into the same tail, removing each
-// from the counts of all newer candidates.
+// Only a reservation waits for a later record. Merge holds still open at
+// H into the tail, removing each from the counts of all newer candidates.
 func (q *Query) includeHolds() {
 	s := q.recent
-	var holds []*openEffect
+	var holds []*payment
 	for _, a := range s.paid {
 		if a.pending {
-			holds = append(holds, &a.openEffect)
+			holds = append(holds, a)
 		}
 	}
-	for _, e := range s.effects {
-		if e.pending {
-			holds = append(holds, e)
-		}
-	}
-	slices.SortFunc(holds, func(a, b *openEffect) int {
+	slices.SortFunc(holds, func(a, b *payment) int {
 		if a.row.Sequence < b.row.Sequence {
 			return -1
 		}

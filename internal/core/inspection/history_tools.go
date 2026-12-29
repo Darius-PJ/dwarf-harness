@@ -22,12 +22,6 @@ type openCall struct {
 	ordinaryEnd bool
 }
 
-type openEffect struct {
-	row     launcher.TimelineRow
-	pending bool // selected and provisionally counted; no result yet
-	counted int64
-}
-
 func (c *openCall) sameOrigin(r launcher.TimelineRow) bool {
 	return c.row.AgentID == r.AgentID && c.row.SessionID == r.SessionID && c.row.ContextID == r.ContextID && c.row.TurnID == r.TurnID
 }
@@ -199,7 +193,7 @@ func (q *Query) toolRows(ctx context.Context, rec ledger.Record, r *launcher.Tim
 			}
 		case "checks.run":
 			if c.receipt != 0 || r.Status == "ok" || q.selection.View == "details" {
-				return false, nil
+				return c.receipt != 0 && c.ordinaryEnd && r.Status == "ok", nil
 			}
 		default:
 			if c.receipt != 0 {
@@ -233,9 +227,12 @@ func (q *Query) toolRows(ctx context.Context, rec ledger.Record, r *launcher.Tim
 		}
 		return false, nil
 	case ledger.TypeRuntimeCommandRequested, ledger.TypeRuntimeFolderChangeIntended, ledger.TypeRuntimeOnlineActionRequested:
-		return false, q.request(ctx, rec, r)
+		err := q.request(ctx, rec, r)
+		return r.Operation == "folder.command_change", err
 	default:
-		return rec.Type == ledger.TypeRuntimeCommandReturning, q.endEffect(ctx, rec, r)
+		err := q.endEffect(ctx, rec, r)
+		ordinaryChild := r.Operation == "folder.command_change" && r.Status == "applied" && r.Reason == ""
+		return rec.Type == ledger.TypeRuntimeCommandReturning || ordinaryChild, err
 	}
 }
 
@@ -333,8 +330,10 @@ func (q *Query) request(ctx context.Context, rec ledger.Record, r *launcher.Time
 			}
 		}
 	}
-	s.effects[r.Sequence] = &openEffect{row: *r}
-	if command != nil && c != nil {
+	s.effects[r.Sequence] = *r
+	// Only the tool's own intent has a request object. A restore or a
+	// command's file return must not borrow the command's arguments.
+	if c != nil && c.Request == rec.Seq && (command != nil || intent != nil && q.selection.View == "plain") {
 		return q.notice(ctx, r, c)
 	}
 	return nil
@@ -379,10 +378,10 @@ func (q *Query) endEffect(ctx context.Context, rec ledger.Record, r *launcher.Ti
 		r.Join = "effect"
 		return nil
 	}
-	if e.row.Kind != kind || r.AgentID != e.row.AgentID || r.SessionID != e.row.SessionID || r.ContextID != e.row.ContextID || r.TurnID != e.row.TurnID {
+	if e.Kind != kind || r.AgentID != e.AgentID || r.SessionID != e.SessionID || r.ContextID != e.ContextID || r.TurnID != e.TurnID {
 		return fail("inspection_inconsistent")
 	}
-	r.ToolID, r.WorkspaceID, r.Operation, r.ChangedCount = e.row.ToolID, e.row.WorkspaceID, e.row.Operation, e.row.ChangedCount
+	r.ToolID, r.WorkspaceID, r.Operation, r.ChangedCount = e.ToolID, e.WorkspaceID, e.Operation, e.ChangedCount
 	if rec.Type == ledger.TypeRuntimeCommandReturning {
 		return nil
 	}

@@ -15,7 +15,9 @@ type route struct {
 }
 
 type payment struct {
-	openEffect
+	row              launcher.TimelineRow
+	pending          bool // reservation selected and provisionally counted
+	counted          int64
 	version, maximum int64
 	search           uuid.UUID
 }
@@ -45,7 +47,7 @@ func (q *Query) moneyRow(record ledger.Record, r *launcher.TimelineRow) (bool, e
 			}
 		}
 		s.routes[p.RouteID] = v
-		r.Facts = &launcher.TimelineFacts{Notice: "unsupported"}
+		r.Purpose = v.class
 	case ledger.TypeRuntimePaidReserved:
 		p, err := ledger.DecodeRuntimePaidReserved(record.Payload)
 		if err != nil {
@@ -66,7 +68,7 @@ func (q *Query) moneyRow(record ledger.Record, r *launcher.TimelineRow) (bool, e
 			r.Join = "route"
 		}
 		r.AttemptID, r.Status = p.AttemptID, "reserved"
-		a := &payment{openEffect: openEffect{row: *r}, version: p.Version, maximum: p.Quote.MaximumMicros}
+		a := &payment{row: *r, version: p.Version, maximum: p.Quote.MaximumMicros}
 		if call := s.byEffect(record.OperationID); call != nil {
 			if call.Start.Operation != "web.search" || !call.sameOrigin(*r) || r.Purpose == "model" {
 				return false, fail("inspection_inconsistent")

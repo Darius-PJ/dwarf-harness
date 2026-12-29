@@ -11,7 +11,7 @@ import (
 // WriteCommandRecovery distinguishes an interrupted call from a later
 // cleanup attempt. A quarantine is never described as a successful stop.
 func WriteCommandRecovery(w io.Writer, r session.CommandRecovery) error {
-	_, err := fmt.Fprintln(w, commandRecoveryText(r, false))
+	_, err := fmt.Fprintln(w, commandRecoveryText(r, false, Plain))
 	return err
 }
 
@@ -19,15 +19,15 @@ func (r *runner) commandRecovery(reports []launcher.CommandRecovery) {
 	for _, v := range reports {
 		m := message{}
 		m.sequence("command", v.Sequence)
-		r.folderMessage(m, "command.recovery="+toolsLogList(v), commandRecoveryText(session.CommandRecovery(v), false))
+		r.folderMessage(m, "command.recovery="+toolsLogList(v), commandRecoveryText(session.CommandRecovery(v), false, r.cfg.Format))
 	}
 }
 
-func commandRecoveryText(r session.CommandRecovery, historical bool) string {
-	return recoveredCommand(r, historical, " at "+folderQuote(r.Directory), "")
+func commandRecoveryText(r session.CommandRecovery, historical bool, format Format) string {
+	return recoveredCommand(r, historical, format, " at "+folderQuote(r.Directory), "")
 }
 
-func recoveredCommand(r session.CommandRecovery, historical bool, location, missingFiles string) string {
+func recoveredCommand(r session.CommandRecovery, historical bool, format Format, location, missingFiles string) string {
 	line := fmt.Sprintf("Command @%d (%s)", r.Sequence, escape(r.Agent))
 	if r.Interrupted {
 		line += " was cut off when the host stopped."
@@ -60,6 +60,8 @@ func recoveredCommand(r session.CommandRecovery, historical bool, location, miss
 			line += " No files had been returned."
 		case r.Project:
 			line += " " + count + " had been returned to the working copy; the others were not."
+		case format == Log:
+			line += " " + count + " had been returned (/changes " + escape(r.Agent) + "); the others were not."
 		default:
 			line += fmt.Sprintf(" %s had been returned; the others were not. Type /changes @%d to see which.", count, r.Sequence)
 		}
