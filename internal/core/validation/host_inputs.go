@@ -63,19 +63,27 @@ func (h *hostInputs) include(source, name string) bool {
 }
 
 func headerName(name string) bool {
-	if name == "" || !ledger.ValidResourcePath(name) || strings.Contains(name, "/") || strings.Contains(name, "..") || strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
+	if name == "" || !ledger.ValidResourcePath(name) || strings.Contains(name, "..") || strings.HasSuffix(name, ".") {
 		return false
 	}
-	// Windows devices remain reserved with an extension or spaces before it.
+	// Keep names ASCII: cmd/asm rewrites · to . and ∕ to / even inside macro string tokens.
+	for _, c := range name {
+		switch {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9', c == '_', c == '-', c == '.':
+		default:
+			return false
+		}
+	}
+	// Windows devices remain reserved with an extension.
 	base, _, _ := strings.Cut(name, ".")
-	base = strings.ToUpper(strings.TrimRight(base, " "))
+	base = strings.ToUpper(base)
 	switch base {
-	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
+	case "CON", "PRN", "AUX", "NUL":
 		return false
 	}
 	if strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT") {
 		switch base[3:] {
-		case "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³":
+		case "1", "2", "3", "4", "5", "6", "7", "8", "9":
 			return false
 		}
 	}
@@ -151,14 +159,14 @@ func scanAssembly(r io.Reader, include func(string) bool) int {
 			if !begin || s.Scan() != scanner.Ident {
 				return line
 			}
+			// Every directive needs a newline: at EOF cmd/asm can continue it in the including file.
 			switch s.TokenText() {
 			case "include":
 				if s.Scan() != scanner.String {
 					return line
 				}
 				name, err := strconv.Unquote(s.TokenText())
-				end := s.Scan()
-				if err != nil || end != '\n' && end != scanner.EOF || !include(name) {
+				if err != nil || s.Scan() != '\n' || !include(name) {
 					return line
 				}
 			case "define":

@@ -33,6 +33,8 @@ func TestHostIncludePolicy(t *testing.T) {
 		{"shadow", map[string]string{"run.s": "#include \"textflag.h\"\n", "textflag.h": "#include \"C:\\\\outside\"\n"}, "textflag.h", 1},
 		{"sibling package", map[string]string{"a/run.s": "#include \"own.h\"\n", "b/own.h": ""}, "a/run.s", 1},
 		{"decoded separator", map[string]string{"run.s": "#include \"sub\\x2fown.h\"\n", "sub/own.h": ""}, "run.s", 1},
+		{"rewritten name", map[string]string{"run.s": "#include \"a·b∕c.h\"\n", "a·b∕c.h": ""}, "run.s", 1},
+		{"unterminated include", map[string]string{"run.s": "#include \"own.h\"\n", "own.h": "#include \"textflag.h\""}, "own.h", 1},
 		{"continued definition", map[string]string{"run.s": "#define BAD \\\n #include \"textflag.h\"\n"}, "run.s", 1},
 		{"macro target", map[string]string{"run.s": "#define H \"textflag.h\"\n#include H\n"}, "run.s", 2},
 		{"unexpected directive", map[string]string{"run.s": "#pragma once\n"}, "run.s", 1},
