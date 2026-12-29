@@ -364,6 +364,38 @@ func TestTimelineResultsAndOpenHolds(t *testing.T) {
 	}
 }
 
+func TestTimelineServiceCause(t *testing.T) {
+	t.Parallel()
+	// One turn, two observations: a provider failure and a refused
+	// command. Looking up either writer or just the turn is wrong.
+	store := savedChapter(t, "f3/91", 145)
+	store.colony = uuid.MustParse("019a9100-0000-7000-8000-000000000100")
+	from := int64(1792886379000000000)
+	rows := firstRows(timeline(t, store, launcher.InspectTimeline{View: "plain", From: &from}, false, cleanVeto, 2))
+	paid, refused := rows[134], rows[144]
+	for _, event := range []struct {
+		row     launcher.TimelineRow
+		subject launcher.InspectCause
+		code    string
+	}{
+		{paid, launcher.InspectCause{Kind: "paid", ID: paid.AttemptID}, "overloaded"},
+		{refused, launcher.InspectCause{Kind: "command", ID: refused.OperationID}, "process_unconfirmed"},
+	} {
+		if event.row.ObservationID == (uuid.UUID{}) || event.row.ObservationID == event.subject.ID {
+			t.Fatalf("lost observation identity: %+v", event.row)
+		}
+		found := false
+		for _, cause := range causeRows(t, store, event.subject, nil) {
+			if cause.Sequence == event.row.Sequence && cause.Cause != nil && cause.Cause.Code == event.code {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("missing recorded service cause %s for %+v", event.code, event.row)
+		}
+	}
+}
+
 func TestTimelineGuardAndNoEffects(t *testing.T) {
 	t.Parallel()
 	source := savedChapter(t, "f4/152", 378)

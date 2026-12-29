@@ -15,11 +15,9 @@ type route struct {
 }
 
 type payment struct {
-	row              launcher.TimelineRow
+	openEffect
 	version, maximum int64
 	search           uuid.UUID
-	pending          bool // selected reservation without a result at this height
-	counted          int64
 }
 
 // A reservation is not a charge. Only open holds need to survive the next
@@ -68,7 +66,7 @@ func (q *Query) moneyRow(record ledger.Record, r *launcher.TimelineRow) (bool, e
 			r.Join = "route"
 		}
 		r.AttemptID, r.Status = p.AttemptID, "reserved"
-		a := &payment{row: *r, version: p.Version, maximum: p.Quote.MaximumMicros}
+		a := &payment{openEffect: openEffect{row: *r}, version: p.Version, maximum: p.Quote.MaximumMicros}
 		if call := s.byEffect(record.OperationID); call != nil {
 			if call.Start.Operation != "web.search" || !call.sameOrigin(*r) || r.Purpose == "model" {
 				return false, fail("inspection_inconsistent")
@@ -181,6 +179,8 @@ func (q *Query) serviceRow(record ledger.Record, r *launcher.TimelineRow) (bool,
 			return false, err
 		}
 		r.Status, r.Reason = p.Source.Kind, p.Source.Reason
+		// Match the cause reader's source, not the observation writer.
+		r.ObservationID, r.AttemptID, r.OperationID = p.ObservationID, p.Source.AttemptID, p.Source.CommandID
 		if p.Cause != nil {
 			serviceFacts(r, *p.Cause)
 			return false, nil

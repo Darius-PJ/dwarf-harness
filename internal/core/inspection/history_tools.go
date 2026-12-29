@@ -23,7 +23,9 @@ type openCall struct {
 }
 
 type openEffect struct {
-	row launcher.TimelineRow
+	row     launcher.TimelineRow
+	pending bool // selected and provisionally counted; no result yet
+	counted int64
 }
 
 func (c *openCall) sameOrigin(r launcher.TimelineRow) bool {
@@ -277,6 +279,7 @@ func (q *Query) request(ctx context.Context, rec ledger.Record, r *launcher.Time
 	var digest ledger.Digest
 	var command *ledger.CommandRunArguments
 	var online *ledger.OnlineCallArguments
+	var intent *ledger.FolderIntentArguments
 	s := q.recent
 	switch rec.Type {
 	case ledger.TypeRuntimeCommandRequested:
@@ -299,6 +302,7 @@ func (q *Query) request(ctx context.Context, rec ledger.Record, r *launcher.Time
 			return err
 		}
 		a := p.Submission.Arguments.(ledger.FolderIntentArguments)
+		intent = &a
 		r.Operation, r.ToolID, started, digest, r.ChangedCount = p.Submission.Operation, a.ToolID, a.StartedSequence, a.RequestSHA256, int64(len(a.Entries))
 		if a.RestoreOf > 0 {
 			r.SourceSequence = a.RestoreOf
@@ -319,7 +323,7 @@ func (q *Query) request(ctx context.Context, rec ledger.Record, r *launcher.Time
 				return fail("inspection_inconsistent")
 			}
 			if !child {
-				c.Command, c.Online, c.Request, c.guard = command, online, rec.Seq, guard
+				c.Command, c.Online, c.Intent, c.Request, c.guard = command, online, intent, rec.Seq, guard
 				if online != nil {
 					c.Label = s.labels[online.ServiceID]
 				}
@@ -329,7 +333,7 @@ func (q *Query) request(ctx context.Context, rec ledger.Record, r *launcher.Time
 			}
 		}
 	}
-	s.effects[r.Sequence] = openEffect{*r}
+	s.effects[r.Sequence] = &openEffect{row: *r}
 	if command != nil && c != nil {
 		return q.notice(ctx, r, c)
 	}
@@ -399,7 +403,15 @@ func (q *Query) endEffect(ctx context.Context, rec ledger.Record, r *launcher.Ti
 		c.guard = q.guard(rec.Payload)
 	}
 	if folder != nil {
-		c.ordinaryEnd = q.selectedRecent(*r) && folder.Outcome == "applied" && folder.Reason != "recovered"
+		if q.selection.View == "plain" {
+			if err := q.notice(ctx, r, c); err != nil {
+				return err
+			}
+			// A bare outcome cannot replace the tool's description. The
+			// names must survive both the source and outgoing guards.
+			c.ordinaryEnd = r.Folder != nil && folder.Outcome == "applied" && folder.Reason == "" &&
+				q.disclose(q.plainRow(*r), false).Withheld == ""
+		}
 		return nil
 	}
 	if err := q.notice(ctx, r, c); err != nil {

@@ -115,6 +115,42 @@ func openOwnerWindow(t *testing.T, ctx context.Context, fixture agents.TerminalH
 	return h, rows[0].AgentName, transport, reopened
 }
 
+// Read to the end through the ordinary window. A pending scan asks for
+// /more too, even though it hasn't returned any numbered entries yet.
+func (h *terminalView) ownerHistory(t *testing.T, at *int, line string) string {
+	t.Helper()
+	before := h.text()
+	h.send(t, line)
+	for {
+		*at = h.wait(t, *at+1, "DwarfHarness: ")
+		text := h.line(*at)
+		if !strings.HasPrefix(text, "DwarfHarness: ") {
+			continue
+		}
+		switch {
+		case strings.Contains(text, "/more"):
+			h.send(t, "/more")
+		case strings.Contains(text, "Beginning of"):
+			return strings.TrimPrefix(h.text(), before)
+		}
+	}
+}
+
+func historyReference(t *testing.T, history, fragment string) string {
+	t.Helper()
+	for line := range strings.SplitSeq(history, "\n") {
+		if strings.Contains(line, fragment) {
+			_, suffix, _ := strings.Cut(line, "@")
+			var n int
+			if _, err := fmt.Sscanf(suffix, "%d", &n); err == nil {
+				return fmt.Sprintf("@%d", n)
+			}
+		}
+	}
+	t.Fatal("missing window reference", fragment, history)
+	return ""
+}
+
 func TestCommandOwnerCommands(t *testing.T) {
 	t.Parallel()
 	ctx := terminalTestContext(t)
@@ -190,7 +226,7 @@ func TestCommandOwnerCommands(t *testing.T) {
 		t.Fatal("missing command number", start)
 	}
 	ref := fmt.Sprintf("@%d", n)
-	at = h.wait(t, at+1, "Command "+ref+" exited 1", "3 files changed", "/changes "+agent)
+	at = h.wait(t, at+1, "Command "+ref, "exit code 1", "3 files", "/changes "+ref)
 	if line := h.line(at); strings.Contains(line, "/cause") {
 		t.Fatal("an exit code alone has no further cause", line)
 	}
@@ -231,23 +267,11 @@ func TestCommandOwnerCommands(t *testing.T) {
 
 	h, _, _, _ = openOwnerWindow(t, ctx, fixture, false)
 	at = h.wait(t, 0, "You're talking to")
-	before = h.text()
-	page := command("/timeline", "timeline as_of=")
-	for strings.Contains(page, "next: /more") {
-		page = command("/more", "timeline as_of=")
+	history := h.ownerHistory(t, &at, "/timeline")
+	if !strings.Contains(history, "echo first") || !strings.Contains(history, "exit code 1") || !strings.Contains(history, "3 files in Work notes") || !strings.Contains(history, "/changes "+ref) {
+		t.Fatal("missing command or its file listing", history)
 	}
-	history := strings.TrimPrefix(h.text(), before)
-	if !strings.Contains(history, "Command "+ref+" started in Work notes") || !strings.Contains(history, "Command "+ref+" exited 1") {
-		t.Fatal("missing command history", history)
-	}
-	// Ask about the second tool explicitly, without a redundant /cause hint.
-	_, first, _ := strings.Cut(history, "operation=command.run tool=")
-	_, second, _ := strings.Cut(first, "operation=command.run tool=")
-	tool, _, ok := strings.Cut(second, " ")
-	if !ok {
-		t.Fatal("missing stopped tool", history)
-	}
-	command(fmt.Sprintf(`/cause {"tool":%q}`, tool), "was stopped", "ran longer than")
+	command("/cause "+historyReference(t, history, "ran longer than"), "was stopped", "ran longer than")
 	before = h.text()
 	command("/output "+ref, "output as_of=")
 	output := strings.TrimPrefix(h.text(), before)

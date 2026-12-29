@@ -24,6 +24,8 @@ func (r *runner) incompleteHistory(row launcher.TimelineRow, m message, why stri
 		text = "NOT LANDED."
 	case row.Kind == ledger.TypeValidationHookRefused:
 		text = hookRefusalText("")
+	case row.Kind == ledger.TypeRuntimeFolderChangeResult:
+		text = historyFolder(row, m)
 	case row.Kind == ledger.TypeRuntimePaidReserved:
 		text = "Money was reserved for a paid call. This isn't a charge. See /spend."
 	case row.Kind == ledger.TypeRuntimePaidResult && row.Status == "unknown":
@@ -33,7 +35,9 @@ func (r *runner) incompleteHistory(row launcher.TimelineRow, m message, why stri
 		if onlineAction(row.Operation) || row.Kind == ledger.TypeRuntimeOnlineActionEnded {
 			text = "The service action's outcome is unknown. It may have happened. Nothing will repeat it. Check the service before asking for another action."
 		}
-	case row.Status == "denied", row.Status == "refused", row.Status == "rejected", row.Status == "invalid_argument":
+	case row.Status == "denied", row.Status == "refused", row.Status == "rejected", row.Status == "invalid_argument",
+		strings.HasSuffix(row.Status, "_refusal"), strings.HasSuffix(row.Status, "_denied"), strings.HasSuffix(row.Status, "_refused"),
+		row.Status == "failed" && strings.HasSuffix(row.Kind, "_receipt"):
 		text = "The request was refused."
 		if row.Kind == ledger.TypeRuntimeToolResult {
 			text = "A tool call was refused."
@@ -63,9 +67,10 @@ func (r *runner) incompleteHistory(row launcher.TimelineRow, m message, why stri
 		}
 	} else if row.Withheld == "withheld_local_content" {
 		if o := row.Output; o != nil && outputArtifact(o.Artifact) {
-			return "Check output is withheld here. To read what can be shown: " + r.outputFileCommand(m.number, o.Artifact) + "."
+			why = "Check output is withheld here. To read what can be shown: " + r.outputFileCommand(m.number, o.Artifact) + "."
+		} else {
+			why = "Local paths are withheld."
 		}
-		return "Local paths are withheld."
 	}
 	if row.Join != "" {
 		why += " " + r.timelineFailure("record_unavailable")
@@ -96,7 +101,10 @@ func (r *runner) entryText(rows []launcher.TimelineRow, m message, agent string,
 	}
 	var parts []string
 	for _, row := range slices.Backward(rows) {
-		parts = append(parts, r.historyText(row, m, agent))
+		text := r.historyText(row, m, agent)
+		if main.Kind != ledger.TypeValidationVisibilityChanged || !slices.Contains(parts, text) {
+			parts = append(parts, text)
+		}
 	}
 	return strings.Join(parts, "\n")
 }
@@ -138,18 +146,23 @@ func resultUpdate(row launcher.TimelineRow, page []launcher.TimelineRow, agent s
 			}
 		case ledger.TypeRuntimeFolderChangeResult:
 			v := row.Folder
-			if v == nil || v.Change != end.SourceSequence {
+			if v == nil || end.Folder == nil || v.Change != end.SourceSequence {
 				continue
 			}
 			switch {
+			case v.Outcome == "denied":
+				if v.Native == "applied" {
+					return "The result was withheld from " + agent + ". The change stays."
+				}
+				return "The tool call was refused."
 			case v.Native == "unknown":
 				return agent + " was told that the outcome is unknown."
 			case v.Native == "not_applied":
 				return agent + " was told the change wasn't applied."
-			case v.Outcome == "denied":
-				return "The result was withheld from " + agent + ". The change stays."
 			case v.Outcome != "ok":
 				return agent + "'s turn stopped. The change stays."
+			default:
+				return agent + " was told the change went in."
 			}
 		case ledger.TypeRuntimeCommandEnded:
 			v := row.Command
@@ -412,7 +425,7 @@ func (r *runner) historicalNotice(row launcher.TimelineRow, m message, agent str
 	switch {
 	case row.Command != nil:
 		c := row.Command
-		text := commandSentence(*c, true)
+		text := commandSentence(*c, true, Plain)
 		if row.Join != "" {
 			if c.Command == "" {
 				text += " The command text is unavailable."
@@ -433,6 +446,8 @@ func (r *runner) historicalNotice(row launcher.TimelineRow, m message, agent str
 		return webText(agent, row.Web.Cause)
 	case row.Searched != nil:
 		return searchText(agent, *row.Searched)
+	case row.Folder.Native != "":
+		return historicalChange(agent, *row.Folder)
 	default:
 		return folderText(agent, *row.Folder, true)
 	}
@@ -592,14 +607,20 @@ func historyTaskList(row launcher.TimelineRow, m message, agent string) string {
 }
 
 func historyFolder(row launcher.TimelineRow, m message) string {
-	what := fmt.Sprintf("Change @%d", m.restore)
-	if row.Operation == "folder.restore" {
-		what = fmt.Sprintf("Your restore (change @%d)", m.restore)
-	} else if row.Operation == "folder.command_change" {
-		what = fmt.Sprintf("The command's change @%d", m.restore)
+	what := "A folder change"
+	if m.restore != 0 {
+		what = fmt.Sprintf("Change @%d", m.restore)
+		if row.Operation == "folder.restore" {
+			what = fmt.Sprintf("Your restore (change @%d)", m.restore)
+		} else if row.Operation == "folder.command_change" {
+			what = fmt.Sprintf("The command's change @%d", m.restore)
+		}
 	}
 	if row.Kind == ledger.TypeRuntimeFolderChangeIntended {
 		return what + " was requested. This doesn't confirm a change."
+	}
+	if row.Reason == "recovered" {
+		return recoveredChange(what, row.Status, false)
 	}
 	switch row.Status {
 	case "applied":
@@ -609,6 +630,69 @@ func historyFolder(row launcher.TimelineRow, m message) string {
 	default:
 		return what + " has an unknown result. Check the files and /changes before trying again."
 	}
+}
+
+// A recovery says what the host found then, not what is on disk now.
+func recoveredChange(what, outcome string, created bool) string {
+	cutoff := what + " was cut off when the host stopped. "
+	switch outcome {
+	case "applied":
+		return cutoff + "At recovery the host confirmed the change had been applied."
+	case "not_applied":
+		if created {
+			return cutoff + "At recovery the name was free; the file hadn't been created."
+		}
+		return cutoff + "At recovery the host confirmed the change hadn't been applied."
+	default:
+		return cutoff + "The result was still unknown at recovery. Check the files and /changes before trying again."
+	}
+}
+
+func historicalChange(agent string, v launcher.FolderNotice) string {
+	if v.Native == "applied" && v.Cause != "recovered" {
+		text := agent + " " + folderAction(v, true)
+		if !strings.HasSuffix(text, ".") {
+			text += "."
+		}
+		switch v.Outcome {
+		case "", "ok":
+		case "denied":
+			text += " The result was withheld from " + agent + ". The change stays."
+		default:
+			text += " The turn stopped. The change stays."
+		}
+		return text
+	}
+	action := "rewrite"
+	switch v.Operation {
+	case "folder.rename":
+		action = "rename"
+	case "folder.delete":
+		action = "delete"
+	case "folder.edit":
+		action = "edit"
+	case "folder.write":
+		if v.Created {
+			action = "create"
+		}
+	}
+	what := fmt.Sprintf("%s's request to %s %s", agent, action, folderQuote(v.Path))
+	if v.NewPath != "" {
+		what += " to " + folderQuote(v.NewPath)
+	}
+	what += fmt.Sprintf(" in %s (change @%d)", escape(v.Folder), v.Change)
+	text := what + " wasn't applied."
+	if v.Cause == "recovered" {
+		text = recoveredChange(what, v.Native, v.Created)
+	} else if v.Native == "unknown" {
+		// A concurrent edit during normal execution can also leave the
+		// result unknown. The status alone doesn't prove a host stop.
+		text = what + " has an unknown result. Check the files and /changes before trying again."
+	}
+	if v.Outcome == "denied" {
+		text += " The tool call was refused."
+	}
+	return text
 }
 
 func checkLabel(name string) string {

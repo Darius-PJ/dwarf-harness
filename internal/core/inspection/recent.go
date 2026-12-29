@@ -26,6 +26,7 @@ type TimelineEvidence struct {
 	Start            ledger.RuntimeToolStarted
 	Command          *ledger.CommandRunArguments
 	End              *ledger.CommandEndArguments
+	Intent           *ledger.FolderIntentArguments
 	Native           *ledger.FolderResultArguments
 	Online           *ledger.OnlineCallArguments
 	Reply            *ledger.OnlineEndArguments
@@ -125,38 +126,48 @@ func (q *Query) retainPlain(row launcher.TimelineRow, count bool) {
 		q.retain(row, 0) // match the previous boundary, without counting it
 		return
 	}
-	reservation := row.Kind == ledger.TypeRuntimePaidReserved
-	if (!reservation && !count) || row.Withheld != "" || row.Join != "" || row.Visibility == "sealed" || row.Facts != nil && !reservation {
+	var open *openEffect
+	switch row.Kind {
+	case ledger.TypeRuntimePaidReserved:
+		open = &s.paid[row.AttemptID].openEffect
+	case ledger.TypeRuntimeFolderChangeIntended:
+		open = s.effects[row.Sequence]
+	}
+	if open == nil && (!count || row.Facts != nil) || row.Withheld != "" || row.Join != "" || row.Visibility == "sealed" {
 		q.retain(q.plainRow(row), 0)
 		return
 	}
-	if reservation || row.Kind == ledger.TypeRuntimeToolResult {
+	if open != nil || row.Kind == ledger.TypeRuntimeToolResult {
 		// A veto is news even when the notice would otherwise be routine.
 		plain := q.disclose(q.plainRow(row), false)
 		if plain.Withheld != "" {
 			q.retain(plain, 0)
 			return
 		}
-		if reservation {
-			a := s.paid[row.AttemptID]
-			a.row, a.pending, a.counted = plain, true, s.counted
+		if open != nil {
+			open.row, open.pending, open.counted = plain, true, s.counted
 		}
 	}
 	s.counted++
 }
 
-// Reservations provisionally count as bookkeeping. At H, only the bounded
-// open-payment joins can still have one to display. Merge these into the
-// same tail, removing each from the counts of all newer candidates.
+// A reservation or folder intent counts as bookkeeping unless it is still
+// open at H. Merge those bounded joins into the same tail, removing each
+// from the counts of all newer candidates.
 func (q *Query) includeHolds() {
 	s := q.recent
-	var holds []*payment
+	var holds []*openEffect
 	for _, a := range s.paid {
 		if a.pending {
-			holds = append(holds, a)
+			holds = append(holds, &a.openEffect)
 		}
 	}
-	slices.SortFunc(holds, func(a, b *payment) int {
+	for _, e := range s.effects {
+		if e.pending {
+			holds = append(holds, e)
+		}
+	}
+	slices.SortFunc(holds, func(a, b *openEffect) int {
 		if a.row.Sequence < b.row.Sequence {
 			return -1
 		}
@@ -339,7 +350,12 @@ func (q *Query) disclose(row launcher.TimelineRow, sealed bool) launcher.Timelin
 		row.Command, row.Folder, row.Web, row.Searched, row.Online = nil, nil, nil, nil, nil
 		row.WorkspacePath, row.ChangedPath = "", ""
 		if row.Withheld != "withheld_local_content" {
-			row.CheckName, row.TestName, row.Reason, row.Output = "", "", "", nil
+			row.CheckName, row.TestName, row.Output = "", "", nil
+			// The closed recovery decision is independent of the files'
+			// names. Do not pass through any free-form failure reason.
+			if row.Kind != ledger.TypeRuntimeFolderChangeResult || row.Reason != "recovered" {
+				row.Reason = ""
+			}
 		}
 	}
 	return row

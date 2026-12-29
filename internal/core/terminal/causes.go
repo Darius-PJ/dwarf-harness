@@ -61,7 +61,7 @@ func recoveredCommand(r session.CommandRecovery, historical bool, location, miss
 		case r.Project:
 			line += " " + count + " had been returned to the working copy; the others were not."
 		default:
-			line += " " + count + " had been returned (/changes " + escape(r.Agent) + "); the others were not."
+			line += fmt.Sprintf(" %s had been returned; the others were not. Type /changes @%d to see which.", count, r.Sequence)
 		}
 	}
 	return line

@@ -598,19 +598,15 @@ func (r *runner) showCommand(m message, row launcher.TimelineRow) {
 		if v.Outcome != "" {
 			kind = "command.finished"
 		}
-		r.logMessage(m, m.ids, "event", kind+" "+escape(toolsLogList(v))+" "+commandText(v))
+		r.logMessage(m, m.ids, "event", kind+" "+escape(toolsLogList(v))+" "+commandSentence(v, false, Log))
 		return
 	}
-	r.report(m, commandText(v))
+	r.report(m, commandSentence(v, false, Plain))
 }
 
-func commandText(v launcher.CommandNotice) string {
-	return commandSentence(v, false)
-}
-
-func commandSentence(v launcher.CommandNotice, historical bool) string {
+func commandSentence(v launcher.CommandNotice, historical bool, format Format) string {
 	agent, where, cmd := escape(v.Agent), escape(v.Workspace), escape(v.Command)
-	if where == "" {
+	if where == "" && !historical {
 		where = "(name unavailable)"
 	}
 	if cmd == "" {
@@ -618,9 +614,19 @@ func commandSentence(v launcher.CommandNotice, historical bool) string {
 	}
 	hint := ""
 	if v.Project {
-		where = "the working copy of " + where
+		if where == "" {
+			where = "the working copy"
+		} else {
+			where = "the working copy of " + where
+		}
 	} else if v.HasResults {
-		hint = " /changes " + agent + " lists them."
+		hint = fmt.Sprintf(" Type /changes @%d to see which.", v.Sequence)
+		if format == Log {
+			hint = " /changes " + agent + " lists them."
+		}
+	}
+	if where != "" {
+		where = " in " + where
 	}
 	label := fmt.Sprintf("Command @%d", v.Sequence)
 	seconds := strconv.FormatFloat(float64(v.LimitMS)/1000, 'f', -1, 64)
@@ -645,9 +651,9 @@ func commandSentence(v launcher.CommandNotice, historical bool) string {
 			text = fmt.Sprintf("It is unknown whether every process of command @%d ended. No files were returned; its working copy is kept at %s. Restart dwarf-harness; each start checks again.", v.Sequence, folderQuote(v.Directory))
 		}
 	case v.Outcome == "" && historical:
-		text = fmt.Sprintf("%s was requested in %s, without network: %s (limit %s s).", label, where, cmd, seconds)
+		text = fmt.Sprintf("%s was requested%s, without network: %s (limit %s s).", label, where, cmd, seconds)
 	case v.Outcome == "":
-		text = fmt.Sprintf("%s started in %s, without network: %s (limit %s s).", label, where, cmd, seconds)
+		text = fmt.Sprintf("%s started%s, without network: %s (limit %s s).", label, where, cmd, seconds)
 	case v.Outcome == "not_started":
 		folder := "the colony's folder"
 		if !historical {
@@ -675,7 +681,10 @@ func commandSentence(v launcher.CommandNotice, historical bool) string {
 		}
 		text = label + " was stopped: " + reason + ". Every process ended; no files were returned."
 	case v.Outcome == "exited" && v.ExitCode != nil:
-		text = fmt.Sprintf("%s exited %d", label, *v.ExitCode)
+		text = fmt.Sprintf("%s ended with exit code %d", label, *v.ExitCode)
+		if format == Log || v.Project {
+			text = fmt.Sprintf("%s exited %d", label, *v.ExitCode)
+		}
 		switch {
 		case v.Reason == "command_return_bound":
 			text += ". It changed more than 512 files or 16 MiB, or left more than 8,192 files, so none were returned."
@@ -695,8 +704,12 @@ func commandSentence(v launcher.CommandNotice, historical bool) string {
 		default:
 			if v.ReturnStopped {
 				text += fmt.Sprintf(", but its files stopped coming back: %d changed", v.Applied)
+			} else if format == Log || v.Project {
+				text += ". " + quantity(int64(v.Applied), "file", "files") + " changed" + where
+			} else if v.Applied == 1 {
+				text += ". It changed one file" + where
 			} else {
-				text += ". " + quantity(int64(v.Applied), "file", "files") + " changed in " + where
+				text += fmt.Sprintf(". It changed %d files%s", v.Applied, where)
 			}
 			if v.NotReturned != 0 {
 				text += fmt.Sprintf(", %d not returned", v.NotReturned)
@@ -793,9 +806,7 @@ func (r *runner) folderEvent(m message, v session.FolderNotice) {
 // Use the recorded effect, not just the later disclosure decision. A
 // historical result doesn't say whether an earlier copy is still kept.
 func folderText(agent string, v launcher.FolderNotice, historical bool) string {
-	path, folder := folderQuote(v.Path), escape(v.Folder)
-	file := path + " in " + folder
-	const checkCopy = " See /changes for whether the earlier content is still kept."
+	file := folderQuote(v.Path) + " in " + escape(v.Folder)
 	if v.Native == "unknown" || v.Cause == "recovered" {
 		return folderRecoveryText(session.FolderRecovery{
 			Agent: agent, Folder: v.Folder, Path: v.Path, NewPath: v.NewPath, Change: uint64(v.Change),
@@ -806,7 +817,7 @@ func folderText(agent string, v launcher.FolderNotice, historical bool) string {
 		if v.Outcome == "denied" {
 			text := fmt.Sprintf("%s changed %s (change @%d), but the result was withheld from %s because its rights or the turn changed meanwhile. The change stays", agent, file, v.Change, agent)
 			if historical && !v.Created && v.NewPath == "" {
-				return text + "." + checkCopy
+				return text + "." + checkEarlierCopy
 			}
 			return text + fmt.Sprintf("; /restore @%d undoes it.", v.Change)
 		}
@@ -815,6 +826,14 @@ func folderText(agent string, v launcher.FolderNotice, historical bool) string {
 	if v.Outcome != "ok" || v.Native == "not_applied" {
 		return folderFailure(agent, v)
 	}
+	return folderAction(v, historical)
+}
+
+const checkEarlierCopy = " See /changes for whether the earlier content is still kept."
+
+func folderAction(v launcher.FolderNotice, historical bool) string {
+	path, folder := folderQuote(v.Path), escape(v.Folder)
+	file := path + " in " + folder
 	switch v.Operation {
 	case "folder.read":
 		return "read " + file
@@ -827,7 +846,7 @@ func folderText(agent string, v launcher.FolderNotice, historical bool) string {
 		return fmt.Sprintf("renamed %s to %s in %s (change @%d)", path, folderQuote(v.NewPath), folder, v.Change)
 	case "folder.delete":
 		if historical {
-			return fmt.Sprintf("deleted %s from %s (change @%d).", path, folder, v.Change) + checkCopy
+			return fmt.Sprintf("deleted %s from %s (change @%d).", path, folder, v.Change) + checkEarlierCopy
 		}
 		return fmt.Sprintf("deleted %s from %s (change @%d; /restore @%d puts it back)", path, folder, v.Change, v.Change)
 	default:
@@ -839,7 +858,7 @@ func folderText(agent string, v launcher.FolderNotice, historical bool) string {
 			action = "edited"
 		}
 		if historical {
-			return fmt.Sprintf("%s %s (change @%d).", action, file, v.Change) + checkCopy
+			return fmt.Sprintf("%s %s (change @%d).", action, file, v.Change) + checkEarlierCopy
 		}
 		return fmt.Sprintf("%s %s (change @%d; /restore @%d puts the earlier content back)", action, file, v.Change, v.Change)
 	}

@@ -136,6 +136,25 @@ func validRecentOnline(r TimelineRow, o *OnlineNotice) bool {
 	return false
 }
 
+func validRecentFolder(r TimelineRow, f *FolderNotice, view string) bool {
+	if r.Operation != f.Operation || !timelineLabel(f.Folder) || f.Path != "" && !timelinePath(f.Path) || f.NewPath != "" && !timelinePath(f.NewPath) {
+		return false
+	}
+	switch r.Kind {
+	case "runtime.folder_change_result":
+		// The native end knows the change, not the later tool outcome.
+		return view == "plain" && f.Change == r.SourceSequence && f.Native == r.Status && f.Cause == r.Reason && f.Outcome == "" &&
+			f.FolderID != (uuid.UUID{}) && f.Folder != "" && f.Path != "" &&
+			slices.Contains([]string{"folder.write", "folder.edit", "folder.rename", "folder.delete"}, f.Operation) &&
+			(f.NewPath != "") == (f.Operation == "folder.rename") && (!f.Created || f.Operation == "folder.write")
+	case "runtime.tool_result":
+		return r.Status == f.Outcome && f.Change < r.Sequence && (f.Change == 0 || f.Change > r.SourceSequence) &&
+			(r.Reason == "" || r.Reason == f.Cause) && (r.Status != "ok" || f.Native == "" || f.Native == "applied") &&
+			(r.Status != "unknown_effect" || f.Native == "unknown")
+	}
+	return false
+}
+
 func validRecentRow(r TimelineRow, view string) bool {
 	if r.Sequence < 1 || r.Text != "" || r.Cause != nil || r.Task != nil || r.Spend != nil || r.Storage != nil || r.SourceSequence > r.Sequence ||
 		r.Output != nil && r.Output.SourceSequence > r.Sequence || view == "plain" && (r.WorkspacePath != "" || r.ChangedPath != "") {
@@ -172,9 +191,7 @@ func validRecentRow(r TimelineRow, view string) bool {
 	if r.Command != nil && !validRecentCommand(r, r.Command) || r.Online != nil && !validRecentOnline(r, r.Online) {
 		return false
 	}
-	if f := r.Folder; f != nil && (r.Kind != "runtime.tool_result" || r.Status != f.Outcome || r.Operation != f.Operation || !timelineLabel(f.Folder) ||
-		f.Path != "" && !timelinePath(f.Path) || f.NewPath != "" && !timelinePath(f.NewPath) || f.Change >= r.Sequence || f.Change != 0 && f.Change <= r.SourceSequence ||
-		r.Reason != "" && r.Reason != f.Cause || r.Status == "ok" && f.Native != "" && f.Native != "applied" || r.Status == "unknown_effect" && f.Native != "unknown") {
+	if r.Folder != nil && !validRecentFolder(r, r.Folder, view) {
 		return false
 	}
 	if w := r.Web; w != nil && (r.Kind != "runtime.tool_result" || w.Outcome != r.Status || r.Reason != "" && w.Cause.Code != r.Reason ||

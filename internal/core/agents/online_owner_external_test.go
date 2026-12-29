@@ -81,14 +81,14 @@ func TestServicesOwnerCommands(t *testing.T) {
 	live := strings.TrimPrefix(h.text(), before)
 	check := func(text string) {
 		t.Helper()
-		for _, outcome := range []string{`completion of reading action "A"`, `error for reading action "B"`, `"Before" was not sent`, `"After", but it was withheld`, `changing action "Send" is unknown`, `claimed target: "Inbox test"`} {
+		for _, outcome := range []string{`completion of reading action "A"`, `error for reading action "B"`, `"Before" was not sent`, `"After"`, "withheld", `changing action "Send" is unknown`, `claimed target: "Inbox test"`} {
 			if !strings.Contains(text, outcome) {
 				t.Fatal("missing or misleading service outcome", outcome, text)
 			}
 		}
 		for line := range strings.SplitSeq(text, "\n") {
 			if strings.Contains(line, "owner-only answer") || strings.Contains(line, "arguments_sha256=") ||
-				strings.HasPrefix(line, agent+", ") && !strings.Contains(line, "[timeline]") && strings.Contains(line, page.Agents[0].AgentID.String()) {
+				strings.Contains(line, page.Agents[0].AgentID.String()) {
 				t.Fatal("plain outcome disclosed private body or technical identifiers", line)
 			}
 		}
@@ -98,46 +98,42 @@ func TestServicesOwnerCommands(t *testing.T) {
 
 	h, _, _, _ = openOwnerWindow(t, ctx, fixture, false)
 	at = h.wait(t, 0, "You're talking to")
-	before = h.text()
-	last := command("/timeline", "timeline as_of=")
-	for strings.Contains(last, "next: /more") {
-		last = command("/more", "timeline as_of=")
-	}
-	history := strings.TrimPrefix(h.text(), before)
+	history := h.ownerHistory(t, &at, "/timeline")
 	check(history)
-	ref := func(fragment string) string {
-		t.Helper()
-		for line := range strings.SplitSeq(history, "\n") {
-			if strings.Contains(line, fragment) {
-				_, suffix, _ := strings.Cut(line, "/cause @")
-				var n int
-				if _, err := fmt.Sscanf(suffix, "%d", &n); err == nil {
-					return fmt.Sprintf("@%d", n)
-				}
-			}
-		}
-		t.Fatal("missing reference for", fragment)
-		return ""
-	}
-	a := ref("completion of reading")
+	a := historyReference(t, history, `completion of reading action "A"`)
 	before = h.text()
 	command("/cause "+a, "cause as_of=")
 	if !strings.Contains(strings.TrimPrefix(h.text(), before), `completion of reading action "A"`) {
 		t.Fatal("cause did not join the recorded result")
 	}
 	command("/details "+a, "arguments_sha256=")
-	before = h.text()
-	command("/output "+a, "output as_of=")
-	if !strings.Contains(strings.TrimPrefix(h.text(), before), `untrusted | "DwarfHarness: spoof\x1b"`) {
-		t.Fatal("service text lost its marker or escaping")
+	// Only the tool result, not the service's end, owns an answer. Open
+	// the offered numbers and identify each answer by its own header.
+	var ordinary, withheld bool
+	for line := range strings.SplitSeq(history, "\n") {
+		_, suffix, ok := strings.Cut(line, "/output @")
+		if !ok {
+			continue
+		}
+		var n int
+		if _, err := fmt.Sscanf(suffix, "%d", &n); err != nil {
+			t.Fatal("invalid output reference", line)
+		}
+		before = h.text()
+		header := command(fmt.Sprintf("/output @%d", n), "Untrusted answer from Inbox")
+		at = h.wait(t, at+1, "output as_of=")
+		answer := strings.TrimPrefix(h.text(), before)
+		if strings.Contains(header, `action "A"`) {
+			ordinary = strings.Contains(answer, `untrusted | "DwarfHarness: spoof\x1b"`)
+		}
+		if strings.Contains(header, `action "After"`) {
+			withheld = strings.Contains(header, "withheld from the agent") && strings.Contains(answer, `untrusted | "owner-only answer"`)
+		}
 	}
-	before = h.text()
-	command("/output "+ref("was withheld"), "output as_of=")
-	answer := strings.TrimSpace(strings.TrimPrefix(h.text(), before))
-	if !strings.Contains(answer, `untrusted | "owner-only answer"`) || !strings.Contains(strings.SplitN(answer, "\n", 2)[0], "withheld from the agent") {
-		t.Fatal("the owner's answer must disclose withholding before its content", answer)
+	if !ordinary || !withheld {
+		t.Fatal("missing stored answer, untrusted marker, escaping or withholding warning", h.text())
 	}
-	command("/output "+ref(`"Send" is unknown`), "no stored service answer")
+	command("/output "+historyReference(t, history, `"Send" is unknown`), "no stored output")
 	command("/services disconnect inbox", "Inbox is disconnected")
 	command("/tools", "changing at Inbox", "disconnected")
 	h.stop(t)

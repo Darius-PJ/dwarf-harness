@@ -219,6 +219,10 @@ func timelineMessage(row launcher.TimelineRow, p launcher.InspectionPage) messag
 		if row.ToolID == (uuid.UUID{}) {
 			m.subject = turnMessage(m.ids).subject
 		}
+	case ledger.TypeValidationAttemptFinished, ledger.TypeValidationMidTurnCheckFinished:
+		// A sealed finish has no public attempt ID. Its own sequence still
+		// selects that finish under the output reader's diagnostic guard.
+		m.output = launcher.InspectOutput{Sequence: row.Sequence, Artifact: "diagnostic"}
 	case ledger.TypePromotionFailed:
 		if row.RequestID != (uuid.UUID{}) {
 			m.subject = launcher.InspectCause{Kind: "landing", ID: row.RequestID}

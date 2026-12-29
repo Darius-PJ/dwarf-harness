@@ -53,7 +53,7 @@ type history struct {
 	titles  map[uuid.UUID]title
 	labels  map[uuid.UUID]string
 	calls   map[uuid.UUID]*openCall
-	effects map[int64]openEffect
+	effects map[int64]*openEffect
 	paid    map[uuid.UUID]*payment
 	routes  map[uuid.UUID]route
 	causes  map[uuid.UUID]serviceCause
@@ -62,7 +62,7 @@ type history struct {
 
 func newHistory() history {
 	return history{agents: make(map[uuid.UUID]registration), titles: make(map[uuid.UUID]title), labels: make(map[uuid.UUID]string),
-		calls: make(map[uuid.UUID]*openCall), effects: make(map[int64]openEffect), paid: make(map[uuid.UUID]*payment),
+		calls: make(map[uuid.UUID]*openCall), effects: make(map[int64]*openEffect), paid: make(map[uuid.UUID]*payment),
 		routes: make(map[uuid.UUID]route), causes: make(map[uuid.UUID]serviceCause), members: make(map[[2]uuid.UUID]int64)}
 }
 
@@ -209,6 +209,10 @@ func (q *Query) historicalRows(ctx context.Context, record ledger.Record, rows [
 		}
 		if right.Label == "" {
 			right.Label = s.labels[scope]
+		} else if scope != (uuid.UUID{}) {
+			// Commands in a given folder use its ID as the workspace.
+			// Remember only the guarded name available at this grant.
+			s.labels[scope] = right.Label
 		}
 		r.Status = right.Action
 		r.Facts = &launcher.TimelineFacts{Right: &right}

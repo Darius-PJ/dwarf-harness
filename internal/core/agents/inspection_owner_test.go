@@ -183,6 +183,34 @@ func TestInspectionSourceBoundObject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// At the native end there is no tool response to read. The rename's
+	// destination sorts before its source; the intent, not lexical order,
+	// decides which path was moved.
+	args := folderFileArgs{NewPath: "a.txt"}
+	args.Path, args.WorkspaceID = "z.txt", uuid.NewV7()
+	request := modelJSON(modelToolInvocation{Operation: "folder.rename", Folder: "Notes", Arguments: modelJSON(args)})
+	writePrivate(t, f.service, b, 31, 2, Change{"memory", "replace", request})
+	rename := ledger.Record{Draft: ledger.Draft{Type: ledger.TypeRuntimeFolderChangeResult, AgentID: b.AgentID, ExecutionSessionID: privateID(11), ContextID: b.ContextID, TurnID: uuid.NewV7()}}
+	tool := uuid.NewV7()
+	evidence := inspection.TimelineEvidence{
+		Start: ledger.RuntimeToolStarted{ToolID: tool, ParentTurnID: rename.TurnID, Operation: "folder.rename",
+			RequestObject: ledger.ObjectRef{SHA256: sha256.Sum256(request), Bytes: int64(len(request))}},
+		Request: 20, Native: &ledger.FolderResultArguments{IntentSequence: 20, Outcome: "applied"},
+		Intent: &ledger.FolderIntentArguments{FolderID: args.WorkspaceID, ToolID: tool, Entries: []ledger.FolderChangeEntry{
+			{Path: "a.txt", Before: ledger.FolderFileState{State: "absent"}},
+			{Path: "z.txt", Before: ledger.FolderFileState{State: "file"}},
+		}},
+	}
+	c := ledger.Commit{Records: []ledger.Record{rename}}
+	value, problem := f.service.TimelineNotice(t.Context(), c, 0, evidence, tool)
+	move, ok := value.(session.FolderNotice)
+	if !ok || problem != "" || move.Path != "z.txt" || move.NewPath != "a.txt" || move.Folder != "Notes" || move.Outcome != "" {
+		t.Fatalf("rename without a tool response: %+v %q", value, problem)
+	}
+	evidence.Intent.Entries[0].Path = "different.txt"
+	if value, problem := f.service.TimelineNotice(t.Context(), c, 0, evidence, tool); value != nil || problem != "unsupported" {
+		t.Fatalf("described a rename with a different destination: %+v %q", value, problem)
+	}
 	head := snapshot.Heads["memory"]
 	result := ledger.RuntimeToolResult{ToolID: uuid.NewV7(), StartedSequence: 1, Outcome: "refused", ResultObject: ledger.ObjectRef{SHA256: head.SHA256, Bytes: head.Bytes}}
 	payload, err := result.Encode()
@@ -225,7 +253,7 @@ func TestInspectionSourceBoundObject(t *testing.T) {
 	missing := ledger.ObjectRef{SHA256: ledger.Digest(sha256.Sum256([]byte("missing"))), Bytes: 7}
 	end := source
 	end.Type, end.TurnID, end.OperationID = ledger.TypeRuntimeCommandEnded, uuid.NewV7(), uuid.NewV7()
-	evidence := inspection.TimelineEvidence{
+	evidence = inspection.TimelineEvidence{
 		Start:   ledger.RuntimeToolStarted{ToolID: result.ToolID, ParentTurnID: end.TurnID, Operation: "command.run", RequestObject: missing},
 		Command: &ledger.CommandRunArguments{Containment: "appcontainer", Limits: ledger.CommandLimits{WallMS: 1000}},
 		End:     &ledger.CommandEndArguments{RequestSequence: 2, Outcome: "exited", ExitCode: new(int64(4)), Closure: "closed", Cleanup: "pending", Results: &missing},

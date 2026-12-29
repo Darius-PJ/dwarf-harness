@@ -36,7 +36,7 @@ func TimelineRight(c ledger.Commit, i int) (InspectionRight, error) {
 	}
 	if sub.Folder.FolderID != (uuid.UUID{}) {
 		path := strings.ReplaceAll(sub.Folder.Path, "\\", "/")
-		r.Label = path[strings.LastIndexByte(path, '/')+1:]
+		r.Scope, r.Label = sub.Folder.FolderID, path[strings.LastIndexByte(path, '/')+1:]
 	}
 	if sub.Service.ServiceID != (uuid.UUID{}) {
 		r.Scope, r.Method = sub.Service.ServiceID, sub.Service.Action
@@ -284,6 +284,19 @@ func (s *Service) TimelineNotice(ctx context.Context, c ledger.Commit, i int, e 
 		if decodeLoopJSON(raw, &request) != nil || request.Operation != start.Operation || decodeLoopJSON(request.Arguments, &a) != nil {
 			return nil, "unsupported"
 		}
+		n := session.FolderNotice{ToolID: tool, Operation: start.Operation, Outcome: result.Outcome, FolderID: a.WorkspaceID, Folder: request.Folder, Path: a.Path, NewPath: a.NewPath, Created: start.Operation == "folder.write" && a.ExpectedSHA256 == "absent"}
+		if end := e.Native; end != nil {
+			intent := e.Intent
+			if intent == nil || intent.ToolID != tool || intent.FolderID != a.WorkspaceID || uint64(end.IntentSequence) != e.Request ||
+				request.Folder == "" || !matchesFolderPaths(intent.Entries, n) {
+				return nil, "unsupported"
+			}
+			n.Change, n.Native, n.Cause = e.Request, end.Outcome, end.Reason
+			if r.Type == ledger.TypeRuntimeFolderChangeResult {
+				// There may be no tool result yet. Never synthesize one.
+				return n, ""
+			}
+		}
 		raw, reason = read(result.ResultObject)
 		if reason != "" {
 			return nil, reason
@@ -293,19 +306,27 @@ func (s *Service) TimelineNotice(ctx context.Context, c ledger.Commit, i int, e 
 			result.Outcome != "ok" && (out.Error == nil || out.Error.Code != result.Outcome) {
 			return nil, "unsupported"
 		}
-		n := session.FolderNotice{ToolID: tool, Operation: start.Operation, Outcome: result.Outcome, FolderID: a.WorkspaceID, Folder: request.Folder, Path: a.Path, NewPath: a.NewPath, Created: start.Operation == "folder.write" && a.ExpectedSHA256 == "absent"}
-		if out.Error != nil && out.Error.Folder != nil {
+		if out.Error != nil && out.Error.Folder != nil && out.Error.Folder.Cause != "" && n.Cause != "recovered" {
 			n.Cause = out.Error.Folder.Cause
-		}
-		if end := e.Native; end != nil {
-			n.Change, n.Native = uint64(end.IntentSequence), end.Outcome
-			if n.Cause == "" {
-				n.Cause = end.Reason
-			}
 		}
 		return n, ""
 	}
 	return nil, "unsupported"
+}
+
+// The ledger sorts entries by name, not by the direction of a rename.
+func matchesFolderPaths(entries []ledger.FolderChangeEntry, n session.FolderNotice) bool {
+	if n.Operation != "folder.rename" {
+		return len(entries) == 1 && entries[0].Path == n.Path && n.NewPath == "" && n.Created == (entries[0].Before.State == "absent")
+	}
+	if len(entries) != 2 {
+		return false
+	}
+	from, to := entries[0], entries[1]
+	if from.Before.State == "absent" {
+		from, to = to, from
+	}
+	return from.Path == n.Path && to.Path == n.NewPath
 }
 
 func timelineCheck(r ledger.Record, tool uuid.UUID) (any, string) {

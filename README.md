@@ -828,7 +828,8 @@ number. A service request or ending isn't the stored answer: use its tool
 result. Check the heading to see which command or service you're reading.
 
 In `@3 … Command @635`, `@3` is the window message and `@635` is the
-durable command number. Use the numbers in `/changes` for `/restore`, not
+durable command number. For a command in a given folder, `/changes @635`
+lists the individual files. Use the numbers in `/changes` for `/restore`, not
 window numbers. If a number could be a different plain timeline message
 (even one the window has forgotten), the window refuses the restore. Open a
 fresh window and check `/changes` there. To use message references in that

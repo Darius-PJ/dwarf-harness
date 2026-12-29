@@ -193,7 +193,9 @@ func TestPlainDeniedToolAndReference(t *testing.T) {
 	failed.Subrow, failed.TestName = 2, "TestAnswer"
 	rows[2] = skipped
 	rows = append(rows, failed, check, launcher.TimelineRow{Kind: ledger.TypePromotionFailed, Sequence: 65, RequestID: landing,
-		ValidationID: check.ValidationID, Status: ledger.FailedValidationFailed, Reason: "required_check_failed"})
+		ValidationID: check.ValidationID, Status: ledger.FailedValidationFailed, Reason: "required_check_failed"},
+		launcher.TimelineRow{Kind: ledger.TypeValidationAttemptFinished, Sequence: 43, RequestID: landing, ValidationID: check.ValidationID,
+			Visibility: "sealed", Status: "sealed", Withheld: "withheld_local_content"})
 	for i := range rows {
 		rows[i].AgentID, rows[i].ContextID, rows[i].TurnID = a.agent, a.context, a.turn
 	}
@@ -205,6 +207,12 @@ func TestPlainDeniedToolAndReference(t *testing.T) {
 		case launcher.InspectTimeline:
 			page.Kind, page.View, page.Rows = "timeline", q.View, rows
 		case launcher.InspectCause:
+			if q.Kind == "landing" && q.ID == landing {
+				sibling := check
+				sibling.Kind, sibling.Sequence, sibling.Subrow = "cause", 44, 0
+				page.Kind, page.Mode, page.Rows = "cause", "diagnostic", []launcher.TimelineRow{sibling}
+				return page
+			}
 			if q.Kind != "paid" || q.ID != paid {
 				t.Errorf("selected the parent instead of the paid attempt: %+v", q)
 			}
@@ -217,6 +225,8 @@ func TestPlainDeniedToolAndReference(t *testing.T) {
 				body = "sandbox output"
 			case q.Artifact == "diagnostic" && q.Sequence == 44:
 				body, page.Mode = "earlier check", "diagnostic"
+			case q.Artifact == "diagnostic" && q.Sequence == 43:
+				body, page.Mode = "sealed check itself", "diagnostic"
 			}
 			page.Rows = []launcher.TimelineRow{{Kind: "output", Sequence: q.Sequence, Text: body, Output: &launcher.InspectionOutput{SourceSequence: q.Sequence, Artifact: q.Artifact, Availability: "available"}}}
 		default:
@@ -231,7 +241,7 @@ func TestPlainDeniedToolAndReference(t *testing.T) {
 	}
 	got = out.String()
 	if !strings.Contains(got, "TestAnswer") || !strings.Contains(got, "TestLater") || !strings.Contains(got, "skipped") ||
-		strings.Count(got, "/output @3 diagnostic") != 1 || strings.Contains(got, "@4 ") {
+		strings.Count(got, "/output @3 diagnostic") != 1 || !strings.Contains(got, "/output @4 diagnostic") || strings.Contains(got, "@5 ") {
 		t.Fatalf("split the landing, lost the output selector or blamed a skipped test: %s", got)
 	}
 	r.line("/context Builder/General work")
@@ -248,6 +258,85 @@ func TestPlainDeniedToolAndReference(t *testing.T) {
 	inspectLine(t, r, "/output @3 diagnostic")
 	if got := out.String(); !strings.Contains(got, "sandbox output") || !strings.Contains(got, "earlier check") || strings.Contains(got, "wrong command") {
 		t.Fatalf("opened a colliding command or the landing instead of its check: %s", got)
+	}
+	out.Reset()
+	inspectLine(t, r, "/output @4 diagnostic")
+	if got := out.String(); !strings.Contains(got, "sealed check itself") || strings.Contains(got, "earlier check") {
+		t.Fatalf("a sealed check opened its failed sibling: %s", got)
+	}
+}
+
+func TestPlainVetoedRefusal(t *testing.T) {
+	t.Parallel()
+	r, out, a, _ := plainWindow()
+	r.connection.ctx = t.Context()
+	writer, refused := uuid.NewV7(), uuid.NewV7()
+	r.connection.Inspector = inspectionPeer(t, func(req launcher.Request) any {
+		page := launcher.InspectionPage{QueryID: uuid.NewV7(), ThroughSequence: 56, Mode: "ordinary"}
+		switch q := req.Arguments.(type) {
+		case launcher.InspectTimeline:
+			page.Kind, page.View = "timeline", q.View
+			page.Rows = []launcher.TimelineRow{{Kind: ledger.TypeRuntimeServiceObserved, Sequence: 56, AgentID: a.agent, TurnID: a.turn,
+				ObservationID: writer, OperationID: refused, Status: "money_refusal", Withheld: "content_withheld", Facts: &launcher.TimelineFacts{Notice: "withheld"}}}
+		case launcher.InspectCause:
+			if q.Kind != "command" || q.ID != refused {
+				t.Errorf("missed the refused command: %+v", q)
+			}
+			page.Kind = "cause"
+			page.Rows = []launcher.TimelineRow{{Kind: "cause", Sequence: 56, Cause: &launcher.InspectionCause{Class: "service", Code: "owner_money_exhausted", Evidence: "recorded"}}}
+		default:
+			t.Error("unexpected inspection", req.Operation)
+			return nil
+		}
+		return page
+	})
+	inspectLine(t, r, "/timeline")
+	if got := out.String(); !strings.Contains(got, "refused") || !strings.Contains(got, "withheld") || strings.Contains(got, "budget") || strings.Contains(got, writer.String()) {
+		t.Fatalf("lost the refusal or reconstructed withheld facts: %s", got)
+	}
+	out.Reset()
+	r.line("/details @1")
+	if !strings.Contains(out.String(), writer.String()) {
+		t.Fatalf("lost the observation's identity: %s", out)
+	}
+	inspectLine(t, r, "/cause @1")
+}
+
+func TestPlainFolderChange(t *testing.T) {
+	t.Parallel()
+	r, out, a, _ := plainWindow()
+	r.connection.ctx = t.Context()
+	id := uuid.NewV7()
+	notice := launcher.FolderNotice{ToolID: id, Operation: "folder.rename", Native: "applied", Change: 87,
+		FolderID: uuid.NewV7(), Folder: "Notes", Path: "z.txt", NewPath: "a.txt"}
+	end := launcher.TimelineRow{Sequence: 89, Kind: ledger.TypeRuntimeFolderChangeResult, ToolID: id, AgentID: a.agent,
+		SessionID: r.agents[a.agent].SessionID, ContextID: a.context, TurnID: a.turn, SourceSequence: 87,
+		Status: "applied", Operation: notice.Operation, Folder: &notice, Facts: &launcher.TimelineFacts{Identity: &launcher.TimelineIdentity{AgentName: "Scout", ContextTitle: "Work"}}}
+	r.connection.Inspector = inspectionPeer(t, func(req launcher.Request) any {
+		return launcher.InspectionPage{Kind: "timeline", View: "plain", QueryID: uuid.NewV7(), ThroughSequence: 91, Mode: "ordinary",
+			Counted: 2, Rows: []launcher.TimelineRow{end}}
+	})
+	inspectLine(t, r, "/timeline")
+	got := out.String()
+	if !strings.Contains(got, "renamed") || !strings.Contains(got, "Notes") || strings.Count(got, "z.txt") != 1 ||
+		strings.Count(got, "a.txt") != 1 || strings.Index(got, "z.txt") > strings.Index(got, "a.txt") {
+		t.Fatalf("lost or reversed the rename: %s", got)
+	}
+	// A concurrent edit and a restart can both produce changed_since.
+	// Only a definite recovery is proof of an interruption.
+	out.Reset()
+	end.Reason, notice.Cause = "changed_since", "changed_since"
+	end.Status, notice.Native = "unknown", "unknown"
+	inspectLine(t, r, "/timeline")
+	if got := out.String(); !strings.Contains(got, "unknown") || strings.Contains(got, "host stopped") {
+		t.Fatalf("attributed an unconfirmed change to a host stop: %s", got)
+	}
+	out.Reset()
+	end.Reason, notice.Cause = "recovered", "recovered"
+	end.Status, notice.Native = "not_applied", "not_applied"
+	inspectLine(t, r, "/timeline")
+	if got := out.String(); !strings.Contains(got, "host stopped") || !strings.Contains(got, "hadn't been applied") {
+		t.Fatalf("lost recovery at the native end: %s", got)
 	}
 }
 

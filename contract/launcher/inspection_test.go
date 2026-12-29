@@ -58,6 +58,24 @@ func TestInspectionRoundTripAndDisclosure(t *testing.T) {
 	if _, err := Encode(reply, "inspect.timeline"); err == nil {
 		t.Fatal("a successful read carried a denial")
 	}
+	recent.View = "plain"
+	r.Web = nil
+	r.Kind, r.Operation, r.Status = "runtime.folder_change_result", "folder.rename", "applied"
+	r.Folder = &FolderNotice{ToolID: r.ToolID, FolderID: testID(9), Folder: "Notes", Operation: r.Operation,
+		Path: "z.txt", NewPath: "a.txt", Native: r.Status, Change: r.SourceSequence}
+	reply.Result = recent
+	if got, err := Decode(mustEncode(t, reply, "inspect.timeline"), "inspect.timeline"); err != nil || !reflect.DeepEqual(got, reply) {
+		t.Fatalf("native change: %+v %v", got, err)
+	}
+	r.Folder.Change--
+	if _, err := Encode(reply, "inspect.timeline"); err == nil {
+		t.Fatal("native end described another change")
+	}
+	r.Folder.Change = r.SourceSequence
+	r.Folder.NewPath = "../outside.txt"
+	if _, err := Encode(reply, "inspect.timeline"); err == nil {
+		t.Fatal("native rename disclosed a path outside its folder")
+	}
 	page.Rows[0].ChangedPath = "private/path-sentinel"
 	response := Response{Envelope: testEnvelope("response"), RPCID: 1, Code: OK, Last: true, Result: page}
 	if _, err := Encode(response, "inspect.timeline"); err == nil {

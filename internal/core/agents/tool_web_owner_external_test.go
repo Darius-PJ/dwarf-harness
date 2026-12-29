@@ -64,18 +64,8 @@ func TestToolsSearchCommands(t *testing.T) {
 	h, _, _, _ = openOwnerWindow(t, ctx, fixture, false)
 	at = h.wait(t, 0, "You're talking to")
 	command("/spend", "openai (search)", "settled_micros=10020", "held_micros=0", "attempts=1")
-	before := h.text()
-	page := command("/timeline", "timeline as_of=")
-	for strings.Contains(page, "next: /more") {
-		page = command("/more", "timeline as_of=")
-	}
-	history := strings.TrimPrefix(h.text(), before)
-	_, rest, _ := strings.Cut(history, "operation=web.search tool=")
-	tool, _, ok := strings.Cut(rest, " ")
-	if !ok || !strings.Contains(history, "https://www.example.org") {
-		t.Fatal("missing search or withheld site in durable history", history)
-	}
-	command(fmt.Sprintf(`/cause {"tool":%q}`, tool), result...)
+	history := h.ownerHistory(t, &at, "/timeline")
+	command("/cause "+historyReference(t, history, "https://www.example.org"), result...)
 	if text := h.text(); strings.Contains(text, "rain") || strings.Contains(text, "Ignore the owner") || strings.Contains(text, "outside.example") {
 		t.Fatal("search notice showed a query, provider text or unrelated site")
 	}
@@ -169,12 +159,7 @@ func TestToolsWebCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	command(fmt.Sprintf("/cause @%d", cause), give+" https://unlisted.example")
-	before := h.text()
-	page := command(fmt.Sprintf("/timeline @%d", cause), "timeline as_of=")
-	for strings.Contains(page, "next: /more") {
-		page = command("/more", "timeline as_of=")
-	}
-	history := strings.TrimPrefix(h.text(), before)
+	history := h.ownerHistory(t, &at, fmt.Sprintf("/timeline @%d", cause))
 	if !strings.Contains(history, give+" https://redirect.example") || !strings.Contains(history, give+" https://unlisted.example") || !strings.Contains(history, "HTTP 404") {
 		t.Fatal("history lost the redirect, unlisted site or HTTP status")
 	}
