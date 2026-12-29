@@ -44,7 +44,7 @@ func NewSpend(store Store, selection launcher.InspectSpend, diagnostic bool, fol
 	for _, typ := range []string{ledger.TypeCommand, ledger.TypeRuntimeContextCreated, ledger.TypeRuntimePaidRouteConfigured, ledger.TypeRuntimeCredentialChanged, ledger.TypeRuntimeSpendConfigured, ledger.TypeRuntimePaidReserved, ledger.TypeRuntimePaidDispatchIntent, ledger.TypeRuntimePaidResult, ledger.TypeRuntimePaidOverrunAcknowledged, ledger.TypeRuntimePaidReceipt} {
 		consume[typ] = []int{1}
 	}
-	q, err := newQuery(store, launcher.InspectTimeline(selection), diagnostic, nil, consume)
+	q, err := newQuery(store, launcher.InspectTimeline{AgentID: selection.AgentID, From: selection.From, Until: selection.Until}, diagnostic, nil, consume)
 	if err != nil {
 		return nil, err
 	}

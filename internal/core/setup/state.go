@@ -195,7 +195,15 @@ func (s *State) native(r ledger.Record) error {
 	return nil
 }
 
-func (s *State) applyGroup(c ledger.Commit) error {
+type setupGroup struct {
+	command ledger.Command
+	sub     ledger.SetupSubmission
+	receipt ledger.RuntimeSetupReceipt
+}
+
+// decode checks the complete command/effect/receipt and any pin before a
+// consumer derives even a display title. State transitions remain in applyGroup.
+func (g *setupGroup) decode(c ledger.Commit) error {
 	if len(c.Records) != 3 && len(c.Records) != 4 {
 		return ErrInconsistent
 	}
@@ -238,9 +246,6 @@ func (s *State) applyGroup(c ledger.Commit) error {
 			}
 		}
 	}
-	if sub.Target.Kind == "colony" && sub.Target.ID != s.ColonyID {
-		return ErrInconsistent
-	}
 	if pin {
 		if r[2].Type != ledger.TypeBodyPin || !slices.Equal(r[1].BodyRefs, r[2].BodyRefs) {
 			return ErrInconsistent
@@ -264,6 +269,19 @@ func (s *State) applyGroup(c ledger.Commit) error {
 				}
 			}
 		}
+	}
+	*g = setupGroup{command, sub, receipt}
+	return nil
+}
+
+func (s *State) applyGroup(c ledger.Commit) error {
+	var group setupGroup
+	if err := group.decode(c); err != nil {
+		return err
+	}
+	sub, receipt, command := group.sub, group.receipt, group.command
+	if sub.Target.Kind == "colony" && sub.Target.ID != s.ColonyID {
+		return ErrInconsistent
 	}
 	if sub.Operation == "colony.create" {
 		if c.First != 1 || s.Managed {
@@ -297,9 +315,9 @@ func (s *State) applyGroup(c ledger.Commit) error {
 			return ErrInconsistent
 		}
 		s.ChecksRevision = receipt.Revision
-		s.checksPublished = append(s.checksPublished, bodyWitness{Sequence: c.Last, Bodies: append([]ledger.Digest(nil), r[1].BodyRefs...)})
+		s.checksPublished = append(s.checksPublished, bodyWitness{Sequence: c.Last, Bodies: append([]ledger.Digest(nil), c.Records[1].BodyRefs...)})
 	}
-	s.receipts[command.CommandID] = Receipt{CommandID: command.CommandID, Operation: sub.Operation, Target: Target{sub.Target.Kind, sub.Target.ID, sub.Target.AgentID}, SubmissionSHA256: digest, Revision: receipt.Revision, Sequence: c.Last}
+	s.receipts[command.CommandID] = Receipt{CommandID: command.CommandID, Operation: sub.Operation, Target: Target{sub.Target.Kind, sub.Target.ID, sub.Target.AgentID}, SubmissionSHA256: command.SubmissionSHA256, Revision: receipt.Revision, Sequence: c.Last}
 	return nil
 }
 

@@ -442,6 +442,9 @@ func TestRefusals(t *testing.T) {
 		})
 	}
 	hello := string(mustEncode(t, testHello(), ""))
+	// Replace the entire offer, independent of the current draft number.
+	before, offer, _ := strings.Cut(hello, `"versions":[`)
+	_, after, _ := strings.Cut(offer, "]")
 	rows := []struct{ name, raw string }{
 		{"duplicate_plain", strings.Replace(hello, `"kind":"hello"`, `"kind":"hello","kind":"hello"`, 1)},
 		{"duplicate_escaped", strings.Replace(hello, `"kind":"hello"`, `"kind":"hello","\u006bind":"hello"`, 1)},
@@ -450,7 +453,7 @@ func TestRefusals(t *testing.T) {
 		{"unpaired_surrogate", strings.Replace(hello, `"base"`, `"\ud800"`, 1)},
 		{"depth_33", `{"kind":"hello","extra":` + strings.Repeat(`[`, 32) + `0` + strings.Repeat(`]`, 32) + `}`},
 		{"unknown_kind", strings.Replace(hello, `"hello"`, `"future"`, 1)},
-		{"other_version", strings.Replace(hello, `"versions":[5]`, `"versions":[4]`, 1)},
+		{"other_version", before + `"versions":[5]` + after},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {

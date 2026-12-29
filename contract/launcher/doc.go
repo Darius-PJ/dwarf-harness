@@ -4,6 +4,14 @@
 // The separate F7-30 ledger contract, including its meaning version, is not
 // defined by or dependent on this draft. There are no draft golden files.
 //
+// Draft 6 adds two newest-first inspect.timeline views. An omitted view
+// retains the forward technical stream. "details" includes bookkeeping;
+// "plain" carries only historical display facts and counts omitted raw rows.
+// A completed page may need a fresh forward scan through the original
+// acknowledged height even with filters: O(history × pages), bounded retained
+// history, no latency guarantee. A pending scan says nothing about omissions
+// or the beginning of the selection. Neither view grants diagnostic access.
+//
 // # Framing and strict decoding
 //
 // A frame is uint32 big-endian payload length followed by exactly that many

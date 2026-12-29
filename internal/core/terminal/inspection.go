@@ -373,7 +373,7 @@ func (r *runner) inspect(j *job) (inspectionReply, error) {
 	case "/cause":
 		page, err = inspector.Cause(ctx, q.cause, progress)
 	case "/spend":
-		page, err = inspector.Spend(ctx, launcher.InspectSpend(q.selection), progress)
+		page, err = inspector.Spend(ctx, launcher.InspectSpend{AgentID: q.selection.AgentID, From: q.selection.From, Until: q.selection.Until}, progress)
 	case "/tasks":
 		page, err = inspector.Tasks(ctx, launcher.InspectTasks{AgentID: q.selection.AgentID}, progress)
 	case "/storage":

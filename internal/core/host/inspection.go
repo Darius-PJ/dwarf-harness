@@ -17,6 +17,67 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/internal/core/setup"
 )
 
+// historyOwner is a passive adapter, not a session subscription. Enrichment
+// precedes packing; an unavailable notice never becomes a generic success.
+type historyOwner struct {
+	service *agents.Service
+}
+
+func (historyOwner) TimelineSetup(c ledger.Commit, i int) (ledger.SetupTarget, string, int64, error) {
+	return setup.TimelineSetup(c, i)
+}
+
+func (historyOwner) TimelineRight(c ledger.Commit, i int) (launcher.TimelineRight, uuid.UUID, error) {
+	v, err := agents.TimelineRight(c, i)
+	return launcher.TimelineRight{Action: v.Action, Right: v.Right, Label: v.Label, Site: v.Site, Method: v.Method}, v.Scope, err
+}
+
+func (historyOwner) TimelineEffect(c ledger.Commit, i int) error {
+	return agents.TimelineEffect(c, i)
+}
+
+func (historyOwner) TimelineSearch(p ledger.Profile) bool {
+	return agents.TimelineSearch(p)
+}
+
+func (o historyOwner) TimelineNotice(ctx context.Context, c ledger.Commit, i int, e inspection.TimelineEvidence, r *launcher.TimelineRow) error {
+	value, reason := o.service.TimelineNotice(ctx, c, i, e, r.ToolID)
+	switch reason {
+	case "content_withheld", "credential_guard_unavailable":
+		r.Withheld = reason
+		return nil
+	case "unavailable", "unsupported":
+		r.Join = reason
+		r.Facts = &launcher.TimelineFacts{Notice: reason}
+		return nil
+	}
+	switch v := value.(type) {
+	case session.OnlineNotice:
+		n := wireOnlineNotice(v)
+		r.Online = &n
+	case session.CommandNotice:
+		n := launcher.CommandNotice(v)
+		r.Command = &n
+	case session.FolderNotice:
+		n := wireFolderNotice(v)
+		r.Folder = &n
+	case session.WebNotice:
+		n := wireWebNotice(v)
+		r.Web = &n
+	case session.WebSearched:
+		n := launcher.WebSearched(v)
+		r.Searched = &n
+	case session.ChecksNotice:
+		n := launcher.ChecksNotice{ToolID: v.ToolID, Outcome: v.Outcome, ResourceState: v.ResourceState, Cause: launcher.ChecksCause(v.Cause)}
+		r.Facts = &launcher.TimelineFacts{Checks: &n}
+	case string:
+		r.Facts = &launcher.TimelineFacts{Tool: &launcher.TimelineTool{Site: v}}
+	default:
+		return &inspection.Failure{Code: "inspection_inconsistent"}
+	}
+	return nil
+}
+
 type inspectionQuery interface {
 	ID() uuid.UUID
 	Next(context.Context) (launcher.InspectionPage, error)
@@ -193,7 +254,7 @@ func (c *connection) dispatchInspection(r launcher.Request) {
 			c.inspectionError(r, err)
 			return
 		}
-		if page, ok := result.(launcher.InspectionPage); ok && owner != nil && (page.Kind == "" || page.Kind == "timeline" || page.Kind == "cause") {
+		if page, ok := result.(launcher.InspectionPage); ok && owner != nil && page.View == "" && (page.Kind == "" || page.Kind == "timeline" || page.Kind == "cause") {
 			for i := range page.Rows {
 				row := &page.Rows[i]
 				if row.Kind != ledger.TypeRuntimeToolResult && row.Kind != ledger.TypeRuntimeCommandRequested && row.Kind != "cause" || row.ToolID == (uuid.UUID{}) || row.Withheld != "" || row.Visibility == "sealed" {
@@ -287,7 +348,8 @@ func (c *connection) inspect(r launcher.Request, store inspection.Store) (any, e
 		if err := closeQuery(); err != nil {
 			return nil, err
 		}
-		q, err := inspection.NewTimeline(store, args, s.diagnostic, s.veto)
+		service, _ := s.owner.(*agents.Service)
+		q, err := inspection.NewTimelineWithOwner(store, args, s.diagnostic, s.veto, historyOwner{service})
 		if err != nil {
 			return nil, err
 		}

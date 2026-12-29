@@ -26,6 +26,28 @@ func TestInspectionSpendSavedMoney(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, baseline := f.store.Durable(), f.service.p
+	// The reservation is outside this one-commit historical selection. Its
+	// unresolved ending still has the full hold, not a zero charge.
+	start := int64(1792972749000000000)
+	end := start + 1
+	recent, err := inspection.NewTimeline(f.store, launcher.InspectTimeline{View: "plain", From: &start, Until: &end}, false, f.service.InspectionVeto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer recent.Close()
+	page, err := recent.Next(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded bool
+	for _, r := range page.Rows {
+		if r.Kind == ledger.TypeRuntimePaidResult {
+			recorded = r.AttemptID == paidGoldenID(0x14501) && r.Status == "unknown" && r.Reason == "tariff_ambiguous" && r.Facts != nil && r.Facts.Money != nil && r.Facts.Money.Micros == "230512"
+		}
+	}
+	if !recorded || page.Next {
+		t.Fatalf("unknown ending was lost or mispriced: %+v", page)
+	}
 	q, err := inspection.NewSpend(f.store, launcher.InspectSpend{}, false, f.service.NewInspectionSpend(inspection.SpendSelection{}))
 	if err != nil {
 		t.Fatal(err)

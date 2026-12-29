@@ -177,6 +177,26 @@ func TestInspectionConnectionIsolationAndTerminal(t *testing.T) {
 	if _, err = a.Diagnostic(ctx, &on); err != nil {
 		t.Fatal(err)
 	}
+	// A context-only observation belongs to the registered agent. The
+	// current host settings supply a title, but the log never recorded one.
+	plain, err := a.Timeline(ctx, launcher.InspectTimeline{View: "plain", AgentID: binding.AgentID}, nil)
+	if err != nil || !plain.Next || contains(plain) || len(plain.Rows) == 0 {
+		t.Fatalf("diagnostic plain history: %+v %v", plain, err)
+	}
+	identified := false
+	for _, row := range plain.Rows {
+		if row.Kind != ledger.TypeScratchChanged || row.Withheld != "" {
+			continue
+		}
+		if row.Facts == nil || row.Facts.Identity == nil || row.Facts.Identity.AgentName != "Scout-0" || row.Facts.Identity.ContextTitle != "" {
+			t.Fatalf("wrong historical identity: %+v", row)
+		}
+		identified = true
+	}
+	if !identified {
+		t.Fatal("context-only changes not attributed")
+	}
+	unchanged()
 	// The production adapter releases clean local detail and vetoes the
 	// composition fixture's real resident Secret on the same connection.
 	pageA, err := a.Timeline(ctx, launcher.InspectTimeline{}, nil)
@@ -332,6 +352,31 @@ func TestInspectionSavedTerminalPages(t *testing.T) {
 	h.mu.Unlock()
 	before := inspectionTree(t, root)
 	client := inspectionClient(t, h, root)
+	recent, err := client.Timeline(ctx, launcher.InspectTimeline{View: "plain"}, nil)
+	if err != nil || recent.View != "plain" || !recent.Next || recent.Counted == 0 {
+		t.Fatalf("recent history first page: %+v %v", recent, err)
+	}
+	var endings []string
+	for {
+		for _, row := range recent.Rows {
+			if row.Kind == ledger.TypeRuntimeTurnResult {
+				if row.Facts == nil || row.Facts.Notice == "answer" || row.Facts.ModelCalls == nil || *row.Facts.ModelCalls != 1 || row.Output != nil {
+					t.Fatalf("cutoff lost its call count or invented an answer: %+v", row)
+				}
+				endings = append(endings, row.Status)
+			}
+		}
+		if !recent.Next {
+			break
+		}
+		recent, err = client.InspectionNext(ctx, recent.QueryID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !reflect.DeepEqual(endings, []string{"cancelled", "interrupted"}) {
+		t.Fatalf("cutoffs across pages: %v", endings)
+	}
 	var output bytes.Buffer
 	err = terminal.Run(ctx, terminal.Config{Format: terminal.Log, Connection: terminal.Connection{Inspector: client, HostID: client.Welcome.HostID, Done: client.Done(), Err: client.Err, Close: client.Close}, Input: strings.NewReader("/timeline\n" + strings.Repeat("/more\n", 20)), Output: &output})
 	if err != nil {

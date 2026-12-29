@@ -29,6 +29,29 @@ func TestInspectionRoundTripAndDisclosure(t *testing.T) {
 			t.Fatalf("%s result: %#v %v", row.op, got, err)
 		}
 	}
+	recent := InspectionPage{Kind: "timeline", View: "plain", QueryID: testID(30), ThroughSequence: 40, Mode: "ordinary", Counted: 7,
+		Rows: []TimelineRow{{Sequence: 34, Kind: "runtime.tool_result", Status: "ok", Operation: "web.read", AgentID: testID(4), SessionID: testID(5), ContextID: testID(6), TurnID: testID(7), ToolID: testID(8), SourceSequence: 26,
+			Facts: &TimelineFacts{Tool: &TimelineTool{Site: "https://example.org"}}}}}
+	reply := Response{Envelope: testEnvelope("response"), RPCID: 1, Code: OK, Last: true, Result: recent}
+	got, err := Decode(mustEncode(t, reply, "inspect.timeline"), "inspect.timeline")
+	if err != nil || !reflect.DeepEqual(got, reply) {
+		t.Fatalf("recent round trip: %+v %v", got, err)
+	}
+	recent.Rows[0].Facts.Tool.Site += "/private?q=secret"
+	if _, err := Encode(reply, "inspect.next"); err == nil {
+		t.Fatal("page address escaped as a site")
+	}
+	recent.Rows[0].Facts.Tool.Site = "https://example.org"
+	recent.Rows[0].Withheld = "content_withheld"
+	if _, err := Encode(reply, "inspect.timeline"); err == nil {
+		t.Fatal("withheld notice disclosed its site")
+	}
+	recent.Rows[0].Withheld = ""
+	recent.View, recent.Counted = "details", 0
+	reply.Result = recent
+	if _, err := Encode(reply, "inspect.timeline"); err == nil {
+		t.Fatal("plain facts escaped on a technical page")
+	}
 	page.Rows[0].ChangedPath = "private/path-sentinel"
 	response := Response{Envelope: testEnvelope("response"), RPCID: 1, Code: OK, Last: true, Result: page}
 	if _, err := Encode(response, "inspect.timeline"); err == nil {

@@ -298,8 +298,15 @@ func (q *Query) project(record ledger.Record) ([]launcher.TimelineRow, error) {
 		if a != nil && a.ending == 0 {
 			row.Status, row.Join = "record_unavailable", "turn_ending"
 		}
+		if q.recent != nil && a != nil && a.row.Join != "" {
+			row.Status, row.Join = "record_unavailable", a.row.Join
+		}
 		if p.FinalMessageObject != nil {
 			row.Output = output(record.Seq, "final", p.FinalMessageObject.Bytes, p.FinalMessageObject.SHA256)
+		}
+		// Unowned turns have no terminal continuation to retire their join.
+		if q.recent != nil && a != nil && a.version == 0 {
+			q.state.drop("turn", p.TurnID)
 		}
 	case ledger.TypeRuntimeContinuationChanged:
 		p, e := ledger.DecodeRuntimeContinuationChanged(record.Payload)
@@ -310,8 +317,15 @@ func (q *Query) project(record ledger.Record) ([]launcher.TimelineRow, error) {
 			return nil, fail("inspection_inconsistent")
 		}
 		row.TurnID, row.OperationID, row.Status, row.Reason = p.TurnID, p.OperationID, p.State, p.WaitReason
-		if _, e = q.state.join(&row, "turn", p.TurnID, p.BoundSequence); e != nil {
+		a, e := q.state.join(&row, "turn", p.TurnID, p.BoundSequence)
+		if e != nil {
 			return nil, e
+		}
+		if q.recent != nil && a != nil {
+			if p.ExpectedVersion != a.version {
+				return nil, fail("inspection_inconsistent")
+			}
+			a.version = p.Version
 		}
 		if p.StopReason != "" {
 			row.Reason = p.StopReason
@@ -551,6 +565,7 @@ func (q *Query) project(record ledger.Record) ([]launcher.TimelineRow, error) {
 		if e != nil {
 			return nil, e
 		}
+		sealed = q.recent != nil && a == nil
 		if a != nil {
 			row.CheckName = a.checks[p.DefinitionID]
 			if row.CheckName == "" {
@@ -601,6 +616,7 @@ func (q *Query) project(record ledger.Record) ([]launcher.TimelineRow, error) {
 		if e != nil {
 			return nil, e
 		}
+		sealed = q.recent != nil && a == nil
 		if a != nil {
 			row.CheckName = a.checks[p.DefinitionID]
 			sealed = a.visibility != "" && a.visibility != "released"
@@ -707,6 +723,9 @@ func (q *Query) project(record ledger.Record) ([]launcher.TimelineRow, error) {
 		}
 		row.ValidationID, row.CheckName, row.Purpose, row.Status, row.Reason = p.RunID, p.CheckID, "mid_turn", p.Outcome, p.Reason
 		_, err = q.state.join(&row, "mid_turn", p.RunID, 0)
+		if a := q.state.open[joinKey{"mid_turn", p.RunID}]; q.recent != nil && a != nil {
+			row.ToolID = a.row.ToolID
+		}
 		if p.Attempt != nil {
 			row.AttemptID = p.Attempt.AttemptID
 			extra = q.finishRows(row, *p.Attempt)
@@ -718,6 +737,9 @@ func (q *Query) project(record ledger.Record) ([]launcher.TimelineRow, error) {
 		}
 		row.ValidationID, row.Purpose, row.Status, row.Reason = p.RunID, "mid_turn", p.Outcome, p.Reason
 		_, err = q.state.join(&row, "mid_turn", p.RunID, 0)
+		if a := q.state.open[joinKey{"mid_turn", p.RunID}]; q.recent != nil && a != nil {
+			row.ToolID = a.row.ToolID
+		}
 		q.state.drop("mid_turn", p.RunID)
 	default:
 		// Includes F3-150: only setup owns those decoders. No unknown payload,

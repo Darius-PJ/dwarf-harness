@@ -174,6 +174,19 @@ func qualifiedCheckName(name string) bool {
 	return true
 }
 
+func refusedCheckCause(outcome string, correction *modelToolCorrection) session.ChecksCause {
+	reason, field := "checks_failed", ""
+	if correction != nil {
+		reason, field = correction.Code, correction.Field
+	}
+	if outcome == "denied" {
+		reason, field = "checks_read_scope", ""
+	} else if outcome == "invalid_argument" && reason != "checks_undeclared" {
+		reason = "checks_invalid_names"
+	}
+	return midTurnCause(reason, field)
+}
+
 // Notices project lifecycle facts only. No artifact read, diagnostic string,
 // body digest or model-result data becomes an owner event.
 func (s *Service) midTurnSessionEvent(ctx context.Context, record ledger.Record) (*session.Event, error) {
@@ -263,18 +276,9 @@ func (s *Service) midTurnSessionEvent(ctx context.Context, record ledger.Record)
 		if err := json.Unmarshal(raw, &metadata); err != nil {
 			return nil, err
 		}
-		reason, field := "checks_failed", ""
-		if metadata.Error != nil {
-			reason, field = metadata.Error.Code, metadata.Error.Field
-		}
-		if result.Outcome == "denied" {
-			reason, field = "checks_read_scope", ""
-		} else if result.Outcome == "invalid_argument" && reason != "checks_undeclared" {
-			reason = "checks_invalid_names"
-		}
 		event.Type = "checks.refused"
 		notice.ToolID, notice.Outcome = result.ToolID, result.Outcome
-		notice.Cause = midTurnCause(reason, field)
+		notice.Cause = refusedCheckCause(result.Outcome, metadata.Error)
 	default:
 		return nil, nil
 	}

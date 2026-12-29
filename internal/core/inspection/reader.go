@@ -17,8 +17,8 @@ type scanLimits struct{ rows, commits, bytes, joins int }
 
 var defaultLimits = scanLimits{launcher.MaxInspectionRows, 4096, 16 << 20, 4096}
 
-// Query keeps one forward Reader at its sampled H and at most one commit's
-// unreturned rows. The commit/index cursor never becomes a mid-commit After.
+// Query keeps one forward reader at its sampled H. Recent pages retain
+// a bounded tail and restart at genesis; no cursor is a mid-commit After.
 type Query struct {
 	mu         sync.Mutex
 	id         uuid.UUID
@@ -27,6 +27,9 @@ type Query struct {
 	diagnostic bool
 	veto       Veto
 	reader     *ledger.Reader
+	logDir     string
+	options    ledger.ReadOptions
+	recent     *recentScan
 	commit     ledger.Commit
 	index      int
 	pending    []launcher.TimelineRow
@@ -39,7 +42,23 @@ type Query struct {
 }
 
 func NewTimeline(store Store, selection launcher.InspectTimeline, diagnostic bool, veto Veto) (*Query, error) {
-	return newQuery(store, selection, diagnostic, veto, timelineConsumption())
+	return NewTimelineWithOwner(store, selection, diagnostic, veto, nil)
+}
+
+func NewTimelineWithOwner(store Store, selection launcher.InspectTimeline, diagnostic bool, veto Veto, owner TimelineOwner) (*Query, error) {
+	if selection.View == "" {
+		return newQuery(store, selection, diagnostic, veto, timelineConsumption())
+	}
+	if selection.View != "plain" && selection.View != "details" {
+		return nil, fail("inspection_invalid_selection")
+	}
+	q, err := newQuery(store, selection, diagnostic, veto, recentConsumption())
+	if err != nil {
+		return nil, err
+	}
+	q.recent = &recentScan{owner: owner}
+	q.recent.reset()
+	return q, nil
 }
 
 func newQuery(store Store, selection launcher.InspectTimeline, diagnostic bool, veto Veto, consume ledger.Consumption) (*Query, error) {
@@ -58,13 +77,22 @@ func newQuery(store Store, selection launcher.InspectTimeline, diagnostic bool, 
 		value := *selection.Until
 		q.selection.Until = &value
 	}
-	reader, err := ledger.OpenReaderWithCheckpoint(store.LogDir(), ledger.ReadOptions{Colony: store.Colony(), Through: q.through, Consume: consume, AllTypes: true}, nil)
+	q.logDir = store.LogDir()
+	q.options = ledger.ReadOptions{Colony: store.Colony(), Through: q.through, Consume: consume, AllTypes: true}
+	if err := q.openReader(); err != nil {
+		return nil, err
+	}
+	return q, nil
+}
+
+func (q *Query) openReader() error {
+	reader, err := ledger.OpenReaderWithCheckpoint(q.logDir, q.options, nil)
 	if err != nil {
-		return nil, sourceFailure(err)
+		return sourceFailure(err)
 	}
 	q.reader = reader
 	q.state.init()
-	return q, nil
+	return nil
 }
 func (q *Query) ID() uuid.UUID { return q.id }
 func (q *Query) Close() error {
@@ -75,13 +103,20 @@ func (q *Query) Close() error {
 func (q *Query) close() error {
 	q.closed = true
 	q.pending = nil
-	q.commit = ledger.Commit{}
-	q.state = timelineState{}
 	q.spend = nil
+	q.recent = nil
+	return q.closeReader()
+}
+
+func (q *Query) closeReader() error {
+	q.commit, q.index = ledger.Commit{}, 0
+	q.state = timelineState{}
 	if q.reader == nil {
 		return nil
 	}
-	if err := q.reader.Close(); err != nil {
+	reader := q.reader
+	q.reader = nil
+	if err := reader.Close(); err != nil {
 		return sourceFailure(err)
 	}
 	return nil
@@ -107,6 +142,14 @@ func (q *Query) Next(ctx context.Context) (page launcher.InspectionPage, err err
 	if q.spend != nil {
 		return q.spendPage(ctx, page)
 	}
+	if q.recent != nil {
+		page.Kind, page.View = "timeline", q.selection.View
+		if q.reader == nil {
+			if err := q.openReader(); err != nil {
+				return page, err
+			}
+		}
+	}
 	commits, decoded, size := 0, 0, 512 // leave room for the response envelope
 	for {
 		if ctx.Err() != nil {
@@ -131,6 +174,9 @@ func (q *Query) Next(ctx context.Context) (page launcher.InspectionPage, err err
 		}
 		if q.index == len(q.commit.Records) {
 			if q.reader.Cursor() == q.through {
+				if q.recent != nil {
+					return q.finishRecent(page)
+				}
 				if q.output != nil {
 					return q.outputPage(ctx, page)
 				}
@@ -172,6 +218,12 @@ func (q *Query) Next(ctx context.Context) (page launcher.InspectionPage, err err
 			return page, projectErr
 		}
 		q.index++
+		if q.recent != nil {
+			if err := q.observeRecent(ctx, record, rows); err != nil {
+				return page, err
+			}
+			continue
+		}
 		if q.output != nil {
 			if err := q.observeOutput(record, rows); err != nil {
 				return page, err

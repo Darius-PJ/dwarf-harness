@@ -217,6 +217,107 @@ func TestTimelineTimeWindowAndScanContinuation(t *testing.T) {
 	if pending == 0 || !reflect.DeepEqual(seqs, []int64{81, 82, 83, 84}) {
 		t.Fatalf("window/commit continuation: pending=%d sequences=%v", pending, seqs)
 	}
+
+	// One displayed registration has two semantic parts. Cross that split
+	// and the counted gaps above, between and below displayed sources.
+	var registration, bookkeeping ledger.Draft
+	for _, record := range chapterRecords(t, store) {
+		switch record.Type {
+		case ledger.TypeWorkspaceRegistered:
+			registration = record.Draft
+		case ledger.TypeCommand:
+			bookkeeping = record.Draft
+		}
+	}
+	agent := uuid.NewV7()
+	registration.AgentID, bookkeeping.AgentID = agent, agent
+	opaque := ledger.Draft{Actor: ledger.ActorCore, Type: "future.notice", TypeVersion: 7, AgentID: agent, Payload: json.RawMessage(`{"private":"not a notice"}`)}
+	other := opaque
+	other.AgentID = uuid.NewV7()
+	s := savedStore{colony: uuid.NewV7(), dir: t.TempDir()}
+	chain := ledger.Genesis()
+	appendHistory := func(at int64, drafts ...ledger.Draft) {
+		t.Helper()
+		raw, next, err := ledger.EncodeCommit(chain, ledger.CommitHeader{ColonyID: s.colony, CommitID: uuid.NewV7(), EventTimeNS: at}, drafts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.OpenFile(filepath.Join(s.dir, ledger.SegmentName(1)), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, writeErr := f.Write(raw)
+		if err := errors.Join(writeErr, f.Close()); err != nil {
+			t.Fatal(err)
+		}
+		s.through, chain = next.Seq, next
+	}
+	// Commit times cannot regress. Equal timestamps must not reorder or
+	// collapse the distinct keys on the two sides of the gap.
+	appendHistory(100, bookkeeping, registration, bookkeeping)
+	appendHistory(100, bookkeeping, opaque, other)
+	appendHistory(200, bookkeeping)
+	recent, err := NewTimeline(&s, launcher.InspectTimeline{View: "plain", AgentID: agent}, true, cleanVeto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer recent.Close()
+	recent.limits.rows, recent.limits.commits = 1, 1
+	var got []string
+	for {
+		page, err := recent.Next(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.ThroughSequence != 7 || page.QueryID != recent.ID() || page.View != "plain" || page.Mode != "diagnostic" {
+			t.Fatalf("changed query: %+v", page)
+		}
+		if page.ScanPending {
+			if !page.Next || page.Counted != 0 || len(page.Rows) != 0 {
+				t.Fatalf("premature disclosure: %+v", page)
+			}
+			continue
+		}
+		if len(page.Rows) != 1 {
+			t.Fatalf("missing candidate: %+v", page)
+		}
+		r := page.Rows[0]
+		if r.WorkspacePath != "" || r.AgentID != agent {
+			t.Fatalf("unexpected disclosure: %+v", r)
+		}
+		var notice string
+		if r.Facts != nil {
+			notice = r.Facts.Notice
+		}
+		got = append(got, fmt.Sprintf("%d:%s:%d", r.Sequence, notice, page.Counted))
+		if len(got) == 1 {
+			appendHistory(300, opaque)
+		}
+		if !page.Next {
+			break
+		}
+	}
+	if !reflect.DeepEqual(got, []string{"5:unsupported:1", "2:withheld:2", "2::1"}) {
+		t.Fatalf("semantic cursor or gaps: %v", got)
+	}
+	from, until = 200, 300
+	only, err := NewTimeline(s, launcher.InspectTimeline{View: "plain", From: &from, Until: &until}, false, cleanVeto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer only.Close()
+	page, err := only.Next(context.Background())
+	if err != nil || page.Next || page.Counted != 1 || len(page.Rows) != 0 {
+		t.Fatalf("bookkeeping-only range: %+v %v", page, err)
+	}
+	all := timeline(t, s, launcher.InspectTimeline{View: "details"}, false, nil, 3)
+	var order []int64
+	for _, r := range all {
+		order = append(order, r.Sequence)
+	}
+	if !reflect.DeepEqual(order, []int64{8, 7, 6, 5, 4, 3, 2, 1}) {
+		t.Fatalf("technical order: %v", order)
+	}
 }
 
 func TestTimelineGuardAndNoEffects(t *testing.T) {
@@ -458,6 +559,43 @@ func TestTimelineExactAndMissingJoins(t *testing.T) {
 func TestTimelineReleasedLandingAndMixedAttempt(t *testing.T) {
 	t.Parallel()
 	records := chapterRecords(t, savedChapter(t, "f2/20", 106))
+	// A predecessor can fail outside the selection. The selected failure
+	// must still identify this landing separately from the blocking one.
+	t.Run("blocked", func(t *testing.T) {
+		t.Parallel()
+		p, err := ledger.DecodePromotionAdmitted(records[53].Payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		blocking := uuid.NewV7()
+		failure := records[80].Draft
+		failure.Payload, err = (ledger.PromotionFailed{RequestID: p.RequestID, Outcome: ledger.FailedDependencyFailed, FailedRequestID: blocking}).Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := savedStore{colony: uuid.NewV7(), dir: t.TempDir()}
+		var drafts []ledger.Draft
+		for _, r := range records[:56] {
+			drafts = append(drafts, r.Draft)
+		}
+		prefix, chain, err := ledger.EncodeCommit(ledger.Genesis(), ledger.CommitHeader{ColonyID: s.colony, CommitID: uuid.NewV7(), EventTimeNS: 1}, drafts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		end, chain, err := ledger.EncodeCommit(chain, ledger.CommitHeader{ColonyID: s.colony, CommitID: uuid.NewV7(), EventTimeNS: 2}, []ledger.Draft{failure})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.through = chain.Seq
+		if err := os.WriteFile(filepath.Join(s.dir, ledger.SegmentName(1)), append(prefix, end...), 0600); err != nil {
+			t.Fatal(err)
+		}
+		from := int64(2)
+		rows := timeline(t, s, launcher.InspectTimeline{From: &from, View: "plain"}, false, cleanVeto, 1)
+		if len(rows) != 1 || rows[0].RequestID != p.RequestID || rows[0].Facts == nil || rows[0].Facts.FailedRequestID != blocking {
+			t.Fatalf("wrong blocked landing: %+v", rows)
+		}
+	})
 	finished, err := ledger.DecodeValidationAttemptFinished(records[73].Payload)
 	if err != nil {
 		t.Fatal(err)
@@ -530,25 +668,30 @@ func TestTimelineReleasedLandingAndMixedAttempt(t *testing.T) {
 			if e = os.WriteFile(filepath.Join(dir, ledger.SegmentName(1)), raw, 0600); e != nil {
 				t.Fatal(e)
 			}
-			rows := timeline(t, savedStore{colony, dir, chain.Seq}, launcher.InspectTimeline{}, false, nil, 32)
-			failingTest, coarse, releaseReference := false, false, false
-			for _, row := range rows {
-				if row.Sequence > landingEnd && (row.Status != "visibility_changed" || row.Join != "" || row.SourceSequence != 0) {
-					t.Fatalf("late visibility made a false missing-history claim: %+v", row)
+			for _, view := range []string{"", "plain", "details"} {
+				rows := timeline(t, savedStore{colony, dir, chain.Seq}, launcher.InspectTimeline{View: view}, false, cleanVeto, 32)
+				failingTest, coarse, releaseReference := false, false, false
+				for _, row := range rows {
+					if row.Sequence > landingEnd && (row.Status != "visibility_changed" || row.Join != "" || row.SourceSequence != 0) {
+						t.Fatalf("late visibility made a false missing-history claim: %+v", row)
+					}
+					if row.Visibility == "sealed" && (row.Facts != nil || row.AttemptID != (uuid.UUID{}) || row.Output != nil || row.TestName != "" || row.SourceSequence != 0) {
+						t.Fatalf("sealed detail escaped in %q: %+v", view, row)
+					}
+					if row.Sequence == 74 && row.Status != "sealed" {
+						t.Fatalf("release back-filled earlier attempt: %+v", row)
+					}
+					if row.Sequence == 80+offset && row.SourceSequence == 74 {
+						releaseReference = true
+					}
+					if row.Sequence == 81+offset {
+						failingTest = failingTest || row.CheckName == "unit" && row.TestName == "TestUnit"
+						coarse = coarse || row.Status == "sealed"
+					}
 				}
-				if row.Sequence == 74 && row.Status != "sealed" {
-					t.Fatalf("release back-filled earlier attempt: %+v", row)
+				if !releaseReference || failingTest == mixed || coarse != mixed {
+					t.Fatalf("mixed=%v failing_test=%v coarse=%v release_reference=%v", mixed, failingTest, coarse, releaseReference)
 				}
-				if row.Sequence == 80+offset && row.SourceSequence == 74 {
-					releaseReference = true
-				}
-				if row.Sequence == 81+offset {
-					failingTest = failingTest || row.CheckName == "unit" && row.TestName == "TestUnit"
-					coarse = coarse || row.Status == "sealed"
-				}
-			}
-			if !releaseReference || failingTest == mixed || coarse != mixed {
-				t.Fatalf("mixed=%v failing_test=%v coarse=%v release_reference=%v", mixed, failingTest, coarse, releaseReference)
 			}
 		})
 	}

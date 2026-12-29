@@ -266,6 +266,9 @@ func Decode(raw []byte, responseOperation string) (any, error) {
 			return nil, ErrProtocol
 		}
 		p.Result, err = decode(wire.Result)
+		if page, ok := p.Result.(InspectionPage); ok && page.View != "" && responseOperation != "inspect.timeline" && responseOperation != "inspect.next" {
+			return nil, ErrProtocol
+		}
 		return p, err
 	default:
 		return nil, ErrProtocol

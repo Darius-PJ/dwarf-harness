@@ -12,16 +12,21 @@ const (
 	MaxInspectionBytes = 128 << 10
 )
 
-// InspectTimeline selects source events, in ledger order, in [From, Until).
+// InspectTimeline selects source events in [From, Until).
 // Nil bounds mean the whole history. Attribution comes from records, not a view.
 type InspectTimeline struct {
 	AgentID uuid.UUID `json:"agent_id,omitzero"`
 	From    *int64    `json:"from,omitempty"`
 	Until   *int64    `json:"until,omitempty"`
+	View    string    `json:"view,omitempty"`
 }
 
 // InspectSpend filters admissions, not the times of their later settlements.
-type InspectSpend InspectTimeline
+type InspectSpend struct {
+	AgentID uuid.UUID `json:"agent_id,omitzero"`
+	From    *int64    `json:"from,omitempty"`
+	Until   *int64    `json:"until,omitempty"`
+}
 type InspectTasks struct {
 	AgentID uuid.UUID `json:"agent_id"`
 }
@@ -133,6 +138,8 @@ type InspectionPage struct {
 	Next            bool                  `json:"next"`
 	ScanPending     bool                  `json:"scan_pending"`
 	Kind            string                `json:"kind,omitempty"`
+	View            string                `json:"view,omitempty"`
+	Counted         int64                 `json:"counted,omitempty"`
 	TaskCounts      *InspectionTaskCounts `json:"task_counts,omitempty"`
 	ObservedUTCNS   int64                 `json:"observed_utc_ns,omitempty"`
 	Export          *InspectionExport     `json:"export,omitempty"`
@@ -189,6 +196,7 @@ type TimelineRow struct {
 	Spend           *InspectionSpend   `json:"spend,omitempty"`
 	Task            *InspectionTask    `json:"task,omitempty"`
 	Storage         *InspectionStorage `json:"storage,omitempty"`
+	Facts           *TimelineFacts     `json:"facts,omitempty"`
 }
 
 // Timeline availability describes a recorded reference, not an unverified
@@ -226,6 +234,10 @@ func validateInspection(value any) error {
 		}
 	case InspectionExport:
 		if p.Ordinal < 0 || len(p.Data) == 0 || len(p.Data) > 32<<10 {
+			return ErrProtocol
+		}
+	case InspectTimeline:
+		if !slices.Contains([]string{"", "plain", "details"}, p.View) || p.From != nil && p.Until != nil && *p.From >= *p.Until {
 			return ErrProtocol
 		}
 	case InspectSpend:
@@ -288,6 +300,10 @@ func validateInspection(value any) error {
 			return ErrProtocol
 		}
 	case InspectionPage:
+		if p.View != "" && (p.Kind != "timeline" || p.View != "plain" && p.View != "details" || p.TaskCounts != nil || p.ObservedUTCNS != 0) ||
+			p.Counted < 0 || p.Counted != 0 && (p.View != "plain" || p.ScanPending) {
+			return ErrProtocol
+		}
 		if p.ObservedUTCNS < 0 || !slices.Contains([]string{"", "timeline", "output", "cause", "spend", "tasks", "storage", "export"}, p.Kind) {
 			return ErrProtocol
 		}
@@ -298,6 +314,9 @@ func validateInspection(value any) error {
 			return ErrProtocol
 		}
 		for _, row := range p.Rows {
+			if p.View != "plain" && row.Facts != nil || p.View != "" && !validRecentRow(row, p.View) {
+				return ErrProtocol
+			}
 			ownerOutput := row.Output != nil && (row.Output.Artifact == "command" || row.Output.Artifact == "service")
 			if ownerOutput && (p.Kind != "output" || row.Kind != "output" || row.Output.SourceSequence != row.Sequence ||
 				row.Output.Artifact == "service" && row.Text != "" && (row.Online == nil || row.Online.Outcome != "returned") ||
@@ -334,7 +353,7 @@ func validateInspection(value any) error {
 		if p.Sequence < 0 || p.Sequence == 0 && p.Kind != "cause" && p.Kind != "spend" && p.Kind != "storage" || p.Subrow < 0 || p.ChangedCount < 0 || p.SourceSequence < 0 || p.Revision < 0 || p.Kind == "" || len(p.Text) > 16<<10 || p.TailBytes < 0 {
 			return ErrProtocol
 		}
-		if p.Reason != "" && !refusalToken(p.Reason) && !(p.Task != nil && slices.Contains([]string{"task.start_denied", "turn.start_denied"}, p.Reason)) {
+		if p.Reason != "" && !refusalToken(p.Reason) && !((p.Task != nil || p.Kind == "runtime.task_list_changed" || p.Kind == "runtime.task_changed") && slices.Contains([]string{"task.start_denied", "turn.start_denied"}, p.Reason)) {
 			return ErrProtocol
 		}
 		for _, token := range []string{p.Status, p.Purpose, p.Visibility, p.Join, p.Withheld} {

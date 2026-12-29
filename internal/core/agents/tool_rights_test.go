@@ -57,6 +57,33 @@ func toolDecision(t *testing.T, s *Service, caller Binding, op string, resource 
 	return grant
 }
 
+func TestTimelineRightBoundOrigin(t *testing.T) {
+	t.Parallel()
+	origin := ledger.Origin{AgentID: uuid.NewV7(), SessionID: uuid.NewV7(), ContextID: uuid.NewV7()}
+	sub := ledger.ToolRightsSubmission{Schema: 15, Actor: "owner", AgentID: origin.AgentID, Action: "give", Right: "web", Web: ledger.ToolRightsWeb{Access: "site", Origin: ledger.WebSite{Scheme: "https", Host: "example.org", Port: 443}}}
+	digest, err := sub.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kind, operations, _ := ledger.ToolRightsBundle(sub.Right)
+	grant := ledger.RuntimeGrantIssuedV2{GrantID: uuid.NewV7(), AuthorityVersion: 1, Grantee: ledger.ToolRightsGrantee{Scope: "agent", AgentID: origin.AgentID}, Operations: operations, Region: toolRegion(kind, sub)}
+	drafts, err := toolRightsDrafts(origin, ledger.Command{CommandID: uuid.NewV7(), SubmissionSHA256: digest}, sub, grant, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := replayDraftCommit(drafts, 51)
+	right, err := TimelineRight(c, 1)
+	if err != nil || right.Site != "https://example.org" {
+		t.Fatalf("recorded scope: %+v %v", right, err)
+	}
+	// The receipt is outside a page showing the effect. A valid digest
+	// there must not authorize disclosure for a different session.
+	c.Records[2].ExecutionSessionID = uuid.NewV7()
+	if _, err := TimelineRight(c, 1); err == nil {
+		t.Fatal("accepted another session's receipt")
+	}
+}
+
 func TestToolRightsV1ColonyUnchanged(t *testing.T) {
 	t.Parallel()
 	f, b, project := toolRightsFixture(t)

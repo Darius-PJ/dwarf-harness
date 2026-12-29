@@ -19,7 +19,7 @@ func (q *Query) localDetail(value string) (detail, withheld string) {
 	if value == "" {
 		return "", ""
 	}
-	if !q.diagnostic {
+	if !q.diagnostic || q.selection.View == "plain" {
 		return "", "withheld_local_content"
 	}
 	if q.veto == nil {
@@ -51,7 +51,7 @@ func (q *Query) pathRows(base launcher.TimelineRow, paths []string) []launcher.T
 	if len(paths) == 0 {
 		return nil
 	}
-	if !q.diagnostic {
+	if !q.diagnostic || q.selection.View == "plain" {
 		row := base
 		row.Withheld = "withheld_local_content"
 		return []launcher.TimelineRow{row}

@@ -5,7 +5,21 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/contract/ledgerexport"
 )
 
-// ProjectInspectionRecord is F3-150's sole inspection decoder. It discloses
+// TimelineSetup returns only the applied target, title and revision, not
+// setup arguments, body references or current state.
+func TimelineSetup(c ledger.Commit, i int) (ledger.SetupTarget, string, int64, error) {
+	var g setupGroup
+	if i != 1 && i != len(c.Records)-1 {
+		return ledger.SetupTarget{}, "", 0, ErrInconsistent
+	}
+	if err := g.decode(c); err != nil {
+		return ledger.SetupTarget{}, "", 0, err
+	}
+	settings, _ := g.sub.Arguments.(ledger.SetupContextArguments)
+	return g.sub.Target, settings.DisplayTitle, g.receipt.Revision, nil
+}
+
+// ProjectInspectionRecord is F3-150's export inspection decoder. It discloses
 // typed identities and operation tokens, never setup arguments or source values.
 func ProjectInspectionRecord(record ledger.Record) (ledgerexport.Fact, []ledgerexport.Body, error) {
 	fact := ledgerexport.Fact{Kind: record.Type}

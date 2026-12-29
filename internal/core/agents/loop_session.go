@@ -533,13 +533,20 @@ func (s *Service) webStartSite(ctx context.Context, event session.Event) string 
 	}
 	origin := ledger.Origin{AgentID: event.AgentID, SessionID: event.ExecutionSessionID, ContextID: event.ContextID}
 	raw, err := s.readLoopObject(ctx, origin, start.RequestObject)
+	if err != nil {
+		return ""
+	}
+	return requestSite(raw, start.Operation)
+}
+
+func requestSite(raw []byte, operation string) string {
 	var request struct {
 		Operation string `json:"operation"`
 		Arguments struct {
 			URL string `json:"url"`
 		} `json:"arguments"`
 	}
-	if err != nil || json.Unmarshal(raw, &request) != nil || request.Operation != start.Operation {
+	if json.Unmarshal(raw, &request) != nil || request.Operation != operation {
 		return ""
 	}
 	address, ok := webread.Parse(request.Arguments.URL)
@@ -623,18 +630,26 @@ func (s *Service) commandNotice(ctx context.Context, request *commandGroup, thro
 		return n
 	}
 	raw, err := s.readLoopObject(ctx, request.sub.Origin, start.RequestObject)
-	var invocation modelToolInvocation
-	var args commandArgs
-	if err == nil && decodeLoopJSON(raw, &invocation) == nil && decodeLoopJSON(invocation.Arguments, &args) == nil {
-		n.Command = args.Command
-		if args.Program != "" {
-			n.Command = strings.Join(append([]string{args.Program}, args.Args...), " ")
-		}
-		if text := []rune(n.Command); len(text) > 80 {
-			n.Command = string(text[:79]) + "…"
-		}
+	if err == nil {
+		n.Command = commandSummary(raw)
 	}
 	return n
+}
+
+func commandSummary(raw []byte) string {
+	var invocation modelToolInvocation
+	var args commandArgs
+	if decodeLoopJSON(raw, &invocation) != nil || decodeLoopJSON(invocation.Arguments, &args) != nil {
+		return ""
+	}
+	command := args.Command
+	if args.Program != "" {
+		command = strings.Join(append([]string{args.Program}, args.Args...), " ")
+	}
+	if text := []rune(command); len(text) > 80 {
+		return string(text[:79]) + "…"
+	}
+	return command
 }
 
 type commandEnvelope struct {
@@ -650,6 +665,10 @@ func (s *Service) commandEnvelope(ctx context.Context, origin ledger.Origin, res
 	if err != nil {
 		return commandEnvelope{}, err
 	}
+	return decodeCommandEnvelope(raw, result)
+}
+
+func decodeCommandEnvelope(raw []byte, result ledger.RuntimeToolResult) (commandEnvelope, error) {
 	var v commandEnvelope
 	if decodeLoopJSON(raw, &v) != nil || v.Schema != 1 || v.ToolID != result.ToolID {
 		return commandEnvelope{}, ErrIntegrity
@@ -717,22 +736,8 @@ func (s *Service) commandCounts(ctx context.Context, origin ledger.Origin, ref *
 		if err != nil {
 			return err
 		}
-		res, err := ledger.DecodeCommandResults(raw)
-		if err != nil {
+		if err := countCommandResults(raw, n); err != nil {
 			return commandDecodeError(err, seq)
-		}
-		for _, e := range res.Entries {
-			switch e.State {
-			case "applied":
-				n.Applied++
-			case "unknown":
-				n.Unknown++
-			default:
-				n.NotReturned++
-			}
-			if e.Cause == "right_taken" || e.Cause == "not_reached" {
-				n.ReturnStopped = true
-			}
 		}
 	}
 	if data != nil {
@@ -741,6 +746,26 @@ func (s *Service) commandCounts(ctx context.Context, origin ledger.Origin, ref *
 	return nil
 }
 
+func countCommandResults(raw []byte, n *session.CommandNotice) error {
+	res, err := ledger.DecodeCommandResults(raw)
+	if err != nil {
+		return err
+	}
+	for _, e := range res.Entries {
+		switch e.State {
+		case "applied":
+			n.Applied++
+		case "unknown":
+			n.Unknown++
+		default:
+			n.NotReturned++
+		}
+		if e.Cause == "right_taken" || e.Cause == "not_reached" {
+			n.ReturnStopped = true
+		}
+	}
+	return nil
+}
 func (s *Service) commandToolResult(ctx context.Context, request *commandGroup, through uint64) (ledger.RuntimeToolResult, error) {
 	var result ledger.RuntimeToolResult
 	key := directoryKey{kind: directoryToolResult, id: request.request().ToolID}
@@ -805,34 +830,11 @@ func (s *Service) CommandOutput(ctx context.Context, sequence uint64) (stdout, s
 // event channel. A stopped search may have only a fixed result object.
 func (s *Service) searchNotice(ctx context.Context, event *session.Event, origin ledger.Origin, result ledger.RuntimeToolResult, through uint64) {
 	raw, err := s.readLoopObject(ctx, origin, result.ResultObject)
-	var output struct {
-		Schema int                  `json:"schema"`
-		ToolID uuid.UUID            `json:"tool_id"`
-		Status string               `json:"status"`
-		Data   *searchData          `json:"data,omitempty"`
-		Error  *modelToolCorrection `json:"error,omitempty"`
-	}
-	if err != nil || decodeLoopJSON(raw, &output) != nil || output.Schema != 1 || output.ToolID != result.ToolID {
-		return
-	}
-	if result.Outcome == "ok" {
-		d := output.Data
-		if output.Status != "ok" || output.Error != nil || d == nil || d.Trust != "untrusted_web" || d.Results == nil || d.Withheld < 0 || d.Withheld+len(d.Results) > 5 || len(d.Sites) > 3 || len(d.Sites) > d.Withheld {
-			return
-		}
-		for _, site := range d.Sites {
-			if parsed, ok := webread.ParseSite(site); !ok || webread.SiteText(parsed) != site {
-				return
-			}
-		}
-		event.Type, event.Data = "web.searched", session.WebSearched{ToolID: result.ToolID, Results: len(d.Results), Withheld: d.Withheld, WithheldSites: d.Sites}
-		return
-	}
-	if output.Status != "error" || output.Data != nil || output.Error == nil || output.Error.Code != result.Outcome {
+	if err != nil {
 		return
 	}
 	var cause session.WebCause
-	if result.EffectReceiptSequence > 0 {
+	if result.Outcome != "ok" && result.EffectReceiptSequence > 0 {
 		record, found, err := s.sourceRecord(ctx, nil, result.EffectReceiptSequence-1, through)
 		if err != nil || !found || record.Type != ledger.TypeRuntimePaidResult {
 			return
@@ -852,6 +854,36 @@ func (s *Service) searchNotice(ctx context.Context, event *session.Event, origin
 			}
 			cause.NeededMicros = &a.admission.Quote.MaximumMicros
 		}
+	}
+	projectSearchNotice(raw, event, result, cause)
+}
+
+func projectSearchNotice(raw []byte, event *session.Event, result ledger.RuntimeToolResult, cause session.WebCause) {
+	var output struct {
+		Schema int                  `json:"schema"`
+		ToolID uuid.UUID            `json:"tool_id"`
+		Status string               `json:"status"`
+		Data   *searchData          `json:"data,omitempty"`
+		Error  *modelToolCorrection `json:"error,omitempty"`
+	}
+	if decodeLoopJSON(raw, &output) != nil || output.Schema != 1 || output.ToolID != result.ToolID {
+		return
+	}
+	if result.Outcome == "ok" {
+		d := output.Data
+		if output.Status != "ok" || output.Error != nil || d == nil || d.Trust != "untrusted_web" || d.Results == nil || d.Withheld < 0 || d.Withheld+len(d.Results) > 5 || len(d.Sites) > 3 || len(d.Sites) > d.Withheld {
+			return
+		}
+		for _, site := range d.Sites {
+			if parsed, ok := webread.ParseSite(site); !ok || webread.SiteText(parsed) != site {
+				return
+			}
+		}
+		event.Type, event.Data = "web.searched", session.WebSearched{ToolID: result.ToolID, Results: len(d.Results), Withheld: d.Withheld, WithheldSites: d.Sites}
+		return
+	}
+	if output.Status != "error" || output.Data != nil || output.Error == nil || output.Error.Code != result.Outcome {
+		return
 	}
 	if failure := output.Error.Web; failure != nil {
 		switch failure.Cause {
@@ -882,8 +914,15 @@ func (s *Service) searchNotice(ctx context.Context, event *session.Event, origin
 
 func (s *Service) webNotice(ctx context.Context, origin ledger.Origin, start ledger.RuntimeToolStarted, result ledger.RuntimeToolResult) *session.WebNotice {
 	raw, err := s.readLoopObject(ctx, origin, result.ResultObject)
+	if err != nil {
+		return nil
+	}
+	return projectWebNotice(raw, start, result)
+}
+
+func projectWebNotice(raw []byte, start ledger.RuntimeToolStarted, result ledger.RuntimeToolResult) *session.WebNotice {
 	var output loopToolEnvelope
-	if err != nil || decodeLoopJSON(raw, &output) != nil || output.Schema != 1 || output.ToolID != start.ToolID ||
+	if decodeLoopJSON(raw, &output) != nil || output.Schema != 1 || output.ToolID != start.ToolID ||
 		output.Status != "error" || output.Data != nil || output.Error == nil || output.Error.Code != result.Outcome {
 		return nil
 	}
