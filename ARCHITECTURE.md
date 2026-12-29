@@ -27,9 +27,10 @@ Imports run one way: `cmd` → `internal/core` → `internal/router` and `intern
 | `helpers/go-analyzer` | `golang.org/x/tools/go/packages` only (D132) |
 | `gui/...` | `contract/...` |
 
-The step also enforces three further rules:
+The step also enforces four further rules:
 
 - Only `internal/core/...`, `internal/router/...` and `internal/undercurrent/graph/...` may import `contract/ledger/appender` (D50).
+- Only `internal/core/webread` and its tests may import `golang.org/x/net/html`. No other `golang.org/x/net` package may be imported directly (D218).
 - A package that is in no row of the table fails, and so does any file that uses cgo (D28).
 - The module and its test variants are listed once for each supported target (windows/amd64, linux/amd64, linux/arm64, darwin/amd64, darwin/arm64), because build constraints change which files each target sees.
 

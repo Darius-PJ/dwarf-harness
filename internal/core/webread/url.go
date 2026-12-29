@@ -61,7 +61,7 @@ func ParseSite(raw string) (ledger.WebSite, bool) {
 // Parse accepts an absolute page address and drops its fragment.
 func Parse(raw string) (Address, bool) { return parse(raw, nil) }
 
-// Only a redirect can have a base. Check the supplied spelling before URL
+// Redirects and page links can have a base. Check the supplied spelling before
 // resolution, so a reference can't discard a malformed authority or userinfo.
 func parse(raw string, base *url.URL) (Address, bool) {
 	if raw == "" || len(raw) > MaxAddressBytes || !utf8.ValidString(raw) || strings.ContainsFunc(raw, func(c rune) bool {

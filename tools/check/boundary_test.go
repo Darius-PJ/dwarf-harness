@@ -13,6 +13,7 @@ import (
 // go list never needs the network.
 const (
 	xModule          = "golang.org/x/fake"
+	xNetModule       = "golang.org/x/net"
 	xSysModule       = "golang.org/x/sys"
 	thirdPartyModule = "example.com/thirdparty"
 )
@@ -24,12 +25,14 @@ go 1.27
 require (
 	example.com/thirdparty v0.0.0
 	golang.org/x/fake v0.0.0
+	golang.org/x/net v0.0.0
 	golang.org/x/sys v0.0.0
 )
 
 replace (
 	example.com/thirdparty => ../thirdparty
 	golang.org/x/fake => ../xfake
+	golang.org/x/net => ../xnet
 	golang.org/x/sys => ../xsys
 )
 `
@@ -71,6 +74,9 @@ func writeFixture(t *testing.T, files map[string]string) string {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "xfake", "go.mod"), "module "+xModule+"\n\ngo 1.27\n")
 	writeFile(t, filepath.Join(root, "xfake", "fake.go"), src("fake"))
+	writeFile(t, filepath.Join(root, "xnet", "go.mod"), "module "+xNetModule+"\n\ngo 1.27\n")
+	writeFile(t, filepath.Join(root, "xnet", "html", "html.go"), src("html"))
+	writeFile(t, filepath.Join(root, "xnet", "html", "charset", "charset.go"), src("charset"))
 	writeFile(t, filepath.Join(root, "xsys", "go.mod"), "module "+xSysModule+"\n\ngo 1.27\n")
 	writeFile(t, filepath.Join(root, "xsys", "sys.go"), src("sys"))
 	writeFile(t, filepath.Join(root, "xsys", "windows", "windows.go"), src("windows"))
@@ -208,6 +214,19 @@ func TestImportBoundary(t *testing.T) {
 		}},
 
 		// Must fail.
+		{
+			name: "only webread and its tests may import x net html and no other x net package",
+			files: map[string]string{
+				"internal/core/webread/plant.go":         src("webread", xNetModule+"/html"),
+				"internal/core/webread/plant_test.go":    src("webread", "testing", xNetModule+"/html/charset"),
+				"internal/core/webread/external_test.go": src("webread_test", "testing", xNetModule+"/html"),
+				"internal/core/host/plant.go":            src("host", xNetModule+"/html"),
+			},
+			want: []violation{
+				forbidden("internal/core/webread", xNetModule+"/html/charset"),
+				forbidden("internal/core/host", xNetModule+"/html"),
+			},
+		},
 		{
 			name:  "localipc sibling cannot import x sys",
 			files: map[string]string{"internal/core/localipcsibling/plant.go": src("localipcsibling", xSysModule+"/windows")},

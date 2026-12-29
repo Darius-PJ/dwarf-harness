@@ -85,6 +85,9 @@ var xSysTestUsers = []string{
 	"internal/core/agents", // D151: native credential tests only.
 }
 
+// D218 admits only the HTML tokenizer's package, including in tests.
+const xNet = "golang.org/x/net/..."
+
 func match(pattern, path string) bool {
 	if base, ok := strings.CutSuffix(pattern, "/..."); ok {
 		return path == base || strings.HasPrefix(path, base+"/")
@@ -127,6 +130,9 @@ func (r *row) allows(rel string, test bool, imp string) bool {
 	if match(xSys, imp) && !matchAny(xSysUsers, rel) && !(test && matchAny(xSysTestUsers, rel)) {
 		return false
 	}
+	if match(xNet, imp) && (rel != "internal/core/webread" || imp != "golang.org/x/net/html") {
+		return false
+	}
 	return matchAny(r.external, imp) || test && matchAny(testOnlyImports, imp)
 }
 
@@ -158,6 +164,9 @@ func (v violation) String() string {
 	if match(xSys, v.subject) {
 		return fmt.Sprintf("%s imports %s: only %s and test variants of %s may import it (D151)",
 			v.pkg, v.subject, strings.Join(xSysUsers, ", "), strings.Join(xSysTestUsers, ", "))
+	}
+	if match(xNet, v.subject) {
+		return fmt.Sprintf("%s imports %s: only internal/core/webread and its tests may import golang.org/x/net/html; no other x/net imports are allowed (D218)", v.pkg, v.subject)
 	}
 	return fmt.Sprintf("%s imports %s: its row of the import table does not allow it (D45)", v.pkg, v.subject)
 }

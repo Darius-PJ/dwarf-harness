@@ -82,7 +82,7 @@ func webText(agent string, c launcher.WebCause) string {
 	case "web_redirect_refused":
 		return site + " redirected in a way that isn't followed: more than five times, to a bad address, or from https to http. Ask for the page's final address instead."
 	case "web_not_text":
-		return "The page at " + site + " isn't UTF-8 text this tool reads (its type, compression or character set). Nothing was passed on. This version reads plain text, Markdown, JSON and XML pages, not HTML yet."
+		return "The page at " + site + " isn't UTF-8 text this tool reads (its type, compression or character set). Nothing was passed on. Use a page served as HTML or plain text."
 	case "web_too_large":
 		return "The page at " + site + " is larger than 2 MiB, so nothing was passed on. Use a smaller page."
 	case "web_right_taken":

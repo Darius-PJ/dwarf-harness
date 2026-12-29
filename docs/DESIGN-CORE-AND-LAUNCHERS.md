@@ -613,6 +613,7 @@ Every dependency also states its token implications and device/build cost. Rows 
 |---|---|---|---|
 | Ledger storage | Our own append-only log on the standard library (D34); a SQLite index only later, on a measured trigger, and rebuildable from the log | — | Candidate prototype: 2.91 MB binary, 0 third-party modules, 0.52 ms per durable one-event commit (Appendix A.8) |
 | Ledger durability and locking adapter | `golang.org/x/sys` v0.48.0, imported only by `internal/core/durable` (B3) | BSD-3-Clause | Windows +134,144 bytes (+7.2%), Linux +0, macOS arm64 +80 bytes on probe programs (record below) |
+| HTML to plain text | `golang.org/x/net` v0.60.0, only the `html` tokenizer in `internal/core/webread` (D218) | BSD-3-Clause, The Go Authors | +79,360 bytes in a probe program |
 | Line editing | `golang.org/x/term` v0.46.0 | BSD-3-Clause | +0.18 MB; brings `golang.org/x/sys` |
 | Keychain | `github.com/zalando/go-keyring` v0.2.8 | MIT | Not measured |
 | MCP client | Official `github.com/modelcontextprotocol/go-sdk` v1.8.0 ([source](https://github.com/modelcontextprotocol/go-sdk)) | MIT | Not measured |

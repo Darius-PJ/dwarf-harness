@@ -13,6 +13,12 @@
 // jar, connection reuse or automatic redirect. Read never sends credentials
 // and requires uncompressed text.
 //
+// Page.Text turns HTML into plain text without fetching any links. It shows
+// HTTP and HTTPS targets relative to the final page address as absolute URLs.
+// Extracted text has the same 2 MiB bound as the body. An address is omitted
+// if it would crowd out the remaining page bytes or a final omission notice.
+// The page's words take priority; expanded text is cut only at a UTF-8 boundary.
+//
 // Certificate verification must not contact an address named by a certificate.
 // On Windows we reject cross-certificate distribution points before calling
 // the system chain engine, disable issuer fetching, then verify the chain and

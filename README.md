@@ -280,7 +280,8 @@ and `Connection: close`.
   example inside an address. With `web all` that means any public site.
 - Until landing checks run in the sandbox, code a misled agent writes in a Git project runs under your own account when you land that change, with your files, stored keys and network in reach.
 
-**Limits.** This version reads plain text, Markdown, JSON and XML pages, not HTML yet.
+**Limits.** Scout reads HTML pages as plain text, including link addresses,
+and can also read plain text, Markdown, JSON and XML pages.
 Pages must be uncompressed UTF-8 with a supported content type. Pages
 that need a login can't be read. Each address is at most 2,048 bytes.
 Each redirect needs permission too; Scout can follow up to five, never

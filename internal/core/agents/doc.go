@@ -398,7 +398,7 @@
 // network I/O. Core checks authority before start, at each hop and before
 // disclosure. The result marks the website's text as untrusted. A request
 // already sent cannot be recalled; an interrupted read is never retried.
-// HTML is not yet supported and is refused as web_not_text.
+// HTML pages yield plain text, including link addresses, without following links.
 //
 // An ordinary folder is identified by its resolved path, volume and file ID.
 // The folder table outlives grants. Takes match recorded paths without opening
