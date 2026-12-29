@@ -63,6 +63,8 @@ func TestOpenAISearchUsageAndEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	const call = `{"type":"web_search_call","id":"ws1","status":"completed","action":{"type":"search","sources":[{"type":"url","url":"https://example.org/a#part"}]}}`
+	const noSources = `{"type":"web_search_call","id":"ws1","status":"completed","action":{"type":"search","query":"rain","queries":["rain"]}}`
+	const empty = `{"type":"message","role":"assistant","status":"completed","phase":"final_answer","content":[{"type":"output_text","text":"{\"results\":[]}","annotations":[],"logprobs":[]}]}`
 	// Even an open action with a source array must not count as a search.
 	open := strings.Replace(call, `"type":"search"`, `"type":"open_page","url":"https://example.org/a"`, 1)
 	const one = `{"web_search":{"num_requests":1}}`
@@ -72,28 +74,34 @@ func TestOpenAISearchUsageAndEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	message := `{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":` + string(text) + `}]}`
+	want := &SearchAnswer{
+		Rows:    []SearchRow{{"https://example.org/a", "Rain", "Showers."}},
+		Sources: []string{"https://example.org/a#part"},
+		Dropped: 1,
+	}
 	for _, tc := range []struct {
-		name, calls, tools string
-		cost               int64
-		valid              bool
+		name, calls, message, tools string
+		cost                        int64
+		want                        *SearchAnswer
 	}{
-		{"search", call, one, 10020, true},
-		{"missing_counter", call, `{"web_search":{}}`, 0, false},
-		{"second_call", call + "," + strings.Replace(call, "ws1", "ws2", 1), `{"web_search":{"num_requests":2}}`, 20020, false},
-		{"open_page", open, one, 10020, false},
+		{"search", call, message, one, 10020, want},
+		{"empty", noSources, empty, one, 10020, &SearchAnswer{}},
+		{"missing_counter", call, message, `{"web_search":{}}`, 0, nil},
+		{"second_call", call + "," + strings.Replace(call, "ws1", "ws2", 1), message, `{"web_search":{"num_requests":2}}`, 20020, nil},
+		{"open_page", open, message, one, 10020, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			wire := eventJSON(`{"type":"response.web_search_call.completed","item_id":"ws1","output_index":0}`) +
 				eventJSON(`{"type":"response.output_text.delta","delta":"private"}`) +
-				eventJSON(`{"type":"response.completed","response":{"id":"resp","status":"completed","model":"gpt-6-luna","service_tier":"default","output":[`+tc.calls+`,`+message+`],"usage":`+openAIUsage(100, 0, 0, 20)+`,"tool_usage":`+tc.tools+`}}`)
+				eventJSON(`{"type":"response.completed","response":{"id":"resp","status":"completed","model":"gpt-6-luna","service_tier":"default","output":[`+tc.calls+`,`+tc.message+`],"usage":`+openAIUsage(100, 0, 0, 20)+`,"tool_usage":`+tc.tools+`}}`)
 			response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(wire))}
 			evidence, err := ReadOpenAIResponseStreaming(response, p, c, func(string) error {
 				t.Fatal("search delta disclosed")
 				return nil
 			})
 			r := evidence.Stream
-			if !r.Complete || r.Blocks != nil || r.Replay != nil || (r.Search != nil) != tc.valid {
+			if !r.Complete || r.Blocks != nil || r.Replay != nil || (r.Search == nil) != (tc.want == nil) {
 				t.Fatalf("unexpected answer: %+v (%v)", r.Search, err)
 			}
 			if tc.cost == 0 {
@@ -103,10 +111,10 @@ func TestOpenAISearchUsageAndEvidence(t *testing.T) {
 				return
 			}
 			cost, priceErr := PriceUsage(p, r.Units)
-			if err != nil || !r.Priceable || priceErr != nil || cost != tc.cost || r.ContentError == tc.valid {
+			if err != nil || !r.Priceable || priceErr != nil || cost != tc.cost || r.ContentError != (tc.want == nil) {
 				t.Fatalf("cost %d, content error %v: %v / %v", cost, r.ContentError, err, priceErr)
 			}
-			if tc.valid && (!slices.Equal(r.Search.Rows, []SearchRow{{"https://example.org/a", "Rain", "Showers."}}) || !slices.Equal(r.Search.Sources, []string{"https://example.org/a#part"}) || r.Search.Dropped != 1) {
+			if tc.want != nil && (!slices.Equal(r.Search.Rows, tc.want.Rows) || !slices.Equal(r.Search.Sources, tc.want.Sources) || r.Search.Dropped != tc.want.Dropped) {
 				t.Fatalf("wrong rows or source evidence: %+v", r.Search)
 			}
 		})

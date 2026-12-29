@@ -113,7 +113,8 @@
 //
 // Search streams never emit deltas, Blocks or Replay. StreamResult.Search is
 // present only for a priceable completed answer with exactly one completed
-// search action, its source array and one message containing results JSON.
+// search action and one message containing results JSON. The action's sources
+// must be an array if present and non-null; absent or null means no sources.
 // Bad content sets ContentError without discarding independent billing evidence.
 // Of the first five rows, those without a string URL count as dropped. Core
 // must check the remaining addresses against Sources and current rights, and

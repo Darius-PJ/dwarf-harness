@@ -148,8 +148,12 @@ func (s *openAIStreamState) searchAnswer(output []json.RawMessage) *SearchAnswer
 		case "web_search_call":
 			action, _ := rawObject(item["action"])
 			typ, _ := stringField(action, "type")
+			if call || status != "completed" || typ != "search" {
+				return nil
+			}
+			// A search with no matches can omit sources or report null.
 			var sources []json.RawMessage
-			if call || status != "completed" || typ != "search" || json.Unmarshal(action["sources"], &sources) != nil || sources == nil {
+			if raw := action["sources"]; raw != nil && json.Unmarshal(raw, &sources) != nil {
 				return nil
 			}
 			call = true

@@ -66,6 +66,10 @@ const listedAnswer = `{"results":[{"url":"https://example.org/a","title":"Rain",
 
 func searchResponse(w http.ResponseWriter, answer string) {
 	const call = `{"type":"web_search_call","id":"ws1","status":"completed","action":{"type":"search","sources":[{"type":"url","url":"https://EXAMPLE.org/a#part"},{"type":"url","url":"https://outside.example/a"},{"type":"url","url":"https://www.example.org/b"},{"type":"url","url":"http://localhost/local"}]}}`
+	searchResponseWithCall(w, call, answer)
+}
+
+func searchResponseWithCall(w http.ResponseWriter, call, answer string) {
 	output := `[` + call + `,{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":` + string(modelJSON(answer)) + `}]}]`
 	w.Header().Set("Content-Type", "text/event-stream")
 	_, _ = io.WriteString(w, paidOpenAIEvent("gpt-6-luna", "completed", paidOpenAIUsage(100, 0, 0, 20), output, `,"tool_usage":{"web_search":{"num_requests":1}}`, 1))
@@ -189,13 +193,24 @@ func TestLoopWebSearchMoney(t *testing.T) {
 		model, raw := turnRequest(t, r)
 		if r.URL.Path == "/v1/responses" {
 			posts.Add(1)
-			searchResponse(w, listedAnswer)
+			const call = `{"type":"web_search_call","id":"ws1","status":"completed","action":{"type":"search","query":"rain","queries":["rain"]}}`
+			searchResponseWithCall(w, call, `{"results":[{"url":"https://example.org/invented"}]}`)
 			return
 		}
 		var calls []struct{ ID, Name, Arguments string }
 		switch models.Add(1) {
 		case 1, 3:
 			calls = turnCalls("web_search_v1", searchArgs)
+		case 2:
+			result := webProviderResults(t, raw)["call-one"]
+			t.Logf("search-withheld %s", result)
+			var reply struct {
+				Status string
+				Data   searchData
+			}
+			if err := json.Unmarshal([]byte(result), &reply); err != nil || reply.Status != "ok" || reply.Data.Results == nil || len(reply.Data.Results) != 0 || reply.Data.Withheld != 1 || bytes.Contains(raw, []byte("invented")) {
+				t.Errorf("model-only address should be withheld: %s", result)
+			}
 		case 4:
 			denied.Store(webProviderResults(t, raw)["call-one"])
 		}

@@ -668,21 +668,19 @@ const searchBusy = "couldn't search the web: something else was using it. Nothin
 func searchText(agent string, v launcher.WebSearched) string {
 	text := agent + " searched the web: "
 	if v.Results == 0 {
-		text += "nothing matched on its listed sites."
+		text += "the search returned no results."
 	} else if v.Results == 1 {
 		text += "1 result."
 	} else {
 		text += fmt.Sprintf("%d results.", v.Results)
 	}
-	if v.Withheld > 0 {
-		if v.Withheld == 1 {
-			text += " 1 more was withheld because it is not on " + agent + "'s listed sites"
-		} else {
-			text += fmt.Sprintf(" %d more were withheld because they are not on %s's listed sites", v.Withheld, agent)
-		}
-		if len(v.WithheldSites) > 0 {
-			text += ": " + escape(strings.Join(v.WithheldSites, ", "))
-		}
+	if v.Withheld == 1 {
+		text += " 1 more was withheld."
+	} else if v.Withheld > 1 {
+		text += fmt.Sprintf(" %d more were withheld.", v.Withheld)
+	}
+	if len(v.WithheldSites) > 0 {
+		text += " Sites not on " + agent + "'s list: " + escape(strings.Join(v.WithheldSites, ", "))
 		text += ". To include a site: /tools give " + agent + " web SITE"
 	}
 	return text
