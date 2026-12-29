@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
@@ -141,7 +142,7 @@ func (r *Runner) Run(ctx context.Context, a Attempt, n Notices) (Result, error) 
 		}
 		return result, fmt.Errorf("validation: %s", s.finish.Reason)
 	}
-	dependencies, err := r.verifyEnvironment(ctx, a.Environment, a.DependencyRoot)
+	verified, err := r.verifyEnvironment(ctx, a.Environment, a.DependencyRoot)
 	if err != nil {
 		return result, fmt.Errorf("validation: environment_unavailable: %w", err)
 	}
@@ -165,9 +166,9 @@ func (r *Runner) Run(ctx context.Context, a Attempt, n Notices) (Result, error) 
 		s.finish.Reason = "subject_unavailable"
 		return result, err
 	}
-	prepared, err := r.prepareAttempt(ctx, root, export.Directory(), a, dependencies, args, false)
+	prepared, err := r.prepareAttempt(ctx, root, export.Directory(), a, verified, args, false)
 	if err != nil {
-		s.finish.Reason, s.finish.InputIntegrity = prepared.reason, prepared.integrity
+		s.preparationFailed(prepared, err, a.Check.OutputBytes)
 		return result, err
 	}
 	args = prepared.args
@@ -308,7 +309,22 @@ type preparedAttempt struct {
 	plan                      *unittestPlan
 }
 
-func (r *Runner) prepareAttempt(ctx context.Context, root, subject string, a Attempt, dependencies []ledger.ValidationFile, args []string, sandbox bool) (p preparedAttempt, err error) {
+func (s *resultState) preparationFailed(p preparedAttempt, err error, outputBytes int64) {
+	s.finish.Reason, s.finish.InputIntegrity = p.reason, p.integrity
+	if denied, ok := err.(*hostIncludeError); ok {
+		s.finish.Reason = "checks_host_include_denied"
+		// This is a runner diagnostic, not compiler output. Never retain the
+		// rejected name, scanner text, or a native error with an absolute path.
+		text := []byte(denied.Error())
+		n := min(int64(len(text)), outputBytes)
+		for n > 0 && n < int64(len(text)) && !utf8.RuneStart(text[n]) {
+			n--
+		}
+		s.artifact("stderr", text[:n], n == int64(len(text)))
+	}
+}
+
+func (r *Runner) prepareAttempt(ctx context.Context, root, subject string, a Attempt, verified *verifiedEnvironment, args []string, sandbox bool) (p preparedAttempt, err error) {
 	p.reason, p.integrity, p.args = "environment_unavailable", "unavailable", args
 	if a.Check.Adapter == "python-unittest" {
 		cwd := filepath.Join(subject, filepath.FromSlash(a.Check.WorkingDirectory))
@@ -329,7 +345,7 @@ func (r *Runner) prepareAttempt(ctx context.Context, root, subject string, a Att
 	cwd := filepath.Join(subject, filepath.FromSlash(a.Check.WorkingDirectory))
 	switch a.Check.Adapter {
 	case "go-test-json":
-		p.env, err = r.prepareEnvironment(ctx, root, subject, a, dependencies)
+		p.env, err = r.prepareEnvironment(ctx, root, subject, a, verified.dependencies)
 	case "python-unittest":
 		p.env, p.plan, err = preparePythonEnvironment(root, subject, a, p.binding, p.canary, sandbox)
 		p.args = []string{"-I", "-S", "-B", "-u", filepath.Join(root, "driver.py"), filepath.Join(root, "plan.json")}
@@ -343,7 +359,7 @@ func (r *Runner) prepareAttempt(ctx context.Context, root, subject string, a Att
 	if err != nil {
 		return p, err
 	}
-	if err = r.materializationBudget(ctx, root); err != nil {
+	if err = r.checkMaterialization(ctx, root, subject, verified.goHeaders); err != nil {
 		return p, err
 	}
 	_, p.integrity = verifyFiles(ctx, subject, p.pins, r.limits.MaterializedBytes)
@@ -374,10 +390,11 @@ func (s *resultState) artifact(kind string, b []byte, complete bool) {
 	s.finish.Artifacts = append(s.finish.Artifacts, ledger.ValidationArtifact{Kind: kind, SHA256: h, Bytes: int64(len(b)), Complete: complete})
 }
 
-func (r *Runner) materializationBudget(ctx context.Context, root string) error {
+func (r *Runner) checkMaterialization(ctx context.Context, root, subject string, goHeaders map[string]bool) error {
 	var total int64
 	files := 0
-	return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+	inputs := hostInputs{root: subject, headers: goHeaders, queued: make(map[string]bool)}
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -399,8 +416,17 @@ func (r *Runner) materializationBudget(ctx context.Context, root string) error {
 			return ledger.ErrTooLarge
 		}
 		total += info.Size()
+		if goHeaders != nil {
+			if name, ok := strings.CutPrefix(path, subject+string(filepath.Separator)); ok {
+				inputs.add(name)
+			}
+		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	return inputs.check(ctx)
 }
 
 type eventReducer interface {

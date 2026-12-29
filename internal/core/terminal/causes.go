@@ -129,6 +129,8 @@ func folderRecoveryText(r session.FolderRecovery) string {
 // file_scratch_failed. Failed tool events print their exact /cause selector.
 type HostCause struct{ Cause, Next string }
 
+const hostIncludeAdvice = "This Go check was not built: an assembler include or input is outside the supported private build files. Use a simple header name in the same package or a pinned Go header, then run the check again. No outside include was opened."
+
 var hostCauses = map[string]HostCause{
 	"required_authority_missing":        {"the session has no authority for this operation", "inspect its grants before sending new work"},
 	"eligibility_held":                  {"the session has no authority for this operation", "inspect its grants before sending new work"},
@@ -211,6 +213,7 @@ var hostCauses = map[string]HostCause{
 	"checks_priority_waiting":           {"higher-priority validation is waiting; the remaining checks did not run", "use only an explicit later natural opportunity; there is no automatic retry or promised refund"},
 	"checks_policy_changed":             {"the run's declared policy changed", "resolve the changed policy before explicitly starting new work"},
 	"checks_inputs_invalid":             {"the declared check input or environment is unavailable or invalid", "repair the declared input; for environment_unavailable review the pinned environment and validation_capacity.per_job; no automatic refresh or retry"},
+	"checks_host_include_denied":        {"the assembler input check refused the build", hostIncludeAdvice},
 	"checks_failed":                     {"the check did not pass", "inspect the owner-retained output and repair its source or declared environment"},
 	"checks_finished":                   {"the recorded check work finished", "inspect each check's actual outcome; this is not a landing approval"},
 	"checks_cancelled":                  {"the checks were cancelled, not passed", "start new work explicitly if wanted"},
@@ -227,13 +230,14 @@ var hostCauses = map[string]HostCause{
 }
 
 var validationNext = map[string]string{
-	"lock_changed":           "adopt an environment that matches the changed file, or take the file off the list",
-	"runtime_mismatch":       "correct the declaration or restore the approved interpreter",
-	"unittest_load_error":    "repair the import or the inventory; a suite that needs pytest is unsupported in this release",
-	"unittest_fixture_error": "inspect the retained output and repair the fixture",
-	"unittest_runner_error":  "inspect the retained output; report a harness defect if the suite is ordinary",
-	"output_truncated":       "reduce the output or raise the limit within capacity",
-	"unsupported_adapter":    "install support; this build runs go-test-json and python-unittest checks only",
+	"checks_host_include_denied": hostIncludeAdvice,
+	"lock_changed":               "adopt an environment that matches the changed file, or take the file off the list",
+	"runtime_mismatch":           "correct the declaration or restore the approved interpreter",
+	"unittest_load_error":        "repair the import or the inventory; a suite that needs pytest is unsupported in this release",
+	"unittest_fixture_error":     "inspect the retained output and repair the fixture",
+	"unittest_runner_error":      "inspect the retained output; report a harness defect if the suite is ordinary",
+	"output_truncated":           "reduce the output or raise the limit within capacity",
+	"unsupported_adapter":        "install support; this build runs go-test-json and python-unittest checks only",
 }
 
 var promotionCauses = map[string]HostCause{
@@ -253,6 +257,7 @@ var promotionCauses = map[string]HostCause{
 	"no_active_policy":           {"no active checks policy is available", "review and activate a checks policy before submitting again"},
 	"definition_unavailable":     {"a required check definition is unavailable", "repair and activate the required check definitions before submitting again"},
 	"environment_unavailable":    {"a required validation environment is unavailable", "restore its pinned toolchain and dependency seed before submitting a new request"},
+	"checks_host_include_denied": hostCauses["checks_host_include_denied"],
 	"policy_unavailable":         {"the checks policy cannot be used", "inspect and repair the active checks policy before submitting again"},
 	"required_check_failed":      {"a required landing check failed", "fix the change and submit a new promotion request"},
 	"validation_nonpassing":      {"validation did not establish a passing landing", "inspect the validation result, correct its cause and submit a new promotion request"},

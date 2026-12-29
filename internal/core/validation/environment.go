@@ -77,7 +77,12 @@ func fixedGoControls() []concreteVariable {
 	}
 }
 
-func (r *Runner) verifyEnvironment(ctx context.Context, spec ledger.EnvironmentSpec, dependencies string) ([]ledger.ValidationFile, error) {
+type verifiedEnvironment struct {
+	dependencies []ledger.ValidationFile
+	goHeaders    map[string]bool
+}
+
+func (r *Runner) verifyEnvironment(ctx context.Context, spec ledger.EnvironmentSpec, dependencies string) (*verifiedEnvironment, error) {
 	if spec.OS != runtime.GOOS || spec.Arch != runtime.GOARCH {
 		return nil, ledger.ErrUnsupportedValidation
 	}
@@ -112,10 +117,17 @@ func (r *Runner) verifyEnvironment(ctx context.Context, spec ledger.EnvironmentS
 	if err != nil {
 		return nil, err
 	}
+	verified := &verifiedEnvironment{}
+	if spec.Python == nil {
+		verified.goHeaders = make(map[string]bool)
+	}
 	found := false
 	for _, f := range toolchain {
 		if f.Path == rel && f.SHA256 == spec.ExecutableSHA256 {
 			found = true
+		}
+		if name, ok := strings.CutPrefix(f.Path, "pkg/include/"); verified.goHeaders != nil && ok && !strings.Contains(name, "/") {
+			verified.goHeaders[name] = true
 		}
 	}
 	if !found {
@@ -135,12 +147,13 @@ func (r *Runner) verifyEnvironment(ctx context.Context, spec ledger.EnvironmentS
 		if len(files) != 0 {
 			return nil, ledger.ErrUnsupportedValidation
 		}
-		return files, nil
+		return verified, nil
 	}
 	if err := verifyPinnedTree(ctx, dependencies, spec.DependencyManifestSHA256, files, r.maxFiles); err != nil {
 		return nil, err
 	}
-	return files, nil
+	verified.dependencies = files
+	return verified, nil
 }
 
 func (r *Runner) prepareEnvironment(ctx context.Context, root, subject string, a Attempt, dependencies []ledger.ValidationFile) (environment, error) {

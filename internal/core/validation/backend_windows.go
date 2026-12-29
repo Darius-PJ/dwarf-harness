@@ -89,7 +89,7 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 		s.finish.Reason = "definition_unavailable"
 		return result, errors.Join(ErrInvalid, err)
 	}
-	dependencies, err := r.verifyEnvironment(workCtx, a.Environment, a.DependencyRoot)
+	verified, err := r.verifyEnvironment(workCtx, a.Environment, a.DependencyRoot)
 	if err != nil {
 		return result, err
 	}
@@ -154,9 +154,9 @@ func (r *Runner) runMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNoti
 		buildArgs = []string{"test", "-c", "-vet=off", "-json", "-p=1", "-o", binary, a.Check.Package}
 	}
 	attempt := Attempt{Queued: q, Check: a.Check, Environment: a.Environment, DependencyRoot: a.DependencyRoot}
-	p, err := r.prepareAttempt(workCtx, host, subject, attempt, dependencies, buildArgs, true)
+	p, err := r.prepareAttempt(workCtx, host, subject, attempt, verified, buildArgs, true)
 	if err != nil {
-		s.finish.Reason, s.finish.InputIntegrity = p.reason, p.integrity
+		s.preparationFailed(p, err, a.Check.OutputBytes)
 		return result, err
 	}
 	if p.metadata+int64(len(p.overlay)) >= a.Check.OutputBytes {

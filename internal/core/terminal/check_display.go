@@ -75,7 +75,7 @@ func (r *runner) checks(m message, kind string, v session.ChecksNotice) {
 		}
 	case kind == "checks.check_finished" && v.Outcome == "passed":
 		text = what + " passed."
-	case kind == "checks.check_finished" && code == "checks_failed":
+	case kind == "checks.check_finished" && (code == "checks_failed" || code == "checks_host_include_denied"):
 		text = what + " " + checkOutcome(v.Outcome) + ". "
 		if advice := r.checkAdvice(c.Reason, n, true); advice != "" {
 			text += advice
@@ -84,7 +84,7 @@ func (r *runner) checks(m message, kind string, v session.ChecksNotice) {
 		}
 	case kind == "checks.check_finished":
 		text = what + " " + checkOutcome(v.Outcome) + ". " + r.advice(&m, code)
-	case kind == "checks.ended" && code == "checks_finished" && resultShown:
+	case kind == "checks.ended" && resultShown && (code == "checks_finished" || code == "checks_host_include_denied"):
 		// The result speaks for itself. Still report any resource problem below.
 	default:
 		text = r.advice(&m, code)
@@ -270,7 +270,7 @@ func (r *runner) validation(m message, v session.ValidationView, opening bool) {
 			}
 		}
 		text += "\n" + name + " " + checkOutcome(c.Outcome) + "."
-		if advice := r.checkAdvice(c.Reason, n, false); advice != "" {
+		if advice := r.checkAdvice(c.Reason, n, false); advice != "" && !(c.Reason == "checks_host_include_denied" && v.Reason == c.Reason && v.State == "unavailable") {
 			text += " " + advice
 		}
 		for _, node := range c.Nodes {

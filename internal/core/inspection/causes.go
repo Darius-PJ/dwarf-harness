@@ -266,7 +266,7 @@ func (q *Query) projectCauses(ctx context.Context, record ledger.Record, rows []
 				"checks_native_capacity", "checks_priority_waiting", "checks_policy_changed", "checks_cancelled",
 				"checks_interrupted", "checks_native_quarantined", "checks_content_invalid", "checks_recording_failed",
 				"checks_cleanup_failed", "checks_stopping", "checks_recovery_pending", "checks_capture_busy",
-				"checks_host_recovery_pending", "checks_finished":
+				"checks_host_recovery_pending", "checks_host_include_denied", "checks_finished":
 			case "interrupted":
 				code = "checks_interrupted"
 			case "definition_unavailable", "environment_unavailable", "subject_unavailable", "checks_adapter_unsupported":

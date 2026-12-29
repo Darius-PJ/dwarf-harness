@@ -302,7 +302,9 @@ func TestGoAdmissibility(t *testing.T) {
 	// remains sequential. Every independent remaining row owns parallel fixtures.
 	const passing = `package check
 import ("testing"; "os"; "strings"; "path/filepath")
+func assembled()
 func TestRequired(t *testing.T) {
+	assembled()
 	if os.Getenv("GOFLAGS") != "" || strings.Contains(os.Getenv("PATH"), "dwarf-hostile-parent-path") {
 		t.Fatal("inherited parent")
 	}
@@ -342,6 +344,7 @@ func TestExcluded(t *testing.T) { t.Fatal("not inventoried") }
 			}
 			f := newGoFixture(t, row.source, "")
 			if row.hostile {
+				f.pinAssembly(t, "#define FLAGS NOSPLIT\n")
 				t.Setenv("GOFLAGS", "-exec=nonexistent-hostile-program")
 				t.Setenv("PATH", "C:/dwarf-hostile-parent-path")
 			}

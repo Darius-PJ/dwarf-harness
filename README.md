@@ -1170,6 +1170,15 @@ on the one approved interpreter (D194) and name each test as `file::Class.method
 A test that needs a package outside the standard library fails at load with
 `unittest_load_error`.
 
+For Go checks, write assembler includes as `#include "name"` with a simple
+file name in the same package or a pinned Go header such as `textflag.h`.
+Both landing and mid-turn checks inspect the project copy, including vendored
+code, before building. They check all architectures and conditional branches,
+so even an inactive include or unsupported directive can stop a build. Unused
+C headers aren't checked. For `checks_host_include_denied`, use the check's
+`/output @N diagnostic` to find the source file and line. The owner-pinned
+module cache is trusted separately, not scanned for assembler includes.
+
 Small artifacts are captured in the review. Manifests larger than 64 KiB remain
 external: their complete bytes and size are approved by digest, and apply
 revalidates them before publishing anything. Keep those files unchanged until

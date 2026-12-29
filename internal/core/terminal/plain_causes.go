@@ -286,6 +286,8 @@ func plainCause(code, service string, n uint64, turn bool) string {
 		return "The check policy changed during this run. Review the new settings before new work."
 	case "checks_inputs_invalid":
 		return "A check input or environment can't be used. Repair it; for the environment, review its toolchain and validation_capacity.per_job."
+	case "checks_host_include_denied":
+		return hostIncludeAdvice
 	case "checks_refused_before_admission":
 		return "The checks were refused before they started. Review the check settings."
 	case "checks_finished":
@@ -336,6 +338,11 @@ func (r *runner) outputFileCommand(n uint64, artifact string) string {
 // A validation ID alone isn't an output selector.
 func (r *runner) checkAdvice(reason string, n uint64, output bool) string {
 	switch reason {
+	case "checks_host_include_denied":
+		if output {
+			return hostIncludeAdvice + " For the source location: " + r.outputCommand(n) + "."
+		}
+		return hostIncludeAdvice
 	case "lock_changed":
 		return "A declared lock file changed. Match the environment to it, or remove it from that list before new checks."
 	case "runtime_mismatch":

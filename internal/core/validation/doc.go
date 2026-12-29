@@ -67,6 +67,24 @@
 // build-cache seed before launch, as the module cache is filled from the
 // dependency root.
 //
+// Before either Go route can start a seed or suite build, the materialization
+// walk indexes regular files in the private subject after overlay. It checks
+// every lowercase .s file except names starting with dot or underscore, across
+// all tags and architectures, including vendor and nested modules. With cgo
+// off, .S and .sx are not assembler roots. Only files reached by an include
+// are checked as headers, whatever their suffix. An include must name a simple
+// basename in the original package directory, an exact verified pkg/include
+// header, or the compiler's private go_asm.h. Own files take precedence.
+// All conditional arms are checked; directives in macro replacements and
+// unsupported directive syntax are refused. checks_host_include_denied is an
+// unlaunched infra_failure; the runner's stderr diagnostic identifies only
+// the copied source and physical line, not the target or its contents.
+//
+// This rule covers the project copy, not the owner-pinned module cache or its
+// archives. The dependency manifest and copy digests above still apply: Go
+// can check a cached zip hash against go.sum without rehashing extracted files.
+// The rule does not protect against same-user changes to private copies.
+//
 // The child environment is constructed from nothing, sorted by variable name,
 // with only the frozen allowlist and fixed Go controls:
 // CGO_ENABLED=0, GOENV=off, GOTOOLCHAIN=local, GOFLAGS empty, GOWORK=off,
