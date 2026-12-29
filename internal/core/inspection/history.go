@@ -271,7 +271,10 @@ func (q *Query) historicalRows(ctx context.Context, record ledger.Record, rows [
 			r.Facts = &launcher.TimelineFacts{ModelCalls: &p.ModelCalls}
 		}
 	case ledger.TypeRuntimeContinuationChanged:
-		count = r.Status == "reconciling" || slices.Contains([]string{"ready", "model_pending", "tool_pending", "finishing", "terminal"}, r.Status) && (r.Reason == "" || r.Reason == "none")
+		// A stopped turn carries its reason through the later steps. The stop
+		// itself and the ending report it.
+		count = slices.Contains([]string{"ready", "model_pending", "tool_pending", "finishing", "reconciling"}, r.Status) ||
+			r.Status == "terminal" && (r.Reason == "" || r.Reason == "none")
 	case ledger.TypeRuntimeToolStarted, ledger.TypeRuntimeToolResult, ledger.TypeRuntimeCommandRequested, ledger.TypeRuntimeCommandReturning,
 		ledger.TypeRuntimeCommandEnded, ledger.TypeRuntimeFolderChangeIntended, ledger.TypeRuntimeFolderChangeResult,
 		ledger.TypeRuntimeOnlineServiceChanged, ledger.TypeRuntimeOnlineActionRequested, ledger.TypeRuntimeOnlineActionEnded:
