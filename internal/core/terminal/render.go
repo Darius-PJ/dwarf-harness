@@ -130,7 +130,8 @@ func checksCauseCode(cause session.ChecksCause) string {
 	return cause.Code
 }
 
-func renderChecksCause(ids lineIDs, cause session.ChecksCause, outcome, resources string) string {
+func renderChecksCause(ids lineIDs, v session.ChecksNotice) string {
+	cause := v.Cause
 	code := checksCauseCode(cause)
 	fixed := HostCauseFor(code)
 	text := fmt.Sprintf("%s reason=%s", cause.Code, cause.Reason)
@@ -143,11 +144,14 @@ func renderChecksCause(ids lineIDs, cause session.ChecksCause, outcome, resource
 	if cause.CheckName != "" {
 		text += " check=" + cause.CheckName
 	}
-	if outcome != "" {
-		text += " outcome=" + outcome
+	if v.Outcome != "" {
+		text += " outcome=" + v.Outcome
 	}
-	if resources != "" {
-		text += " resources=" + resources
+	if v.ResourceState != "" {
+		text += " resources=" + v.ResourceState
+	}
+	if v.Execution != nil {
+		text += "; " + checkLocation(session.ValidationCheckView{Reason: cause.Reason, Execution: v.Execution})
 	}
 	return render(ids.label(), "checks", text+"; "+fixed.Cause+"; next: "+fixed.Next)
 }
@@ -175,7 +179,11 @@ func renderValidationView(ids lineIDs, v session.ValidationView) string {
 
 func renderValidationChecks(out *strings.Builder, label string, checks []session.ValidationCheckView) {
 	for _, check := range checks {
-		out.WriteString(render(label, "check", fmt.Sprintf("name=%s outcome=%s reason=%s", check.CheckID, check.Outcome, check.Reason)))
+		text := fmt.Sprintf("name=%s outcome=%s reason=%s", check.CheckID, check.Outcome, check.Reason)
+		if location := checkLocation(check); location != "" {
+			text += "; " + location
+		}
+		out.WriteString(render(label, "check", text))
 		if check.Reason == "environment_unavailable" {
 			out.WriteString(render(label, "next", fmt.Sprintf("place the dependency seed for environment %s and verify its pinned toolchain", check.EnvironmentID)))
 		}
@@ -221,6 +229,8 @@ func renderPromotionView(ids lineIDs, v session.PromotionView) string {
 			out.WriteString(render(label, "next", cause.Next))
 		}
 	}
-	renderValidationChecks(&out, label, v.Checks)
+	if v.Visibility == "released" {
+		renderValidationChecks(&out, label, v.Checks)
+	}
 	return out.String()
 }

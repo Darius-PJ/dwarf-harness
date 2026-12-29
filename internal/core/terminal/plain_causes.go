@@ -334,6 +334,14 @@ func (r *runner) outputFileCommand(n uint64, artifact string) string {
 	return command
 }
 
+func environmentAdvice(name string, n uint64) string {
+	what := "this check"
+	if name != "" {
+		what = "check " + quoteValue(name)
+	}
+	return fmt.Sprintf("DwarfHarness couldn't prepare what %s needs. Check its Go or Python installation and the folder of downloaded packages. See /cause @%d.", what, n)
+}
+
 // These actions apply to an individual check as well as to a landing.
 // A validation ID alone isn't an output selector.
 func (r *runner) checkAdvice(reason string, n uint64, output bool) string {
@@ -341,6 +349,12 @@ func (r *runner) checkAdvice(reason string, n uint64, output bool) string {
 		return cause.Cause + " " + cause.Next
 	}
 	switch reason {
+	case "recovery_pending", "closure_unconfirmed":
+		return heldCheck.Cause + " " + heldCheck.Next
+	case "build_failed":
+		return "Fix the Go build before running this check again."
+	case "subject_unavailable":
+		return "The project copy wasn't available. Check the project files before trying again."
 	case "checks_host_include_denied":
 		if output {
 			return hostIncludeAdvice + " For the source location: " + r.outputCommand(n) + "."
@@ -362,7 +376,7 @@ func (r *runner) checkAdvice(reason string, n uint64, output bool) string {
 	case "unsupported_adapter":
 		return "This check adapter isn't supported; only go-test-json and python-unittest are. Use a supporting build or check."
 	case "environment_unavailable":
-		return "A required environment is missing. Restore its toolchain and dependency seed."
+		return environmentAdvice("", n)
 	case "definition_unavailable":
 		return "A required check definition is missing. Repair and activate it before landing."
 	case "runner_unavailable":

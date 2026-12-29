@@ -138,6 +138,8 @@ func folderRecoveryText(r session.FolderRecovery) string {
 // file_scratch_failed. Failed tool events print their exact /cause selector.
 type HostCause struct{ Cause, Next string }
 
+const landingWarning = "Python tests and Go test binaries run in an offline sandbox. Git, Go builds and Go output conversion still run under your account."
+
 const heldCheckNext = "Restart in the same Windows session to retry recovery. Don’t delete the held files."
 
 var heldCheck = HostCause{"The host couldn’t confirm that the check stopped. Its files and capacity are being held.", heldCheckNext}
@@ -149,7 +151,7 @@ var checkRepairs = map[string]HostCause{
 	"checks_staging_capacity":            {"The check and its runtime don’t fit the staging limit.", "Reduce the copied files or review the validation capacity settings."},
 	"checks_sandbox_unavailable":         {"The sandbox couldn’t start this check.", "Check the runtime installation and the length of the project’s paths."},
 	"checks_execution_incomplete":        {"The sandbox started the check but couldn’t confirm its result.", "Review the check output before trying again."},
-	"checks_profile_unbound":             {"The host couldn't verify ownership of a possible leftover sandbox profile.", "Leave it in place and ask the administrator to review it."},
+	"checks_profile_unbound":             {"An interrupted check may have left a sandbox profile behind. DwarfHarness can't prove that it's its own, so it leaves it alone.", "It blocks nothing, and you don't need to do anything."},
 	"checks_integrity":                   {"A protected check file changed or couldn’t be verified.", "Restore the check inputs and try again."},
 	"checks_limit_processes":             {"The check reached its process limit.", "Reduce simultaneous child processes or review the check’s limit."},
 	"checks_limit_cpu":                   {"The check reached its CPU time limit.", "Reduce its work or review its CPU time limit."},

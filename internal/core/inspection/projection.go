@@ -65,6 +65,39 @@ func (q *Query) pathRows(base launcher.TimelineRow, paths []string) []launcher.T
 	return rows
 }
 
+// CheckExecution projects a finish, never a launch, PID or closure. The
+// older mid-turn format never recorded either stage. Only a required test
+// result or the specific host build failure proves what happened there.
+func CheckExecution(f *ledger.ValidationAttemptFinished, sequence int64, midTurn bool) *launcher.CheckExecution {
+	x := &launcher.CheckExecution{}
+	if midTurn {
+		x.Sandbox = "unknown"
+		if f != nil {
+			if f.Reason == "build_failed" {
+				x.Sandbox, x.HostBuild = "not_run", "ran"
+			} else {
+				for _, test := range f.RequiredResults {
+					if test.Outcome == "passed" || test.Outcome == "failed" {
+						x.Sandbox = "ran"
+						break
+					}
+				}
+			}
+		}
+	} else if f.Execution != nil {
+		x.Sandbox, x.HostBuild = f.Execution.Sandbox, f.Execution.HostBuild
+	}
+	if f != nil {
+		for _, a := range f.Artifacts {
+			if a.Kind == "events" || a.Kind == "stderr" {
+				x.DiagnosticSequence = sequence
+				break
+			}
+		}
+	}
+	return x
+}
+
 func (q *Query) finishRows(base launcher.TimelineRow, finish ledger.ValidationAttemptFinished) []launcher.TimelineRow {
 	var rows []launcher.TimelineRow
 	for _, result := range finish.RequiredResults {

@@ -115,7 +115,7 @@ func legacyRightText(row launcher.TimelineRow, count int) string {
 func (r *runner) entryText(rows []launcher.TimelineRow, m message, agent string, page []launcher.TimelineRow) string {
 	main := rows[len(rows)-1]
 	switch main.Kind {
-	case ledger.TypePromotionFailed, ledger.TypeValidationAttemptFinished, ledger.TypeValidationMidTurnCheckFinished, ledger.TypeValidationEvidence:
+	case ledger.TypePromotionFailed, ledger.TypePromotionAccepted, ledger.TypeValidationAttemptFinished, ledger.TypeValidationMidTurnCheckFinished, ledger.TypeValidationEvidence:
 		return r.checkEntry(rows, m, agent)
 	case ledger.TypeRuntimeToolResult:
 		if main.Withheld == "" && main.Join == "" {
@@ -274,7 +274,7 @@ func (r *runner) historyText(row launcher.TimelineRow, m message, agent string) 
 		} else if row.Kind == ledger.TypeRuntimeToolResult {
 			kind = "checks.refused"
 		}
-		v := session.ChecksNotice{ToolID: c.ToolID, Cause: session.ChecksCause(c.Cause), Outcome: c.Outcome, ResourceState: c.ResourceState}
+		v := session.ChecksNotice{ToolID: c.ToolID, Cause: session.ChecksCause(c.Cause), Outcome: c.Outcome, ResourceState: c.ResourceState, Execution: (*session.CheckExecution)(row.Execution)}
 		return r.checkText(&m, kind, checkLabel(row.CheckName), v, false, n)
 	case row.Online != nil || row.Web != nil || row.Searched != nil || row.Folder != nil:
 		return r.historicalNotice(row, m, agent)
@@ -801,9 +801,16 @@ func checkLabel(name string) string {
 
 func (r *runner) checkEntry(rows []launcher.TimelineRow, m message, agent string) string {
 	main := rows[len(rows)-1]
-	landing := main.Kind == ledger.TypePromotionFailed
-	rejected := landing && main.Subrow == 0 && main.Status == ledger.FailedValidationFailed &&
+	landing := main.Kind == ledger.TypePromotionFailed || main.Kind == ledger.TypePromotionAccepted
+	rejected := landing && main.Subrow == 0 && (main.Status == ledger.FailedValidationFailed || main.Status == ledger.FailedValidationUnavailable) &&
 		main.Withheld == "" && main.Join == "" && len(rows) > 1
+	var checks []session.ValidationCheckView
+	var headline string
+	for _, row := range slices.Backward(rows) {
+		if row.Execution != nil && row.Withheld == "" && row.Join == "" {
+			checks = append(checks, historyCheck(row))
+		}
+	}
 	var failed, lines, advice, artifacts []string
 	failedCheck := main.Facts != nil && main.Facts.Checks != nil && checksCauseCode(session.ChecksCause(main.Facts.Checks.Cause)) == "checks_failed"
 	for _, row := range slices.Backward(rows) {
@@ -817,8 +824,10 @@ func (r *runner) checkEntry(rows []launcher.TimelineRow, m message, agent string
 			lines = append(lines, r.historyText(row, m, agent))
 		case landing && row.Subrow == 0:
 			if !rejected {
-				lines = append(lines, r.historyText(row, m, agent))
+				headline = r.historyText(row, m, agent)
 			}
+		case row.Kind == ledger.TypePromotionAccepted && row.Execution == nil:
+			lines = append(lines, r.historyText(row, m, agent))
 		case row.TestName != "":
 			test := quoteValue(row.TestName)
 			check := " (check " + quoteValue(name) + ")"
@@ -832,6 +841,18 @@ func (r *runner) checkEntry(rows []launcher.TimelineRow, m message, agent string
 				outcome = "was " + row.Status
 			}
 			lines = append(lines, "Test "+test+" "+outcome+check+".")
+		case row.Execution != nil:
+			c := historyCheck(row)
+			if row.Facts != nil && row.Facts.Checks != nil {
+				lines = append(lines, r.historyText(row, m, agent))
+			} else if !landing || main.Subrow != 0 {
+				lines = append(lines, "Check "+quoteValue(name)+" "+checkEnd(c)+".")
+			} else if len(checks) > 1 && row.Status != "passed" && row.Execution.Sandbox != "not_run" && !slices.ContainsFunc(rows, func(part launcher.TimelineRow) bool {
+				return part.AttemptID == row.AttemptID && part.TestName != "" && part.Status == "failed"
+			}) {
+				lines = append(lines, "Check "+quoteValue(name)+" "+checkEnd(c)+".")
+			}
+			continue
 		case row.Facts != nil && row.Facts.Checks != nil:
 			lines = append(lines, r.historyText(row, m, agent))
 		case rejected && row.Status == "failed" && slices.ContainsFunc(rows, func(part launcher.TimelineRow) bool {
@@ -843,32 +864,45 @@ func (r *runner) checkEntry(rows []launcher.TimelineRow, m message, agent string
 		default:
 			lines = append(lines, checkResultText(name, row.Status))
 		}
-		if (!landing || rejected || row.Subrow > 0) && row.Withheld == "" && row.Join == "" {
+		if len(checks) == 0 && (!landing || rejected || row.Subrow > 0) && row.Withheld == "" && row.Join == "" && row.TestName == "" && row.Output == nil {
 			if text := r.checkAdvice(row.Reason, m.number, false); text != "" && !slices.Contains(advice, text) {
 				advice = append(advice, text)
 			}
 		}
 	}
+	if len(checks) != 0 {
+		advice = r.landingRepairs(checks, m.number)
+	}
 	if rejected {
-		head := failedTestsText(failed)
-		if len(failed) != 0 {
-			head += "."
-		}
-		lines = append([]string{head}, lines...)
+		headline = rejectionHeadline(failed, checks)
 		if len(advice) == 0 {
 			advice = append(advice, "Fix the change before asking to land it again.")
 		}
 	}
+	if headline != "" {
+		if !rejected {
+			headline += checkLocations(checks)
+		}
+		lines = append([]string{headline}, lines...)
+	} else if len(checks) != 0 && len(lines) != 0 {
+		lines[0] += checkLocations(checks)
+	}
 	if failedCheck && len(advice) == 0 {
 		advice = append(advice, "Fix the change or environment.")
 	}
-	if len(artifacts) != 0 {
+	if len(checks) != 0 && len(advice) != 0 {
+		// Result-specific advice already selects the diagnostic stream
+		// or explains its absence. Never suggest a second, guessed source.
+		if len(artifacts) != 0 {
+			lines = append(lines, "Check output is withheld here ("+strings.Join(artifacts, ", ")+").")
+		}
+	} else if len(artifacts) != 0 {
 		command := r.outputCommand(m.number)
 		if m.output.Sequence > 0 && !slices.Contains(artifacts, "diagnostic") {
 			command = r.outputFileCommand(m.number, artifacts[0])
 		}
 		lines = append(lines, "Check output is withheld here ("+strings.Join(artifacts, ", ")+"). To read what can be shown: "+command+".")
-	} else if m.output.Sequence > 0 && main.Status != "passed" && main.Visibility != "sealed" {
+	} else if m.output.Sequence > 0 && main.Status != "passed" && main.Visibility != "sealed" && len(checks) == 0 {
 		lines = append(lines, "For output: "+r.outputCommand(m.number)+".")
 	}
 	return strings.Join(append(lines, advice...), "\n")

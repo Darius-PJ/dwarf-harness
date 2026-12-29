@@ -22,14 +22,14 @@ func TestInspectionChecksAdviceUsesHostLiveness(t *testing.T) {
 		{"older_host", nil, "does not establish host liveness", "restart the host for native recovery"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			text := renderChecksCause(lineIDs{}, session.ChecksCause{Code: "checks_native_quarantined", RunID: uuid.NewV7(), LiveInHost: row.flag}, "failed", "quarantined")
+			text := renderChecksCause(lineIDs{}, session.ChecksNotice{Cause: session.ChecksCause{Code: "checks_native_quarantined", RunID: uuid.NewV7(), LiveInHost: row.flag}, Outcome: "failed", ResourceState: "quarantined"})
 			if !strings.Contains(text, row.required) || strings.Contains(text, row.forbidden) {
 				t.Fatalf("unsafe recovery advice: %s", text)
 			}
 		})
 	}
-	interrupted := renderChecksCause(lineIDs{}, session.ChecksCause{Code: "checks_failed", Reason: "interrupted", RunID: uuid.NewV7()}, "failed", "closed")
-	refused := renderChecksCause(lineIDs{}, session.ChecksCause{Code: "checks_failed", Reason: "capacity"}, "denied", "")
+	interrupted := renderChecksCause(lineIDs{}, session.ChecksNotice{Cause: session.ChecksCause{Code: "checks_failed", Reason: "interrupted", RunID: uuid.NewV7()}, Outcome: "failed", ResourceState: "closed"})
+	refused := renderChecksCause(lineIDs{}, session.ChecksNotice{Cause: session.ChecksCause{Code: "checks_failed", Reason: "capacity"}, Outcome: "denied"})
 	if strings.Contains(interrupted, "check did not pass") || !strings.Contains(interrupted, "previous host exit") {
 		t.Fatal(interrupted)
 	}

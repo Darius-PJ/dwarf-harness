@@ -647,6 +647,9 @@ func timelineFields(row launcher.TimelineRow, format Format, advice func(string)
 			row.Operation == "web.search" && row.Cause.Code == "busy" {
 			return render("", "cause", causeFields(row))
 		}
+		if row.Execution != nil {
+			return render("", "cause", causeFields(row)+"; "+checkLocation(historyCheck(row)))
+		}
 		return renderInspectionCause(row, "unavailable")
 	}
 	id := func(value uuid.UUID) string {
@@ -680,6 +683,9 @@ func timelineFields(row launcher.TimelineRow, format Format, advice func(string)
 	}
 	if row.CheckName != "" {
 		text += fmt.Sprintf(" check=%q", row.CheckName)
+	}
+	if row.Execution != nil {
+		text += "; " + checkLocation(historyCheck(row))
 	}
 	if row.TestName != "" {
 		text += fmt.Sprintf(" test=%q", row.TestName)

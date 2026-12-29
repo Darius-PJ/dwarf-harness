@@ -94,7 +94,7 @@ func (r *runner) webWarning(m message, agent string) {
 	text := "Allow " + a + " to read all public websites? Nothing has changed yet.\n" +
 		"- A page can carry hostile instructions. Its text is marked as untrusted, which lowers this risk and does not remove it.\n" +
 		"- " + a + " could send anything it can read to any public site, for example inside an address.\n" +
-		"- Until landing checks run in the sandbox, code a misled agent writes in a Git project runs under your own account when you land that change, with your files, stored keys and network in reach.\n\n" +
+		"- " + landingWarning + "\n\n" +
 		"This computer and the local network stay closed unless you list them.\n" +
 		"Type /tools confirm to allow it, or /tools cancel to leave things as they are."
 	r.toolsNotice(m, "outcome=confirmation_required "+text, text)
@@ -428,7 +428,7 @@ func commandGrant(a string) string {
 		"- No network. One command at a time: at most 120 s, a quarter of the processor, 512 MiB, 16 processes.\n" +
 		"- A command can't read files that only your account can read. It can read Windows, installed programs and files whose permissions include all app packages. What it prints goes to " + a + "'s model provider and can show your Windows user name.\n" +
 		"- Only programs under Windows and Program Files start. Git, Go builds and bash don't work without network.\n" +
-		"- The sandbox is not yet qualified against hostile programs. Until landing checks run in the sandbox, code an agent writes in a Git project also runs under your account when you land it."
+		"- The sandbox is not yet qualified against hostile programs. " + landingWarning
 }
 
 func rightChangeText(action, right string) string {
@@ -530,7 +530,7 @@ func (r *runner) toolsChanged(m message, request launcher.ToolsChange, v launche
 				text += " " + a + " can create, change, rename and delete text files in it. Changes go straight into the folder, without checks or your approval. Change does not include read."
 				text += "\n- What a file held before a change is kept in the colony, up to 64 MiB in all, so /restore can put it back. That includes files an agent deleted. /changes lists the changes; /changes clear drops the copies."
 				text += "\n- A file that another program runs by itself, such as a PowerShell profile or a startup script, is a risk: an agent that can change it can run code under your account."
-				text += "\n- Until landing checks run in the sandbox, code an agent writes in a Git project also runs under your account when you land it.\n"
+				text += "\n- " + landingWarning + "\n"
 			}
 			text += "Agents see it as " + folderQuote(f.Name) + ", not where it is."
 		}

@@ -76,7 +76,7 @@ func (r *runner) servicePreview(m message, q launcher.ToolsPreview, v launcher.T
 	b.WriteString("The service’s labels are claims, not safety checks. Confirming makes the displayed selection and versions your own instruction.\n")
 	fmt.Fprintf(&b, "%s can send %s anything it can read. Service results go to %s’s model provider and may contain hostile instructions. Calling an action “reading” does not prevent effects.\n", a, name, a)
 	b.WriteString("Service actions can send, delete or incur charges outside the model spending limits.\n" +
-		"Until landing checks run in the sandbox, code an agent writes in a Git project runs under your account when you land it, with your files, stored keys and network in reach.\n" +
+		landingWarning + "\n" +
 		"Type /tools confirm to give this selection, or /tools cancel to leave things unchanged.")
 	r.toolsNotice(m, "outcome=confirmation_required"+m.extra+" "+b.String(), b.String())
 	if r.written == nil {

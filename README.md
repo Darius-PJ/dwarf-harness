@@ -149,6 +149,52 @@ request; it never resends it. Until the answer is known, `/land` and
 `/land cancel` for that context only check; `/land cancel @N` still cancels
 the landing it names. Closing the window forgets the unanswered request.
 
+#### What happens at a landing
+
+On Windows, each check gets a private copy of the change. Python tests and
+Go test binaries run in an offline sandbox. Files they create or change
+don't go back into the project. There's no retry outside the sandbox.
+The same rules apply to automatic checks, checks you request and attempts
+to reproduce a failure. Checks during a turn don't count for landing.
+On Linux and macOS checks can't start.
+
+Git, Go builds (including the empty test Go runs to prepare its cache)
+and Go output conversion still run under your account. The compiler
+reads project files and the converter reads test output. The sandbox
+isn't qualified against hostile programs. Tests can read files open to
+all Windows app packages and may see your Windows user name. They can
+also fill the disk. Keep the colony private. Before giving web access to
+an agent that edits a project, make sure all that project's landing tests
+run in the sandbox. Check each project separately. The program doesn't
+enforce this order.
+
+#### What can go wrong and how to fix it
+
+Use `/timeline` to see what ran. For a check with recorded output, use
+`/diagnostic on`, then `/output @N diagnostic` with the number shown.
+A test failure alone doesn't tell you whether the sandbox caused it.
+
+In Windows trials ordinary Go builds couldn't open `NUL` in the sandbox.
+That's why Go builds outside it. A child program that leaves a stream
+unspecified may also try to open `NUL`. Give it explicit input, output
+and error streams. A test can fail if it needs to resolve a real path,
+uses long Windows paths, calls an unavailable program or needs files or
+a network service outside the copy. Keep paths short and include offline
+test data.
+
+Messages Python prints at startup count toward the output limit. The
+first Go check can take longer while Go prepares its cache and output
+converter. Adapt the project or review its approved limits. You can't
+skip a required check at landing.
+
+#### Before upgrading
+
+Stop the host and back up the colony if you might need to go back.
+Once a new build records its first check request, older builds can't
+open the colony, even if the test never starts. An automatic check, a
+resumed landing, an explicit check or a reproduction can do this before
+you type `/land`. Giving a right isn't this upgrade.
+
 ### Giving and taking tools
 
 Use these commands while the host is running:
@@ -219,8 +265,8 @@ already upgraded the colony, there's no second warning for `finish`.
 If a reply is lost, type `/reconnect` in the same window. It checks what
 happened without sending the change again.
 
-**Until landing checks are sandboxed, code an agent writes in a Git
-project runs under your account at landing.**
+**Python tests and Go test binaries run in an offline sandbox. Git, Go
+builds and Go output conversion still run under your account.**
 
 ### Letting an agent read websites
 
@@ -281,7 +327,8 @@ and `Connection: close`.
   which lowers this risk and does not remove it.
 - Scout could send anything it can read to any site you allow, for
   example inside an address. With `web all` that means any public site.
-- Until landing checks run in the sandbox, code a misled agent writes in a Git project runs under your own account when you land that change, with your files, stored keys and network in reach.
+- Python tests and Go test binaries run in an offline sandbox. Git, Go
+  builds and Go output conversion still run under your account.
 
 **Limits.** Scout reads HTML pages as plain text, including link addresses,
 and can also read plain text, Markdown, JSON and XML pages.
@@ -383,7 +430,8 @@ OpenAI's model writes them, and Core can't check which pages it read.
 They may contain words from outside the list or instructions intended
 to mislead Scout.
 
-Until landing checks run in the sandbox, code a misled agent writes in a Git project runs under your own account when you land that change, with your files, stored keys and network in reach.
+Python tests and Go test binaries run in an offline sandbox. Git, Go
+builds and Go output conversion still run under your account.
 
 **Cost and limits.** With the `gpt-6-luna` search profile, each search
 costs $0.01 plus model tokens. Core reserves $0.471768 before sending.
@@ -525,7 +573,8 @@ read access or let the agent run checks or commands.
 
 Files such as a shell profile, startup script or editor configuration may run code when another program reads them. Giving change rights to their folder can therefore run an agent's code under your account outside its tool rights.
 
-Until landing checks run in the sandbox, code an agent writes in a Git project also runs under your account when you land it.
+Python tests and Go test binaries run in an offline sandbox. Git, Go
+builds and Go output conversion still run under your account.
 
 **The first folder give upgrades the colony.** Older versions that don't
 know folder rights can no longer open it. The agent gets the right in
@@ -605,8 +654,8 @@ right cancels a command that's being prepared or running. Closing the window
 doesn't.
 
 **The sandbox is not yet qualified against hostile programs (ticket 46).**
-Until landing checks run in the sandbox, code an agent writes in a Git project
-also runs under your account when you land it.
+Python tests and Go test binaries run in an offline sandbox. Git, Go
+builds and Go output conversion still run under your account.
 
 #### What a command can reach
 
@@ -777,8 +826,9 @@ repeat interrupted turns. Start a new run with `on` and all three limits
 when one is used up.
 
 **Done is the agent's word, not a check result. Continuing lands nothing.**
-Use `/land` for each change you want on main. A landing runs the project's
-checks under your account.
+Use `/land` for each change you want on main. Python tests and Go test
+binaries run in an offline sandbox. Git, Go builds and Go output conversion
+still run under your account.
 
 ## Owner inspection
 
@@ -1209,8 +1259,9 @@ This build runs `go-test-json` and `python-unittest/1` checks only. Every other
 adapter, including `pytest-junit`, is refused at review with
 `check_adapter_unsupported`. Python checks use the standard library's `unittest`
 on the one approved interpreter (D194) and name each test as `file::Class.method`.
-A test that needs a package outside the standard library fails at load with
-`unittest_load_error`.
+Use the standard library and modules in the project's declared import roots.
+A missing import can cause `unittest_load_error`. A package installed only in
+your own environment isn't part of the sandbox copy.
 
 For Go checks, write assembler includes as `#include "name"` with a simple
 file name in the same package or a pinned Go header such as `textflag.h`.

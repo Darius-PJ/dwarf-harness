@@ -131,11 +131,20 @@ type ChecksCause struct {
 	LiveInHost *bool     `json:"live_in_host,omitempty"`
 }
 
+// CheckExecution is present only on a disclosed finish. DiagnosticSequence
+// selects recorded events or stderr, not permission to read their contents.
+type CheckExecution struct {
+	Sandbox            string `json:"sandbox"`
+	HostBuild          string `json:"host_build"`
+	DiagnosticSequence int64  `json:"diagnostic_sequence,omitempty"`
+}
+
 type ChecksNotice struct {
-	ToolID        uuid.UUID   `json:"tool_id"`
-	Outcome       string      `json:"outcome"`
-	ResourceState string      `json:"resource_state,omitempty"`
-	Cause         ChecksCause `json:"cause"`
+	ToolID        uuid.UUID       `json:"tool_id"`
+	Outcome       string          `json:"outcome"`
+	ResourceState string          `json:"resource_state,omitempty"`
+	Cause         ChecksCause     `json:"cause"`
+	Execution     *CheckExecution `json:"execution,omitempty"`
 }
 
 // ChecksError preserves the ordinary session error class while carrying the
@@ -376,6 +385,7 @@ type ValidationCheckView struct {
 	Reason        string                            `json:"reason,omitempty"`
 	Nodes         []ledger.ValidationRequiredResult `json:"nodes,omitempty"`
 	MoreNodes     int                               `json:"more_nodes,omitempty"`
+	Execution     *CheckExecution                   `json:"execution,omitempty"`
 }
 type ValidationHookRefusal struct {
 	HookID string `json:"hook_id"`

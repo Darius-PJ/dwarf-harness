@@ -146,11 +146,18 @@ type ChecksCause struct {
 	LiveInHost *bool     `json:"live_in_host,omitempty"`
 }
 
+type CheckExecution struct {
+	Sandbox            string `json:"sandbox"`
+	HostBuild          string `json:"host_build"`
+	DiagnosticSequence int64  `json:"diagnostic_sequence,omitempty"`
+}
+
 type ChecksNotice struct {
-	ToolID        uuid.UUID   `json:"tool_id"`
-	Outcome       string      `json:"outcome"`
-	ResourceState string      `json:"resource_state,omitempty"`
-	Cause         ChecksCause `json:"cause"`
+	ToolID        uuid.UUID       `json:"tool_id"`
+	Outcome       string          `json:"outcome"`
+	ResourceState string          `json:"resource_state,omitempty"`
+	Cause         ChecksCause     `json:"cause"`
+	Execution     *CheckExecution `json:"execution,omitempty"`
 }
 
 type HostStatus struct{}
@@ -406,6 +413,7 @@ type ValidationCheckView struct {
 	Reason        string           `json:"reason,omitempty"`
 	Nodes         []ValidationNode `json:"nodes,omitempty"`
 	MoreNodes     int64            `json:"more_nodes,omitempty"`
+	Execution     *CheckExecution  `json:"execution,omitempty"`
 }
 type ValidationNode struct {
 	Package string `json:"package"`

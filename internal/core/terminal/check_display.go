@@ -26,8 +26,8 @@ func (r *runner) checks(m message, kind string, v session.ChecksNotice) {
 		m.subject = launcher.InspectCause{Kind: "tool", ID: v.ToolID}
 		m.id("tool", v.ToolID)
 	}
-	if kind == "checks.check_finished" {
-		m.output = launcher.InspectOutput{Sequence: int64(m.record), Artifact: "diagnostic"}
+	if v.Execution != nil && v.Execution.DiagnosticSequence > 0 {
+		m.output = launcher.InspectOutput{Sequence: v.Execution.DiagnosticSequence, Artifact: "diagnostic"}
 	}
 	name := c.CheckName
 	if prefix, check, ok := strings.Cut(name, ":"); ok {
@@ -37,7 +37,7 @@ func (r *runner) checks(m message, kind string, v session.ChecksNotice) {
 		}
 	}
 	if r.cfg.Format == Log {
-		r.writeService(renderChecksCause(m.ids, c, v.Outcome, v.ResourceState))
+		r.writeService(renderChecksCause(m.ids, v))
 		r.remember(m)
 		return
 	}
@@ -86,21 +86,20 @@ func (r *runner) checkText(m *message, kind, name string, v session.ChecksNotice
 		} else {
 			text += r.advice(m, code)
 		}
-	case kind == "checks.check_finished" && v.Outcome == "passed":
-		text = what + " passed."
-	case kind == "checks.check_finished" && (code == "checks_failed" || code == "checks_host_include_denied"):
-		text = what + " " + checkOutcome(v.Outcome) + "."
-		if m.timeline == "plain" {
-			break // checkEntry puts advice after the test names and output
-		}
-		text += " "
-		if advice := r.checkAdvice(c.Reason, n, true); advice != "" {
-			text += advice
-		} else {
-			text += "Fix the change or environment. For output: " + r.outputCommand(n) + "."
-		}
 	case kind == "checks.check_finished":
-		text = what + " " + checkOutcome(v.Outcome) + ". " + r.advice(m, code)
+		check := session.ValidationCheckView{CheckID: name, Outcome: v.Outcome, Reason: c.Reason, Execution: v.Execution}
+		text = what + " " + checkEnd(check) + "."
+		if m.timeline == "plain" {
+			break // checkEntry groups location and advice with the result
+		}
+		if location := checkLocation(check); location != "" {
+			text += "\n" + location
+		}
+		if advice := r.resultAdvice(check, n); advice != "" {
+			text += "\n" + advice
+		} else if v.Execution == nil && v.Outcome != "passed" {
+			text += " " + r.advice(m, code)
+		}
 	case kind == "checks.ended" && resultShown && (code == "checks_finished" || code == "checks_host_include_denied"):
 		// The result speaks for itself. Still report any resource problem below.
 	default:
@@ -167,30 +166,23 @@ type validationUpdate struct {
 	view   session.ValidationView
 }
 
-func withheldEnding(v session.ValidationView) bool {
-	if v.Visibility != "released" {
-		switch v.State {
-		case "finished", "interrupted", "cancelled", "unavailable", "recovery_pending":
-			return true
-		}
+func validationEnding(v session.ValidationView) bool {
+	switch v.State {
+	case "finished", "interrupted", "cancelled", "unavailable", "recovery_pending":
+		return true
 	}
 	return false
 }
 
-// Only passive updates can wait for a landing. Explicit reads always answer
-// immediately, and released check results keep their own report.
+// Hold passive endings only until the matching landing read. A released
+// result may arrive before or after that landing's own notification.
 func (r *runner) observeValidation(m message, v session.ValidationView, snapshot bool) {
-	if r.cfg.Format == Plain && (!snapshot || withheldEnding(v)) {
+	if r.cfg.Format == Plain && validationEnding(v) && (!snapshot || v.Visibility != "released" || len(v.Checks) != 0) {
 		ids := lineIDs{agent: m.ids.agent, context: m.ids.context}
 		if j := r.queuePromotionStatus(ids, uuid.UUID{}, true); j != nil {
-			// Even if we joined an opening read, a quick success must speak
-			// for its check. Don't retain a released report's check bodies.
 			j.promotionChanged = true
-			view := session.ValidationView{ValidationID: v.ValidationID, Visibility: v.Visibility, State: v.State}
-			j.validations = append(j.validations, validationUpdate{m, view})
-			if withheldEnding(v) {
-				return
-			}
+			j.validations = append(j.validations, validationUpdate{m, v})
+			return
 		}
 	}
 	r.validation(m, v, snapshot)
@@ -209,11 +201,8 @@ func (r *runner) flushLandingChecks() {
 // Otherwise require an exact match. A failed read has no matches.
 func (r *runner) unpairedChecks(checks []validationUpdate, views []session.PromotionView) {
 	for _, check := range checks {
-		if !withheldEnding(check.view) {
-			continue
-		}
 		if !slices.ContainsFunc(views, func(v session.PromotionView) bool {
-			return landingPending(v) && v.Visibility != "released" ||
+			return check.view.Visibility != "released" && landingPending(v) && v.Visibility != "released" ||
 				v.ValidationID != (uuid.UUID{}) && v.ValidationID == check.view.ValidationID
 		}) {
 			r.validation(check.origin, check.view, false)
@@ -256,7 +245,7 @@ func (r *runner) validation(m message, v session.ValidationView, opening bool) {
 		text = fmt.Sprintf("Checks haven't ended. See /timeline @%d.", n)
 	}
 	if v.Visibility != "released" {
-		if withheldEnding(v) {
+		if validationEnding(v) {
 			text += fmt.Sprintf(" Check details are withheld; this isn't permission to land. See /timeline @%d.", n)
 		}
 		r.report(m, text)
@@ -267,7 +256,7 @@ func (r *runner) validation(m message, v session.ValidationView, opening bool) {
 	}
 	if v.State == "finished" {
 		if v.Gate == "passed" && len(v.NotLaunched) == 0 {
-			if opening && v.Incident == nil {
+			if opening && v.Incident == nil && len(v.Checks) == 0 {
 				return
 			}
 			text = "The required checks passed. That alone doesn't land the change."
@@ -275,7 +264,10 @@ func (r *runner) validation(m message, v session.ValidationView, opening bool) {
 			text = "Required checks didn't pass."
 		}
 	}
-	if v.State == "finished" && v.Gate != "passed" || v.State == "unavailable" {
+	text += checkLocations(v.Checks)
+	if (v.State == "finished" && v.Gate != "passed" || v.State == "unavailable") && !slices.ContainsFunc(v.Checks, func(c session.ValidationCheckView) bool {
+		return c.Reason == v.Reason && c.Execution != nil
+	}) {
 		if advice := r.checkAdvice(v.Reason, n, false); advice != "" {
 			text += " " + advice
 		} else {
@@ -284,6 +276,12 @@ func (r *runner) validation(m message, v session.ValidationView, opening bool) {
 	}
 	if v.Incident != nil {
 		text += "\nFailure grade: " + quoteValue(v.Incident.FailureGrade) + ". See /details for the incident."
+	}
+	var diagnostics int
+	for _, c := range v.Checks {
+		if c.Outcome != "passed" && c.Execution != nil && c.Execution.DiagnosticSequence > 0 {
+			diagnostics++
+		}
 	}
 	for _, c := range v.Checks {
 		name := "Check " + quoteValue(c.CheckID)
@@ -296,8 +294,18 @@ func (r *runner) validation(m message, v session.ValidationView, opening bool) {
 				continue
 			}
 		}
-		text += "\n" + checkResultText(c.CheckID, c.Outcome)
-		if advice := r.checkAdvice(c.Reason, n, false); advice != "" && !(c.Reason == "checks_host_include_denied" && v.Reason == c.Reason && v.State == "unavailable") {
+		if c.Outcome != "passed" && c.Execution != nil && c.Execution.DiagnosticSequence > 0 {
+			if diagnostics > 1 {
+				r.report(m, text)
+				n, text = r.messages.count+1, ""
+			}
+			m.output = launcher.InspectOutput{Sequence: c.Execution.DiagnosticSequence, Artifact: "diagnostic"}
+		}
+		if text != "" {
+			text += "\n"
+		}
+		text += name + " " + checkEnd(c) + "."
+		if advice := r.resultAdvice(c, n); advice != "" {
 			text += " " + advice
 		}
 		for _, node := range c.Nodes {
@@ -320,6 +328,15 @@ func landingMessage(ids lineIDs, v session.PromotionView) message {
 	m.failedRequest = v.FailedRequestID
 	if v.Visibility == "released" {
 		m.validation = v.ValidationID
+		for _, c := range v.Checks {
+			if c.Outcome != "passed" && c.Execution != nil && c.Execution.DiagnosticSequence > 0 {
+				if m.output.Sequence != 0 {
+					m.output = launcher.InspectOutput{} // let the landing lookup offer choices
+					break
+				}
+				m.output = launcher.InspectOutput{Sequence: c.Execution.DiagnosticSequence, Artifact: "diagnostic"}
+			}
+		}
 	}
 	return m
 }
@@ -328,10 +345,7 @@ func (r *runner) landingText(m message, v session.PromotionView, n uint64) strin
 	var text string
 	switch v.State {
 	case "accepted":
-		text = "LANDED: main now has this change."
-		if m.timeline != "" {
-			text = "LANDED: this change went into main."
-		}
+		text = "LANDED: this change went into main."
 	case "no_change":
 		text = "Nothing new to land; main didn't move."
 		// A sealed view includes the workspace only when there was no run.
@@ -372,6 +386,12 @@ func (r *runner) landingText(m message, v session.PromotionView, n uint64) strin
 	default:
 		text = fmt.Sprintf("This build can't read the landing state. Check /cause @%d before new work.", n)
 	}
+	if v.Visibility == "released" && !landingPending(v) && v.State != "rejected" {
+		text += checkLocations(v.Checks)
+		for _, advice := range r.landingRepairs(v.Checks, n) {
+			text += "\n" + advice
+		}
+	}
 	if v.CheckStopping {
 		text += "\nA landing check is still stopping. Wait until it has stopped before landing again."
 	}
@@ -379,6 +399,22 @@ func (r *runner) landingText(m message, v session.PromotionView, n uint64) strin
 		text += "\nCheck details are withheld. To read what can be shown: " + r.outputCommand(n) + "."
 	}
 	return text
+}
+
+func (r *runner) landingRepairs(checks []session.ValidationCheckView, n uint64) []string {
+	var advice []string
+	environmentReported := false
+	for _, c := range checks {
+		// A request can give several checks the same setup failure.
+		if c.Reason == "environment_unavailable" && environmentReported {
+			continue
+		}
+		if text := r.resultAdvice(c, n); text != "" && !slices.Contains(advice, text) {
+			advice = append(advice, text)
+			environmentReported = environmentReported || c.Reason == "environment_unavailable"
+		}
+	}
+	return advice
 }
 
 func (r *runner) rejectedLanding(m message, v session.PromotionView, n uint64) string {
@@ -391,8 +427,8 @@ func (r *runner) rejectedLanding(m message, v session.PromotionView, n uint64) s
 			continue
 		}
 		name := "Check " + quoteValue(c.CheckID)
-		if len(c.Nodes) == 0 {
-			others = append(others, name+" "+checkOutcome(c.Outcome)+".")
+		if len(c.Nodes) == 0 && (len(v.Checks) > 1 && (c.Execution == nil || c.Execution.Sandbox != "not_run") || c.Outcome == "failed" || c.Reason == "cancelled" || c.Reason == "interrupted") {
+			others = append(others, name+" "+checkEnd(c)+".")
 		}
 		for _, node := range c.Nodes {
 			if node.Outcome == "failed" {
@@ -404,23 +440,18 @@ func (r *runner) rejectedLanding(m message, v session.PromotionView, n uint64) s
 		if c.MoreNodes != 0 {
 			others = append(others, moreTests(c.MoreNodes, n))
 		}
-		if c.Reason == "unittest_fixture_error" {
-			others = append(others, "A test fixture failed. Repair it before new checks.")
-		} else if advice := r.checkAdvice(c.Reason, n, true); advice != "" {
-			others = append(others, advice)
-		}
 	}
-	if len(tests)+len(others) == 0 {
+	if len(v.Checks) == 0 {
 		return "NOT LANDED: " + r.landingAdvice(v.Reason, n, m)
 	}
-	text := failedTestsText(tests)
-	for _, other := range others {
+	text := rejectionHeadline(tests, v.Checks)
+	for _, other := range append(others, r.landingRepairs(v.Checks, n)...) {
 		text += "\n" + other
 	}
-	if len(tests) == 0 {
+	if len(tests) == 0 && !slices.ContainsFunc(v.Checks, func(c session.ValidationCheckView) bool { return c.Execution != nil }) {
 		return text + "\n" + r.landingAdvice(v.Reason, n, m)
 	}
-	return text + "\nFor the test's output: " + r.outputCommand(n) + "\nAfter fixing the change: " + r.landCommand(m.ids, n, landRequest)
+	return text + "\nAfter fixing the problem: " + r.landCommand(m.ids, n, landRequest)
 }
 
 func failedTestsText(tests []string) string {

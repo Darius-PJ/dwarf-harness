@@ -56,6 +56,9 @@
 // pending or finalizing request. Several give numbered choices. /land cancel
 // @N uses a landing message's own ID directly, even after selection changes.
 // Only the returned cancellation outcome and view say what happened.
+// The first check submission in a window explains offline execution and
+// host compilation. The colony upgrade warning is separate. A result's
+// location comes from its own finish, not this window's policy or a PID.
 //
 // /outages, /send <command JSON>, /reconnect, /shutdown and /quit also work.
 // /send decodes one strict schema-1 command
@@ -93,7 +96,8 @@
 // a conflicting plain history number cannot submit a restore. Log retains
 // the original ascending timeline and grammar.
 // /output @N [diagnostic|events|stdout|stderr] reads the check's finish
-// record. For a landing, the command worker first reads its failed attempts
+// record. A disclosed finish can select its own recorded diagnostic directly.
+// For an ambiguous landing, the worker first reads its failed attempts
 // with Cause, using the failed request when one is supplied. /more continues
 // an unfinished lookup; another inspection command replaces it. A single
 // result selects its output only if nothing was withheld. Otherwise the
@@ -191,9 +195,10 @@
 // enabled context, showing live requests and the latest ended request. A page
 // advance or fired Wake queues at most one pending sweep per context that has
 // shown a live landing. In Plain a validation event also queues that read,
-// even if another window requested the landing. A live, unreleased landing
-// or one naming the validation replaces its withheld-check notice. A failed
-// read leaves the notice visible. No new event or timer is needed. A request
+// even if another window requested the landing. A matching validation ID
+// folds a passive ending into its landing result. A live unreleased landing
+// can replace only a withheld notice. A failed read leaves unmatched results
+// visible. No new event or timer is needed. A request
 // formerly live but absent from a sweep is read by ID. A failed targeted
 // read retains the request for the next attach or landing command. In Log
 // changes in state, phase, reason, visibility or check_stopping print.
@@ -201,7 +206,7 @@
 // rendered state, and distinguishes LANDED, NOT LANDED,
 // no change and an unconfirmed move of main. When a context has a live
 // landing or a request awaiting a reply, another request's ending is marked
-// as such. At opening, successful released endings without a problem are
+// as such. At opening, successful released endings with no checks are
 // quiet unless an event names that validation. An unrelated check joining
 // an opening read does not change that rule. Plain tracks an admission from
 // its reply, even if a disconnect prevents the first status read. A lost

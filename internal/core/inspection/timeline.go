@@ -27,6 +27,29 @@ type admission struct {
 	attempts   map[uuid.UUID]*attempt
 	details    []launcher.TimelineRow
 }
+
+// A landing can report its finished checks only at its own historical
+// visibility boundary. A later release never edits the original finish.
+func (a *admission) checksReleased() bool {
+	if a == nil || a.visibility != "released" {
+		return false
+	}
+	for _, attempt := range a.attempts {
+		if attempt.visibility != "released" {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *admission) landingDetails(row launcher.TimelineRow) []launcher.TimelineRow {
+	for i := range a.details {
+		d := &a.details[i]
+		d.SourceSequence, d.Sequence, d.EventTimeNS, d.Kind = d.Sequence, row.Sequence, row.EventTimeNS, row.Kind
+	}
+	return a.details
+}
+
 type attempt struct {
 	sequence   int64
 	finished   int64
@@ -428,17 +451,8 @@ func (q *Query) project(record ledger.Record) ([]launcher.TimelineRow, error) {
 			if p.ValidationID != (uuid.UUID{}) && a.row.ValidationID != (uuid.UUID{}) && p.ValidationID != a.row.ValidationID {
 				return nil, fail("inspection_inconsistent")
 			}
-			// A release applies only to its named attempts. Never attach an
-			// unreleased failed attempt to an otherwise released landing.
-			for _, attempt := range a.attempts {
-				if attempt.visibility != "released" {
-					sealed = true
-				}
-			}
-			for _, detail := range a.details {
-				detail.SourceSequence, detail.Sequence, detail.EventTimeNS, detail.Kind = detail.Sequence, row.Sequence, row.EventTimeNS, row.Kind
-				extra = append(extra, detail)
-			}
+			sealed = sealed || len(a.attempts) > 0 && !a.checksReleased()
+			extra = a.landingDetails(row)
 		}
 		q.state.drop("promotion", p.RequestID)
 	case ledger.TypeFinalizationIntended:
@@ -461,11 +475,15 @@ func (q *Query) project(record ledger.Record) ([]launcher.TimelineRow, error) {
 			return nil, e
 		}
 		row.RequestID, row.GenerationID, row.Status = p.RequestID, p.GenerationID, "accepted"
-		if _, e = q.state.join(&row, "promotion", p.RequestID, 0); e != nil {
+		a, e := q.state.join(&row, "promotion", p.RequestID, 0)
+		if e != nil {
 			return nil, e
 		}
 		row.ChangedCount = int64(len(p.ChangedPaths))
-		extra = q.pathRows(row, p.ChangedPaths)
+		if q.checkResults && a.checksReleased() {
+			extra = a.landingDetails(row)
+		}
+		extra = append(extra, q.pathRows(row, p.ChangedPaths)...)
 		q.state.drop("promotion", p.RequestID)
 	case ledger.TypePromotionNoChange:
 		p, e := ledger.DecodePromotionNoChange(record.Payload)
@@ -540,6 +558,7 @@ func (q *Query) project(record ledger.Record) ([]launcher.TimelineRow, error) {
 				if promotion.row.GenerationID != p.Subject.GenerationID || promotion.row.ContextID != p.Origin.ContextID || p.Trigger.Kind == "promotion" && promotion.sequence != p.Trigger.SourceSequence {
 					return nil, fail("inspection_inconsistent")
 				}
+				promotion.details, promotion.attempts = nil, nil
 				promotion.visibility, promotion.row.ValidationID = "sealed", p.ValidationID
 			}
 		}
@@ -596,14 +615,19 @@ func (q *Query) project(record ledger.Record) ([]launcher.TimelineRow, error) {
 			a.finished = row.Sequence
 		}
 		extra = q.finishRows(row, p)
-		if p.Outcome != "passed" {
+		if q.checkResults && row.Join == "" {
+			row.Execution = CheckExecution(&p, row.Sequence, false)
+		}
+		if p.Outcome != "passed" || q.checkResults {
 			if promotion := q.state.open[joinKey{"promotion", row.RequestID}]; a != nil && promotion != nil && promotion.row.GenerationID == row.GenerationID && promotion.row.ValidationID == row.ValidationID {
 				if promotion.attempts == nil {
 					promotion.attempts = make(map[uuid.UUID]*attempt)
 				}
 				promotion.attempts[row.AttemptID] = a
 				promotion.details = append(promotion.details, row)
-				promotion.details = append(promotion.details, extra...)
+				if p.Outcome != "passed" {
+					promotion.details = append(promotion.details, extra...)
+				}
 			}
 		}
 	case ledger.TypeValidationEvidence:
@@ -723,12 +747,15 @@ func (q *Query) project(record ledger.Record) ([]launcher.TimelineRow, error) {
 		}
 		row.ValidationID, row.CheckName, row.Purpose, row.Status, row.Reason = p.RunID, p.CheckID, "mid_turn", p.Outcome, p.Reason
 		_, err = q.state.join(&row, "mid_turn", p.RunID, 0)
-		if a := q.state.open[joinKey{"mid_turn", p.RunID}]; q.recent != nil && a != nil {
+		if a := q.state.open[joinKey{"mid_turn", p.RunID}]; (q.recent != nil || q.causes != nil) && a != nil {
 			row.ToolID = a.row.ToolID
 		}
 		if p.Attempt != nil {
 			row.AttemptID = p.Attempt.AttemptID
 			extra = q.finishRows(row, *p.Attempt)
+		}
+		if q.checkResults && row.Join == "" {
+			row.Execution = CheckExecution(p.Attempt, row.Sequence, true)
 		}
 	case ledger.TypeValidationMidTurnEnded:
 		p, e := ledger.DecodeValidationMidTurnEnded(record.Payload)
@@ -737,7 +764,7 @@ func (q *Query) project(record ledger.Record) ([]launcher.TimelineRow, error) {
 		}
 		row.ValidationID, row.Purpose, row.Status, row.Reason = p.RunID, "mid_turn", p.Outcome, p.Reason
 		_, err = q.state.join(&row, "mid_turn", p.RunID, 0)
-		if a := q.state.open[joinKey{"mid_turn", p.RunID}]; q.recent != nil && a != nil {
+		if a := q.state.open[joinKey{"mid_turn", p.RunID}]; (q.recent != nil || q.causes != nil) && a != nil {
 			row.ToolID = a.row.ToolID
 		}
 		q.state.drop("mid_turn", p.RunID)

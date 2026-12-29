@@ -236,6 +236,11 @@ func sameReport(first, next launcher.TimelineRow) bool {
 func (r *runner) technicalTimeline(row launcher.TimelineRow, m message) string {
 	fields := timelineFields(row, Plain, func(code string) string { return r.inspectionAdvice(code, m.number, m) })
 	text := escape(strings.TrimSuffix(fields, "\n")) + fmt.Sprintf(" event_time_ns=%d", row.EventTimeNS)
+	if row.Execution != nil {
+		if next := r.resultAdvice(historyCheck(row), m.number); next != "" {
+			text += "\n" + next
+		}
+	}
 	if row.SessionID != (uuid.UUID{}) {
 		text += " session=" + row.SessionID.String()
 	}
@@ -276,7 +281,8 @@ func entryMessage(rows []launcher.TimelineRow, p launcher.InspectionPage) messag
 				m.id("attempt", row.AttemptID)
 			}
 		}
-		if row.Kind == ledger.TypePromotionFailed && row.AttemptID != (uuid.UUID{}) && row.SourceSequence > 0 {
+		if row.Kind == ledger.TypePromotionFailed && row.AttemptID != (uuid.UUID{}) && row.SourceSequence > 0 && row.Status != "passed" &&
+			(row.Execution == nil || row.Execution.DiagnosticSequence > 0) {
 			if source != 0 && source != row.SourceSequence {
 				several = true
 			}
@@ -326,7 +332,7 @@ func timelineMessage(row launcher.TimelineRow, p launcher.InspectionPage) messag
 		if row.RequestID != (uuid.UUID{}) {
 			m.subject = launcher.InspectCause{Kind: "landing", ID: row.RequestID}
 		}
-		if row.Subrow > 0 && row.AttemptID != (uuid.UUID{}) && row.Output == nil {
+		if row.Subrow > 0 && row.AttemptID != (uuid.UUID{}) && row.Output == nil && row.Execution == nil {
 			m.output = launcher.InspectOutput{Sequence: row.SourceSequence, Artifact: "diagnostic"}
 		}
 	case ledger.TypeRuntimeFolderChangeIntended:

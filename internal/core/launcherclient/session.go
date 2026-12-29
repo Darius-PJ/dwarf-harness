@@ -297,6 +297,7 @@ func nativeValidation(p launcher.ValidationView) session.ValidationView {
 	}
 	for _, c := range p.Checks {
 		check := session.ValidationCheckView{CheckID: c.CheckID, EnvironmentID: c.EnvironmentID, Outcome: c.Outcome, Reason: c.Reason, MoreNodes: int(c.MoreNodes)}
+		check.Execution = (*session.CheckExecution)(c.Execution)
 		for _, node := range c.Nodes {
 			check.Nodes = append(check.Nodes, ledger.ValidationRequiredResult{Package: node.Package, Name: node.Name, Outcome: node.Outcome})
 		}
@@ -515,7 +516,7 @@ func nativeEvent(event launcher.Event) (any, error) {
 			Change: uint64(p.Change), Native: p.Native, Created: p.Created,
 		}, nil
 	case launcher.ChecksNotice:
-		return session.ChecksNotice{ToolID: p.ToolID, Outcome: p.Outcome, ResourceState: p.ResourceState, Cause: session.ChecksCause(p.Cause)}, nil
+		return session.ChecksNotice{ToolID: p.ToolID, Outcome: p.Outcome, ResourceState: p.ResourceState, Cause: session.ChecksCause(p.Cause), Execution: (*session.CheckExecution)(p.Execution)}, nil
 	case launcher.ValidationView:
 		return nativeValidation(p), nil
 	case launcher.ValidationHookRefusal:

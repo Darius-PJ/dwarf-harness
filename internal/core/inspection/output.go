@@ -35,6 +35,7 @@ func NewOutput(store BodyStore, selection launcher.InspectOutput, diagnostic boo
 	if err != nil {
 		return nil, err
 	}
+	q.checkResults = false
 	q.output = &outputState{store: store, selection: selection, skip: selection.Offset}
 	return q, nil
 }

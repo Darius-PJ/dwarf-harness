@@ -38,9 +38,15 @@ func landingTranscript(t *testing.T, opening, update []launcher.PromotionView, c
 	peer := inspectionPeer(t, func(req launcher.Request) any {
 		switch req.Operation {
 		case "session.snapshot":
+			validations := []launcher.ValidationView{}
+			for _, v := range opening {
+				if len(v.Checks) != 0 && v.Visibility == "released" {
+					validations = append(validations, launcher.ValidationView{ValidationID: v.ValidationID, State: "finished", Visibility: v.Visibility, Reason: v.Reason, Checks: v.Checks})
+				}
+			}
 			return launcher.SnapshotPart{ThroughSeq: 81, Contexts: []launcher.SnapshotContext{{
 				AgentID: row.AgentID, SessionID: row.SessionID, ContextID: row.ContextID, Title: row.Title,
-				View: launcher.ContextView{ContextID: row.ContextID, Revision: 1, ThroughSeq: 81, Turns: []launcher.TurnView{}}, Validations: []launcher.ValidationView{},
+				View: launcher.ContextView{ContextID: row.ContextID, Revision: 1, ThroughSeq: 81, Turns: []launcher.TurnView{}}, Validations: validations,
 			}}}
 		case "promotion.status":
 			if !advanced {
@@ -82,6 +88,7 @@ func landingTranscript(t *testing.T, opening, update []launcher.PromotionView, c
 func TestPlainLandingOutcome(t *testing.T) {
 	t.Parallel()
 	check := launcher.ValidationCheckView{CheckID: "unit", Outcome: "failed", Nodes: []launcher.ValidationNode{{Package: ".", Name: "dwarf_starter/test_starter.py::StarterTest.test_answer_is_42", Outcome: "failed"}}}
+	check.Execution = &launcher.CheckExecution{Sandbox: "ran", HostBuild: "not_run", DiagnosticSequence: 74}
 	rejected := launcher.PromotionView{RequestID: uuid.NewV7(), WorkspaceID: uuid.NewV7(), ValidationID: uuid.NewV7(), State: "rejected", Phase: "terminal", Reason: "required_check_failed", Visibility: "released", Checks: []launcher.ValidationCheckView{check}, ThroughSequence: 81}
 	pending := launcher.PromotionView{RequestID: uuid.NewV7(), WorkspaceID: uuid.NewV7(), State: "pending", Phase: "recovery_pending", Reason: "finalization_pending", Visibility: "sealed", Checks: []launcher.ValidationCheckView{}, ThroughSequence: 81}
 	ending := launcher.PromotionView{RequestID: pending.RequestID, ValidationID: uuid.NewV7(), State: "accepted", Phase: "terminal", Visibility: "released", Checks: []launcher.ValidationCheckView{}, ThroughSequence: 83}
@@ -101,7 +108,8 @@ func TestPlainLandingOutcome(t *testing.T) {
 			uncertain = true
 		}
 	}
-	if strings.Count(got, "NOT LANDED") != 1 || !failed || !uncertain || !strings.Contains(got, "/output @") {
+	if strings.Count(got, "NOT LANDED") != 1 || !failed || !uncertain || !strings.Contains(got, "/output @") ||
+		strings.Count(got, "offline sandbox") != 1 || strings.Count(got, "StarterTest.test_answer_is_42") != 1 || !strings.Contains(got, "whether the sandbox") {
 		t.Fatalf("missing or confused landing outcomes: %s", got)
 	}
 	for _, id := range []uuid.UUID{rejected.RequestID, rejected.WorkspaceID, rejected.ValidationID, pending.WorkspaceID} {
@@ -126,11 +134,59 @@ func TestPlainLandingOutcome(t *testing.T) {
 func TestPlainLandingFromAnotherWindow(t *testing.T) {
 	t.Parallel()
 	ending := launcher.PromotionView{RequestID: uuid.NewV7(), ValidationID: uuid.NewV7(), State: "accepted", Phase: "terminal", Visibility: "released", Checks: []launcher.ValidationCheckView{}, ThroughSequence: 84}
+	ending.Checks = []launcher.ValidationCheckView{
+		{CheckID: "unit", Outcome: "passed", Execution: &launcher.CheckExecution{Sandbox: "ran", HostBuild: "ran"}},
+		{CheckID: "other", Outcome: "passed", Execution: &launcher.CheckExecution{Sandbox: "ran", HostBuild: "ran"}},
+	}
 	got := landingTranscript(t, []launcher.PromotionView{}, []launcher.PromotionView{ending},
-		launcher.ValidationView{ValidationID: ending.ValidationID, State: "finished", Visibility: "sealed"},
+		launcher.ValidationView{ValidationID: ending.ValidationID, State: "finished", Visibility: "released", Gate: "passed", Checks: ending.Checks},
 		launcher.ValidationView{ValidationID: uuid.NewV7(), State: "cancelled", Visibility: "sealed"})
 	if strings.Count(got, "Builder, Work: LANDED:") != 1 || strings.Contains(got, "Checks ended") || !strings.Contains(got, "cancelled") || strings.Count(got, "withheld") != 1 {
 		t.Fatalf("expected the landing and only the unrelated check notice: %s", got)
+	}
+	if strings.Count(got, "offline sandbox") != 1 || !strings.Contains(got, "under your account") || strings.Contains(got, "checks passed") {
+		t.Fatalf("lost host compilation or double-counted the run: %s", got)
+	}
+}
+
+func TestLandingEnvironmentFailure(t *testing.T) {
+	t.Parallel()
+	v := launcher.PromotionView{RequestID: uuid.NewV7(), ValidationID: uuid.NewV7(), State: "rejected", Phase: "terminal", Visibility: "released", Reason: "validation_unavailable", ThroughSequence: 81,
+		Checks: []launcher.ValidationCheckView{
+			{CheckID: "go", Reason: "environment_unavailable", Outcome: "infra_failure", Execution: &launcher.CheckExecution{Sandbox: "not_run", HostBuild: "not_run"}},
+			{CheckID: "unit", Reason: "environment_unavailable", Outcome: "not_launched"},
+		}}
+	next := v
+	next.ThroughSequence = 83
+	got := landingTranscript(t, []launcher.PromotionView{v}, []launcher.PromotionView{next})
+	if strings.Count(got, "NOT LANDED") != 1 || !strings.Contains(got, "couldn't start") || !strings.Contains(got, "unit") ||
+		strings.Count(got, "downloaded packages") != 1 || !strings.Contains(got, "/cause @") || strings.Contains(got, "test failed") {
+		t.Fatalf("expected one setup failure and an unlaunched sibling, not a failed test: %s", got)
+	}
+}
+
+func TestPlainCheckExecutionBoundaries(t *testing.T) {
+	t.Parallel()
+	r, out, _, builder := plainWindow()
+	view := session.PromotionView{State: "rejected", RequestID: uuid.NewV7(), ValidationID: uuid.NewV7(), Visibility: "released", Phase: "terminal",
+		Checks: []session.ValidationCheckView{{CheckID: "privatecheck", Outcome: "infra_failure", Reason: "build_failed",
+			Execution: &session.CheckExecution{Sandbox: "not_run", HostBuild: "ran", DiagnosticSequence: 74}}}}
+	show := func() string {
+		out.Reset()
+		r.showPromotion(job{ids: builder}, view, false)
+		return out.String()
+	}
+	if got := show(); !strings.Contains(got, "Go build") || !strings.Contains(got, "no test") || strings.Contains(got, "test failed") || !strings.Contains(got, "/output @") {
+		t.Fatalf("build-only result mistaken for a test: %s", got)
+	}
+	view.Visibility = "sealed"
+	if got := show(); strings.Contains(got, "privatecheck") || strings.Contains(got, "build") || strings.Contains(got, "sandbox") {
+		t.Fatalf("sealed landing disclosed an attempt: %s", got)
+	}
+	view.State, view.Visibility = "interrupted", "released"
+	view.Checks[0] = session.ValidationCheckView{CheckID: "unit", Outcome: "incomplete", Reason: "interrupted", Execution: &session.CheckExecution{Sandbox: "unknown", HostBuild: "unknown"}}
+	if got := show(); !strings.Contains(got, "whether") || strings.Contains(got, "offline sandbox") || strings.Contains(got, "/output") {
+		t.Fatalf("interruption invented a test or output: %s", got)
 	}
 }
 

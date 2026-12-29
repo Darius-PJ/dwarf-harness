@@ -179,6 +179,7 @@ type TimelineRow struct {
 	Visibility      string             `json:"visibility,omitempty"`
 	Join            string             `json:"join,omitempty"`
 	CheckName       string             `json:"check_name,omitempty"`
+	Execution       *CheckExecution    `json:"execution,omitempty"`
 	TestName        string             `json:"test_name,omitempty"`
 	ChangedCount    int64              `json:"changed_count,omitempty"`
 	ChangedPath     string             `json:"changed_path,omitempty"`
@@ -332,6 +333,9 @@ func validateInspection(value any) error {
 			return ErrTooLarge
 		}
 	case TimelineRow:
+		if p.Execution != nil && (p.Visibility == "sealed" || p.Withheld != "" || p.Join != "" || p.Execution.DiagnosticSequence > p.Sequence) {
+			return ErrProtocol
+		}
 		if p.Online != nil && (p.Online.ToolID != p.ToolID || p.Operation != "service."+p.Online.Kind ||
 			p.Command != nil || p.Web != nil || p.Searched != nil || p.Folder != nil || p.Withheld != "" || p.Visibility == "sealed") {
 			return ErrProtocol

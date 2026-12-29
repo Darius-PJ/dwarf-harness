@@ -9,6 +9,7 @@ import (
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/inspection"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/validation"
 )
@@ -204,6 +205,7 @@ func (s *Service) midTurnSessionEvent(ctx context.Context, record ledger.Record)
 		}
 		event.Type = "checks.check_finished"
 		notice.Outcome = finish.Outcome
+		notice.Execution = (*session.CheckExecution)(inspection.CheckExecution(finish.Attempt, int64(record.Seq), true))
 		notice.ResourceState = finish.NativeState
 		notice.Cause = midTurnCause(finish.Reason, "")
 		notice.Cause.RunID = finish.RunID

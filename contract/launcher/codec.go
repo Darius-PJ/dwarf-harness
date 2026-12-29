@@ -765,6 +765,11 @@ func validateValue(value any) error {
 				return ErrProtocol
 			}
 		}
+	case CheckExecution:
+		if p.DiagnosticSequence < 0 || !slices.Contains([]string{"", "ran", "not_run", "unknown"}, p.Sandbox) ||
+			!slices.Contains([]string{"", "ran", "not_run", "unknown"}, p.HostBuild) || p.Sandbox == "" && p.HostBuild != "" {
+			return ErrProtocol
+		}
 	case ChecksNotice:
 		if p.ToolID == (uuid.UUID{}) || !refusalToken(p.Outcome) || !slices.Contains([]string{"", "not_started", "closed", "released", "quarantined", "cleanup_pending"}, p.ResourceState) {
 			return ErrProtocol

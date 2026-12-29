@@ -325,7 +325,7 @@ func (q *Query) disclose(row launcher.TimelineRow, sealed bool) launcher.Timelin
 			return row
 		}
 	} else if row.Command != nil || row.Folder != nil || row.Web != nil || row.Searched != nil || row.Online != nil ||
-		row.CheckName != "" || row.TestName != "" || row.WorkspacePath != "" || row.ChangedPath != "" ||
+		row.Execution != nil || row.CheckName != "" || row.TestName != "" || row.WorkspacePath != "" || row.ChangedPath != "" ||
 		f != nil && (f.Identity != nil || f.Right != nil || f.Tool != nil || f.Service != nil || f.Checks != nil) {
 		raw, err := json.Marshal(row)
 		if err != nil {
@@ -335,6 +335,7 @@ func (q *Query) disclose(row launcher.TimelineRow, sealed bool) launcher.Timelin
 		}
 	}
 	if row.Withheld != "" {
+		row.Execution = nil
 		if q.selection.View == "plain" {
 			row.Facts = &launcher.TimelineFacts{Notice: "withheld"}
 		}

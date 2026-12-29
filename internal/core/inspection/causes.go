@@ -154,6 +154,34 @@ func (q *Query) projectCauses(ctx context.Context, record ledger.Record, rows []
 	if !c.matches(row) {
 		return nil, nil
 	}
+	// Ordinary landing reads may first see an attempt at the landing
+	// itself. Diagnostic reads already saw the guarded original (or its
+	// veto); never substitute a later copy for a vetoed finish.
+	if c.selection.Kind == "landing" && !q.diagnostic && (record.Type == ledger.TypePromotionFailed || record.Type == ledger.TypePromotionAccepted) {
+		var checks []launcher.TimelineRow
+		for _, detail := range rows[1:] {
+			if detail.Execution != nil {
+				detail.Sequence = detail.SourceSequence
+				checks = append(checks, checkCause(detail))
+			}
+		}
+		if len(checks) > 0 {
+			c.found = true
+			return checks, nil
+		}
+	}
+	if row.Execution != nil {
+		// A successful check is a result for the selected tool or landing,
+		// not the cause of an unrelated turn ending.
+		if row.Status == "passed" && c.selection.Kind == "turn" {
+			return nil, nil
+		}
+		c.found = true
+		return []launcher.TimelineRow{checkCause(row)}, nil
+	}
+	if !q.diagnostic && row.Visibility == "sealed" && record.Type == ledger.TypeValidationAttemptFinished {
+		return nil, nil
+	}
 	code := row.Reason
 	evidence := "recorded"
 	switch record.Type {
@@ -314,6 +342,18 @@ func (q *Query) projectCauses(ctx context.Context, record ledger.Record, rows []
 		c.recordingFailure = true
 	}
 	return []launcher.TimelineRow{row}, nil
+}
+
+func checkCause(row launcher.TimelineRow) launcher.TimelineRow {
+	code := row.Reason
+	if row.Status == "passed" {
+		code = "checks_finished"
+	} else if code == "" {
+		code = "checks_failed"
+	}
+	row.Kind = "cause"
+	row.Cause = &launcher.InspectionCause{Class: "check", Code: code, Evidence: "recorded"}
+	return row
 }
 
 func (q *Query) endCauses() []launcher.TimelineRow {

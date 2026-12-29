@@ -140,6 +140,7 @@ func (s *Service) planValidation(ctx context.Context, reads *historyReadSet, g *
 			return false
 		}
 		a.finished = &f
+		a.finishSequence = g.receipt.EffectSequence
 		a.closed = !f.Started || f.RootExited && f.TreeClosed && f.IOJoined && f.ClosureProof != "unconfirmed"
 		return true
 	}

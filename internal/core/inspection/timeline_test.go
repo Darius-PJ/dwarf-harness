@@ -778,12 +778,12 @@ func TestTimelineReleasedLandingAndMixedAttempt(t *testing.T) {
 			}
 			for _, view := range []string{"", "plain", "details"} {
 				rows := timeline(t, savedStore{colony, dir, chain.Seq}, launcher.InspectTimeline{View: view}, false, cleanVeto, 32)
-				failingTest, coarse, releaseReference := false, false, false
+				failingTest, coarse, releaseReference, legacy := false, false, false, false
 				for _, row := range rows {
 					if row.Sequence > landingEnd && (row.Status != "visibility_changed" || row.Join != "" || row.SourceSequence != 0) {
 						t.Fatalf("late visibility made a false missing-history claim: %+v", row)
 					}
-					if row.Visibility == "sealed" && (row.Facts != nil || row.AttemptID != (uuid.UUID{}) || row.Output != nil || row.TestName != "" || row.SourceSequence != 0) {
+					if row.Visibility == "sealed" && (row.Facts != nil || row.AttemptID != (uuid.UUID{}) || row.Output != nil || row.TestName != "" || row.SourceSequence != 0 || row.Execution != nil) {
 						t.Fatalf("sealed detail escaped in %q: %+v", view, row)
 					}
 					if row.Sequence == 74 && row.Status != "sealed" {
@@ -794,12 +794,30 @@ func TestTimelineReleasedLandingAndMixedAttempt(t *testing.T) {
 					}
 					if row.Sequence == 81+offset {
 						failingTest = failingTest || row.CheckName == "unit" && row.TestName == "TestUnit"
+						legacy = legacy || row.Execution != nil && row.Execution.Sandbox == "" && row.Execution.HostBuild == "" && row.SourceSequence == 74
 						coarse = coarse || row.Status == "sealed"
 					}
 				}
-				if !releaseReference || failingTest == mixed || coarse != mixed {
+				if !releaseReference || failingTest == mixed || coarse != mixed || legacy == mixed {
 					t.Fatalf("mixed=%v failing_test=%v coarse=%v release_reference=%v", mixed, failingTest, coarse, releaseReference)
 				}
+			}
+			end, err := ledger.DecodePromotionFailed(records[80].Payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			causes := causeRows(t, savedStore{colony, dir, chain.Seq}, launcher.InspectCause{Kind: "landing", ID: end.RequestID}, nil)
+			found := false
+			for _, row := range causes {
+				if row.Execution != nil {
+					found = true
+					if row.Sequence != 74 || row.AttemptID != finished.AttemptID || row.Execution.DiagnosticSequence != 74 {
+						t.Fatalf("cause targeted something other than the failing check: %+v", row)
+					}
+				}
+			}
+			if found == mixed {
+				t.Fatalf("cause disclosure disagrees with timeline: %+v", causes)
 			}
 		})
 	}

@@ -20,25 +20,26 @@ var defaultLimits = scanLimits{launcher.MaxInspectionRows, 4096, 16 << 20, 4096}
 // Query keeps one forward reader at its sampled H. Recent pages retain
 // a bounded tail and restart at genesis; no cursor is a mid-commit After.
 type Query struct {
-	mu         sync.Mutex
-	id         uuid.UUID
-	through    uint64
-	selection  launcher.InspectTimeline
-	diagnostic bool
-	veto       Veto
-	reader     *ledger.Reader
-	logDir     string
-	options    ledger.ReadOptions
-	recent     *recentScan
-	commit     ledger.Commit
-	index      int
-	pending    []launcher.TimelineRow
-	limits     scanLimits
-	state      timelineState
-	closed     bool
-	output     *outputState
-	causes     *causeState
-	spend      *spendState
+	mu           sync.Mutex
+	id           uuid.UUID
+	through      uint64
+	selection    launcher.InspectTimeline
+	diagnostic   bool
+	veto         Veto
+	reader       *ledger.Reader
+	logDir       string
+	options      ledger.ReadOptions
+	recent       *recentScan
+	commit       ledger.Commit
+	index        int
+	pending      []launcher.TimelineRow
+	limits       scanLimits
+	state        timelineState
+	closed       bool
+	output       *outputState
+	checkResults bool // owner views only, not the frozen export projection
+	causes       *causeState
+	spend        *spendState
 }
 
 func NewTimeline(store Store, selection launcher.InspectTimeline, diagnostic bool, veto Veto) (*Query, error) {
@@ -65,7 +66,7 @@ func newQuery(store Store, selection launcher.InspectTimeline, diagnostic bool, 
 	if selection.From != nil && selection.Until != nil && *selection.From >= *selection.Until {
 		return nil, fail("inspection_invalid_selection")
 	}
-	q := &Query{id: uuid.NewV7(), through: store.Durable(), selection: selection, diagnostic: diagnostic, veto: veto, limits: defaultLimits}
+	q := &Query{id: uuid.NewV7(), through: store.Durable(), selection: selection, diagnostic: diagnostic, veto: veto, limits: defaultLimits, checkResults: true}
 	if q.through > math.MaxInt64 {
 		return nil, fail("inspection_range_too_large")
 	}

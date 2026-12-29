@@ -8,7 +8,9 @@ import (
 	"testing"
 	"uuid"
 
+	"github.com/Darius-PJ/dwarf-harness/contract/launcher"
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/inspection"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
 )
 
@@ -96,8 +98,10 @@ func TestPromotionDisclosure(t *testing.T) {
 	first := promotionNextCheck(t, f, calls, a.CommandID)
 	request := f.submit(t, bOrigin, session.PromotionRequest{WorkspaceID: f.registered.ID})
 	first.reply <- ""
-	if view := f.wait(t, a.CommandID, true); view.State != "accepted" {
-		t.Fatalf("disclosure predecessor: %+v", view)
+	accepted := f.wait(t, a.CommandID, true)
+	if accepted.State != "accepted" || len(accepted.Checks) != 1 || accepted.Checks[0].Execution == nil ||
+		accepted.Checks[0].Execution.Sandbox != "ran" || accepted.Checks[0].Execution.HostBuild != "ran" {
+		t.Fatalf("accepted Go landing lost execution evidence: %+v", accepted)
 	}
 	failed := promotionNextCheck(t, f, calls, request.CommandID)
 	failed.reply <- marker
@@ -107,6 +111,33 @@ func TestPromotionDisclosure(t *testing.T) {
 	}
 	validationID := promotionValidationID(t, f, request.CommandID)
 	artifact := promotionArtifact(t, f, validationID, marker)
+	// The original finishes can still be sealed. The released landing
+	// must speak for them, including the successful predecessor.
+	history, err := inspection.NewTimeline(f.store, launcher.InspectTimeline{View: "plain"}, false, f.service.InspectionVeto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer history.Close()
+	var sawPass, sawFailure bool
+	for {
+		page, err := history.Next(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range page.Rows {
+			if row.Execution == nil || row.Execution.Sandbox != "ran" {
+				continue
+			}
+			sawPass = sawPass || row.Kind == ledger.TypePromotionAccepted && row.RequestID == a.CommandID && row.Status == "passed"
+			sawFailure = sawFailure || row.Kind == ledger.TypePromotionFailed && row.RequestID == request.CommandID && row.Execution.DiagnosticSequence == artifact.SourceSequence
+		}
+		if !page.Next {
+			break
+		}
+	}
+	if !sawPass || !sawFailure {
+		t.Fatalf("released landing history: pass=%v failure=%v", sawPass, sawFailure)
+	}
 	readOwn := func() {
 		t.Helper()
 		result, err := bView.Do(t.Context(), validationCommand(b.ContextID, "promotion.status", session.PromotionStatus{RequestID: request.CommandID}))
@@ -114,6 +145,9 @@ func TestPromotionDisclosure(t *testing.T) {
 			t.Fatalf("owner status lost released check: %+v %v", result, err)
 		}
 		views := result.Data.([]session.PromotionView)
+		if x := views[0].Checks[0].Execution; x == nil || x.Sandbox != "ran" || x.DiagnosticSequence != artifact.SourceSequence {
+			t.Fatalf("released check doesn't select its retained failure: %+v", x)
+		}
 		failedNode := false
 		for _, node := range views[0].Checks[0].Nodes {
 			failedNode = failedNode || node.Package == "example.test/check" && node.Name == "TestRequired" && node.Outcome == "failed"

@@ -801,6 +801,7 @@ func wireValidation(v session.ValidationView) launcher.ValidationView {
 	}
 	for _, check := range v.Checks {
 		row := launcher.ValidationCheckView{CheckID: check.CheckID, EnvironmentID: check.EnvironmentID, Outcome: check.Outcome, Reason: check.Reason, MoreNodes: int64(check.MoreNodes)}
+		row.Execution = (*launcher.CheckExecution)(check.Execution)
 		for _, node := range check.Nodes {
 			row.Nodes = append(row.Nodes, launcher.ValidationNode{Package: node.Package, Name: node.Name, Outcome: node.Outcome})
 		}
@@ -921,7 +922,7 @@ func wireEvent(e session.Event) (any, error) {
 	case session.WebSearched:
 		return launcher.WebSearched(v), nil
 	case session.ChecksNotice:
-		return launcher.ChecksNotice{ToolID: v.ToolID, Outcome: v.Outcome, ResourceState: v.ResourceState, Cause: launcher.ChecksCause(v.Cause)}, nil
+		return launcher.ChecksNotice{ToolID: v.ToolID, Outcome: v.Outcome, ResourceState: v.ResourceState, Cause: launcher.ChecksCause(v.Cause), Execution: (*launcher.CheckExecution)(v.Execution)}, nil
 	case session.ValidationView:
 		if e.Type != ledger.TypeValidationRequestEnded {
 			return nil, agents.ErrInvalid

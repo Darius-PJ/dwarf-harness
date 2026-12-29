@@ -53,10 +53,11 @@ type validationIncident struct {
 	evidence         uuid.UUID
 }
 type validationAttempt struct {
-	queued   ledger.ValidationAttemptQueued
-	started  *ledger.ValidationAttemptStarted
-	finished *ledger.ValidationAttemptFinished
-	closed   bool
+	queued         ledger.ValidationAttemptQueued
+	started        *ledger.ValidationAttemptStarted
+	finished       *ledger.ValidationAttemptFinished
+	finishSequence int64 // diagnostic selector for authorized views only
+	closed         bool
 }
 type validationRequestState struct {
 	request                   ledger.ValidationRequested

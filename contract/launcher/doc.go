@@ -400,7 +400,7 @@
 // incident notice, not a ServiceView substituted for either event. A member
 // forbidden for a kind is refused even when the sender knows a valid UUID.
 //
-// ChecksNotice is {tool_id,outcome,resource_state?,cause}; its cause has the
+// ChecksNotice is {tool_id,outcome,resource_state?,cause,execution?}; its cause has the
 // same content-free shape as TextEnd. The envelope supplies sequence, origin
 // and turn. Check finishes and run endings derive only from durable facts;
 // a pre-admission refusal supplies only the fixed correction metadata, never
@@ -411,6 +411,16 @@
 // cause). A conversion maps that absent Core value to omission, not an empty
 // source. Every real source retains the landed fields; present zero identities
 // or an empty source are refused. No Core projection is changed by this draft.
+//
+// CheckExecution is a disclosed finish's {sandbox,host_build,
+// diagnostic_sequence?}. The two stages are ran, not_run or unknown.
+// An older validation finish has two empty stages, not evidence of a
+// sandbox. Mid-turn has no stage fields on disk: passed or failed required
+// tests establish sandbox ran, a failed build establishes host_build ran
+// and sandbox not_run, otherwise sandbox is unknown. Unrecorded mid-turn
+// compilation is empty. The optional sequence identifies recorded events
+// or stderr, not authority to read them. ValidationCheckView and TimelineRow
+// carry the same projection. Sealed rows never carry it.
 //
 // ValidationView mirrors the authorized native view field by field. Visibility
 // is sealed, obsolete or released. Unless released, reason, gate, checks,

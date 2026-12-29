@@ -176,7 +176,11 @@ func rowMessage(row launcher.TimelineRow, origin message) message {
 	case row.TurnID != (uuid.UUID{}) && row.ValidationID == (uuid.UUID{}):
 		m.subject = turnMessage(m.ids).subject
 	}
-	if o := row.Output; o != nil && outputArtifact(o.Artifact) {
+	if row.Execution != nil {
+		if row.Execution.DiagnosticSequence > 0 {
+			m.output = launcher.InspectOutput{Sequence: row.Execution.DiagnosticSequence, Artifact: "diagnostic"}
+		}
+	} else if o := row.Output; o != nil && outputArtifact(o.Artifact) {
 		m.output = launcher.InspectOutput{Sequence: o.SourceSequence, Artifact: o.Artifact}
 	} else if (row.Cause != nil || row.Kind == ledger.TypeValidationAttemptFinished || row.Kind == ledger.TypeValidationMidTurnCheckFinished) && row.AttemptID != (uuid.UUID{}) && row.ValidationID != (uuid.UUID{}) {
 		m.output = launcher.InspectOutput{Sequence: row.Sequence, Artifact: "diagnostic"}
@@ -272,11 +276,28 @@ func (r *runner) inspectionRow(row launcher.TimelineRow, page launcher.Inspectio
 	}
 	n := r.messages.count + 1
 	if c := row.Cause; c != nil {
+		if row.Visibility == "sealed" {
+			r.report(m, r.inspectionAdvice("sealed", n, m))
+			return
+		}
+		if row.Execution != nil {
+			check := historyCheck(row)
+			text = "Check " + quoteValue(check.CheckID) + " " + checkEnd(check) + ".\n" + checkLocation(check)
+			if check.Reason == "environment_unavailable" {
+				text += "\nCheck that the Go or Python installation and downloaded packages still match the project's settings. Also check that the files fit the space allowed for one check."
+			} else if advice := r.resultAdvice(check, n); advice != "" {
+				text += "\n" + advice
+			}
+			r.report(m, text)
+			return
+		}
 		code := c.Code
 		if code == "checks_native_quarantined" && c.LiveInHost {
 			code = "checks_native_quarantined_live"
 		}
-		text = "cause " + escape(causeFields(row)) + "; "
+		if row.ValidationID == (uuid.UUID{}) && row.Purpose != "landing" && row.Purpose != "mid_turn" && !strings.HasPrefix(code, "checks_") {
+			text = "cause " + escape(causeFields(row)) + "; "
+		}
 		// Landing and mid-turn endings can carry the same validation ID.
 		check := row.ValidationID != (uuid.UUID{}) && c.Evidence != "live" && (row.Purpose == "validation" || row.Purpose == "")
 		if row.Withheld != "" {

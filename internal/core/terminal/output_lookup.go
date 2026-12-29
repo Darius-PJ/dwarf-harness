@@ -56,7 +56,8 @@ func (l *landingLookup) collect(page launcher.InspectionPage, origin message) {
 			}
 			continue
 		}
-		if row.AttemptID == (uuid.UUID{}) || row.ValidationID == (uuid.UUID{}) || row.Sequence <= 0 || row.Status == "passed" {
+		if row.AttemptID == (uuid.UUID{}) || row.ValidationID == (uuid.UUID{}) || row.Sequence <= 0 || row.Status == "passed" ||
+			l.artifact == "diagnostic" && row.Execution != nil && row.Execution.DiagnosticSequence == 0 {
 			continue
 		}
 		// Subrows of a record are consecutive, also across page boundaries.

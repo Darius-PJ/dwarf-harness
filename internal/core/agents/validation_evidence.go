@@ -11,6 +11,7 @@ import (
 
 	"github.com/Darius-PJ/dwarf-harness/contract/law"
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/inspection"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/workspace"
 )
@@ -182,6 +183,7 @@ func (s *Service) validationViewLocked(ids submissionIDs, r *validationRequestSt
 		}
 		if a.finished != nil {
 			check.Outcome, check.Reason = a.finished.Outcome, a.finished.Reason
+			check.Execution = (*session.CheckExecution)(inspection.CheckExecution(a.finished, a.finishSequence, false))
 			for _, node := range a.finished.RequiredResults {
 				if node.Outcome != "passed" {
 					if len(check.Nodes) < 8 {

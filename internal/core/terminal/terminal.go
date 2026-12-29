@@ -122,6 +122,7 @@ type runner struct {
 	origins              map[uuid.UUID]lineIDs
 	finalPrinted         map[uuid.UUID]bool // Retained across reconnects, released when Run ends.
 	checkUpgradeShown    bool
+	checkPolicyShown     bool
 	cursors              map[cursorKey]eventCursor
 	promotions           map[uuid.UUID]*promotionTracking
 	unknownTools         *launcher.ToolsList
@@ -1243,8 +1244,11 @@ func (r *runner) checkSubmission(operation string) {
 	switch operation {
 	case "promotion.request", "validation.request", "validation.reproduce":
 		r.checkUpgrade(true)
-		r.window("If checks run, Python tests and Go test binaries run in an offline sandbox. Go builds and output conversion run under your account. There is no retry outside the sandbox.")
-		r.window("Tests that need the network, a host tool, the null device or files outside the copy may stop a landing. Use offline fixtures and explicit child streams, or adapt the test before landing.")
+		if !r.checkPolicyShown {
+			r.window("Your tests run in an offline sandbox. Go builds and output conversion still run under your account.")
+			r.window("Tests that need the network, another program or files outside the copy can stop a landing. See ‘Landing a change’ in the README.")
+			r.checkPolicyShown = true
+		}
 	}
 }
 
@@ -1388,7 +1392,7 @@ func (r *runner) showPromotion(j job, v session.PromotionView, pending bool) {
 		}
 		if !same {
 			previous.quiet = j.opening && !previous.admitted && old.RequestID == (uuid.UUID{}) && !v.CheckStopping &&
-				v.Visibility == "released" && v.Reason == "" && (v.State == "accepted" || v.State == "no_change")
+				v.Visibility == "released" && len(v.Checks) == 0 && v.Reason == "" && (v.State == "accepted" || v.State == "no_change")
 		}
 		// An event can catch the opening read already holding its result.
 		// Announce that success once, but not on an unrelated check or gap.
