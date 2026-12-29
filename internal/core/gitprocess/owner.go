@@ -150,6 +150,14 @@ func (o *Owner) Run(ctx context.Context, spec Spec) (Result, error) {
 
 // Reconcile never executes Git. Each closed result is resource evidence only.
 func (o *Owner) Reconcile(ctx context.Context) (Report, error) {
+	return o.ReconcileWithProof(ctx, nil)
+}
+
+// ReconcileWithProof lets an attempt durably save a closure result before
+// retiring its authoritative fence. An error keeps that fence for retry.
+// save runs under the Owner lock, may see repeated or already retired runs,
+// and must not call Owner methods. An unused slot has no result to save.
+func (o *Owner) ReconcileWithProof(ctx context.Context, save func(Result) error) (Report, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.closed || o.ctx.Err() != nil {
@@ -161,14 +169,14 @@ func (o *Owner) Reconcile(ctx context.Context) (Report, error) {
 	if o.retained || len(o.slots) != 0 {
 		return o.report(), ErrUnconfirmed
 	}
-	closed, reservationErr := o.reconcileReservations(ctx)
+	closed, reservationErr := o.reconcileReservations(ctx, save)
 	failures := []error{reservationErr}
 	for _, p := range o.report().Pending {
 		if o.reservedRun(p.RunID) {
 			continue
 		}
 		f := o.pending[p.RunID]
-		result, err := o.reconcile(ctx, f)
+		result, err := o.reconcileCandidate(ctx, f, false, save)
 		if err != nil {
 			failures = append(failures, err)
 			continue

@@ -22,6 +22,9 @@ type InputFile struct {
 	// Directory is an empty directory seed, allowed only in WorkSeeds, with
 	// neither Data nor Source. It contributes its path, not content bytes.
 	Directory bool
+	// Protected marks a regular check WorkSeed, never a directory or
+	// command input. It remains readable but cannot be changed by the child.
+	Protected bool
 }
 
 // FileSource is verified while staging, before any child is created. Open is a
@@ -47,6 +50,25 @@ type Recovery struct {
 	RootID            uuid.UUID
 	State             RunState
 	ResourcesReusable bool
+}
+
+// CheckRecovery identifies the actual native closure proof. A zero RunID
+// means no published fence was found, not that a Job name was absent.
+// LeftoverProfile is a possibly created, never bound profile; do not delete
+// it on the strength of this name.
+type CheckRecovery struct {
+	Recovery
+	RunID           uuid.UUID
+	Proof           string
+	LeftoverProfile string
+}
+
+// SeedObservation records actual bytes read after closure. Ordinal is the
+// zero-based index in Request.WorkSeeds, not a separate path manifest.
+type SeedObservation struct {
+	Ordinal int
+	Bytes   uint64
+	SHA256  [32]byte
 }
 
 // Limits has no unlimited defaults. UserCPU is aggregate user-mode CPU, in exact
@@ -208,6 +230,12 @@ type Receipt struct {
 	Setup, Execution, Stop            time.Duration
 	Usage                             Usage
 	UsageKnown                        bool
+	// Check-only facts. WorkIntegrity is verified, changed or unavailable.
+	// ResumedUTC, not RootPID, records successful initial resume.
+	WorkIntegrity   string            `json:",omitempty"`
+	Observations    []SeedObservation `json:",omitempty"`
+	CheckLimit      string            `json:",omitempty"`
+	RestartRequired bool              `json:",omitempty"`
 }
 
 func validateRequest(r Request) (uint64, error) {
@@ -244,6 +272,9 @@ func validateRequest(r Request) (uint64, error) {
 		paths := make(map[string]struct{})
 		directories := make(map[string]string)
 		for _, f := range files {
+			if f.Protected && (tree != 1 || f.Directory || r.command != nil) {
+				return 0, ErrInvalid
+			}
 			if f.Directory && (tree != 1 || f.Data != nil || f.Source != nil) {
 				return 0, ErrInvalid
 			}

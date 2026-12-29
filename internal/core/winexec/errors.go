@@ -15,6 +15,8 @@ var (
 	ErrCleanupPending = errors.New("winexec: closed resources require cleanup")
 	ErrOutputLimit    = errors.New("winexec: combined output limit exceeded")
 	ErrProcessExit    = errors.New("winexec: process exited unsuccessfully")
+	ErrCheckIntegrity = errors.New("winexec: check input protection or verification failed")
+	ErrCheckLimit     = errors.New("winexec: observed check Job limit")
 )
 
 // NativeError preserves the operation and original native result. HRESULT

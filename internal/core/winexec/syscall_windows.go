@@ -3,6 +3,7 @@ package winexec
 import (
 	"errors"
 	"fmt"
+	"os"
 	"runtime"
 	"syscall"
 	"unsafe"
@@ -13,6 +14,7 @@ import (
 var (
 	userenv            = windows.NewLazySystemDLL("userenv.dll")
 	createProfileProc  = userenv.NewProc("CreateAppContainerProfile")
+	deriveProfileProc  = userenv.NewProc("DeriveAppContainerSidFromAppContainerName")
 	deleteProfileProc  = userenv.NewProc("DeleteAppContainerProfile")
 	profileFolderProc  = userenv.NewProc("GetAppContainerFolderPath")
 	inJobProc          = windows.NewLazySystemDLL("kernel32.dll").NewProc("IsProcessInJob")
@@ -136,6 +138,40 @@ func createProfile(name string) (*windows.SID, error) {
 	}
 	return *sid, nil
 }
+
+// Resolve a previously bound profile by its recorded moniker without
+// creating it. A crash can leave a closed fence after successful deletion.
+func checkProfilePath(f runFence) (string, error) {
+	name, err := windows.UTF16PtrFromString(f.ProfileName)
+	if err != nil {
+		return "", err
+	}
+	sid := new(*windows.SID)
+	var pin runtime.Pinner
+	pin.Pin(sid)
+	defer pin.Unpin()
+	err = callHRESULT(deriveProfileProc, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(sid)))
+	runtime.KeepAlive(name)
+	if err != nil || *sid == nil {
+		return "", errors.Join(ErrInvalidRoot, err)
+	}
+	path, err := profileFolder(*sid)
+	if freeErr := windows.FreeSid(*sid); freeErr != nil {
+		return "", errors.Join(err, freeErr)
+	}
+	var native *NativeError
+	if errors.As(err, &native) && native.HRESULT && native.Code == 0x80070002 {
+		// Neither the registration nor the recorded directory remains.
+		if _, statErr := os.Lstat(f.ProfilePath); errors.Is(statErr, os.ErrNotExist) {
+			return "", nil
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	return path, checkLocalRoot(path)
+}
+
 func deleteProfile(name string) error {
 	p, err := windows.UTF16PtrFromString(name)
 	if err != nil {

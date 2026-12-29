@@ -1370,6 +1370,20 @@ func TestGitProcessSlotCrash(t *testing.T) {
 				}
 				return nil
 			}
+			if mode == "recovery_closed" {
+				// The retained Job is now gone. If saving its proof fails,
+				// retry must still see retained_job, not an empty report.
+				failed := errors.New("attempt acknowledgment unavailable")
+				report, err := o.ReconcileWithProof(context.Background(), func(result Result) error {
+					if result.RunID != n.RunID || result.Proof != "retained_job" || !result.RootExited || !result.TreeClosed || !result.IOJoined {
+						t.Fatalf("wrong proof for acknowledgment: %+v", result)
+					}
+					return failed
+				})
+				if !errors.Is(err, failed) || report.Reservations != 1 || len(report.Closed) != 0 {
+					t.Fatalf("consumed an unsaved proof: %+v %v", report, err)
+				}
+			}
 			report, err := o.Reconcile(context.Background())
 			wantClosed := 0
 			if mode == "running_durable" || mode == "recovery_closed" {

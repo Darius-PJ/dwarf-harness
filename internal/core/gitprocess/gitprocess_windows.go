@@ -353,11 +353,7 @@ func drainNotifications(port windows.Handle) (bool, error) {
 		} // JOB_OBJECT_MSG_ACTIVE_PROCESS_LIMIT
 	}
 }
-func (o *Owner) reconcile(ctx context.Context, f fence) (Result, error) {
-	return o.reconcileCandidate(ctx, f, false)
-}
-
-func (o *Owner) reconcileCandidate(ctx context.Context, f fence, reservedZero bool) (Result, error) {
+func (o *Owner) reconcileCandidate(ctx context.Context, f fence, reservedZero bool, save func(Result) error) (Result, error) {
 	r := Result{RunID: f.RunID, ExitCode: -1}
 	fail := func(reason string, err error) (Result, error) { return r, unconfirmed(f.RunID, reason, err) }
 	if err := ctx.Err(); err != nil {
@@ -420,12 +416,22 @@ func (o *Owner) reconcileCandidate(ctx context.Context, f fence, reservedZero bo
 		}
 		o.observation("reconciled", f)
 	}
-	if err := o.removeFence(f); err != nil {
-		return fail("cleanup_failed", err)
-	}
 	r.RootExited, r.TreeClosed, r.IOJoined, r.Proof = true, true, true, f.Proof
 	if f.TotalProcesses != nil {
 		r.TotalProcesses = *f.TotalProcesses
+	}
+	if save != nil {
+		// Reservations re-read the closed sidecar on retry. A standalone
+		// fence must also retain the actual proof in this open Owner.
+		if _, pending := o.pending[f.RunID]; pending {
+			o.pending[f.RunID] = f
+		}
+		if err := save(r); err != nil {
+			return fail("proof_save_failed", err)
+		}
+	}
+	if err := o.removeFence(f); err != nil {
+		return fail("cleanup_failed", err)
 	}
 	return r, nil
 }
@@ -1163,7 +1169,7 @@ func (o *Owner) closeReservations() error {
 	return nil
 }
 
-func (o *Owner) reconcileReservations(ctx context.Context) ([]Result, error) {
+func (o *Owner) reconcileReservations(ctx context.Context, save func(Result) error) ([]Result, error) {
 	var ids []uuid.UUID
 	for id := range o.loadedSlots {
 		ids = append(ids, id)
@@ -1196,7 +1202,7 @@ func (o *Owner) reconcileReservations(ctx context.Context) ([]Result, error) {
 				failures = append(failures, unconfirmed(run, "closed_read_failed", readErr))
 				continue
 			}
-			r, err := o.reconcileCandidate(ctx, f, zero)
+			r, err := o.reconcileCandidate(ctx, f, zero, save)
 			if err != nil {
 				failures = append(failures, err)
 				continue

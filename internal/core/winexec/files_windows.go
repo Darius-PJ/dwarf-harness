@@ -131,6 +131,9 @@ func stageInput(ctx context.Context, dir, owner, sid string, files []InputFile) 
 		return fail(err)
 	}
 	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return fail(err)
+		}
 		local, err := filepath.Localize(file.Path)
 		if err != nil {
 			return fail(err)
@@ -184,6 +187,9 @@ func stageFiles(ctx context.Context, dir string, files []InputFile) error {
 			err = copySource(ctx, f, file.Source)
 		}
 		if err := errors.Join(err, f.Close()); err != nil {
+			if file.Protected {
+				return errors.Join(ErrCheckIntegrity, err)
+			}
 			return err
 		}
 	}

@@ -336,6 +336,10 @@ func TestWinexecSupervisor(t *testing.T) {
 		commandHost(t, root, target)
 		return
 	}
+	if mode == "check" || mode == "check-proof" {
+		checkSupervisor(t, root, mode, target)
+		return
+	}
 	e, err := Open(context.Background(), root)
 	if err != nil {
 		t.Fatal(err)

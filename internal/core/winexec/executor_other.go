@@ -28,6 +28,14 @@ func OpenExisting(context.Context, string, uuid.UUID) (Recovery, error) {
 }
 func (*Executor) Identity() (uuid.UUID, error) { return uuid.UUID{}, ErrUnsupported }
 
+func OpenCheck(context.Context, string, string, uuid.UUID) (*Executor, error) {
+	return nil, ErrUnsupported
+}
+func RecoverCheck(context.Context, string, uuid.UUID, uuid.UUID) (CheckRecovery, error) {
+	return CheckRecovery{}, ErrUnsupported
+}
+func ReleaseCheck(context.Context, string, uuid.UUID) error { return ErrUnsupported }
+
 type commandTarget struct{ image string }
 
 func PrepareCommand(string, uuid.UUID, string) (Command, error) { return Command{}, ErrUnsupported }

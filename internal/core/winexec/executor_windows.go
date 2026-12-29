@@ -23,6 +23,7 @@ type Executor struct {
 	mu                     sync.Mutex
 	root, owner            string
 	rootID                 uuid.UUID
+	check, checkUsed       bool
 	rootHandle, runsHandle windows.Handle
 	lock                   *durable.Lock
 	active                 *nativeRun
@@ -46,6 +47,8 @@ type nativeRun struct {
 	sid                                                      *windows.SID
 	profileMade, fenceWritten, created, ioStarted, uncertain bool
 	job                                                      windows.Handle
+	port                                                     windows.Handle
+	protected                                                protectedWork
 	pi                                                       windows.ProcessInformation
 	pins                                                     []windows.Handle
 	pipes                                                    *pipeGroup
@@ -120,7 +123,19 @@ func (e *Executor) Identity() (uuid.UUID, error) {
 	return e.rootID, nil
 }
 
-func openExecutor(ctx context.Context, root string, expected, commandID *uuid.UUID) (*Executor, error) {
+type namedSlot struct {
+	id    uuid.UUID
+	check bool
+}
+
+func (s namedSlot) matches(root string) bool {
+	if s.check {
+		return filepath.Base(root) == "n" && filepath.Base(filepath.Dir(root)) == "v"+s.id.String()
+	}
+	return filepath.Base(root) == s.id.String() && filepath.Base(filepath.Dir(root)) == "commands"
+}
+
+func openExecutor(ctx context.Context, root string, expected *uuid.UUID, slot *namedSlot) (*Executor, error) {
 	if ctx == nil {
 		return nil, ErrInvalid
 	}
@@ -133,6 +148,11 @@ func openExecutor(ctx context.Context, root string, expected, commandID *uuid.UU
 	if err := nativeAvailable(); err != nil {
 		return nil, err
 	}
+	check := slot != nil && slot.check
+	rootFormat := 1
+	if check {
+		rootFormat = 2
+	}
 	owner, err := ownerSID()
 	if err != nil {
 		return nil, err
@@ -143,7 +163,7 @@ func openExecutor(ctx context.Context, root string, expected, commandID *uuid.UU
 			return nil, ErrInvalidRoot
 		}
 		data, err := readMarker(filepath.Join(root, "executor.json"))
-		if commandID != nil && errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+		if slot != nil && errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
 			if err := commandRemnants(root, "lock", "executor.json.tmp"); err != nil {
 				return nil, err
 			}
@@ -152,7 +172,7 @@ func openExecutor(ctx context.Context, root string, expected, commandID *uuid.UU
 				return nil, errors.Join(ErrInvalidRoot, err)
 			}
 			marker, err := decodeRoot(data, owner)
-			if err != nil || marker.RootID != expected.String() {
+			if err != nil || marker.Format != rootFormat || marker.RootID != expected.String() {
 				return nil, ErrInvalidRoot
 			}
 		}
@@ -162,7 +182,7 @@ func openExecutor(ctx context.Context, root string, expected, commandID *uuid.UU
 	if expected == nil {
 		if err := os.Mkdir(root, 0o700); err == nil {
 			newRoot = true
-		} else if commandID != nil || !errors.Is(err, os.ErrExist) {
+		} else if slot != nil || !errors.Is(err, os.ErrExist) {
 			return nil, err
 		}
 	}
@@ -175,7 +195,7 @@ func openExecutor(ctx context.Context, root string, expected, commandID *uuid.UU
 	if err != nil {
 		return nil, err
 	}
-	e := &Executor{root: bound.Path, owner: owner, rootHandle: bound.Handle, closeDone: make(chan struct{})}
+	e := &Executor{root: bound.Path, owner: owner, rootHandle: bound.Handle, closeDone: make(chan struct{}), check: check}
 	ok := false
 	defer func() {
 		if !ok {
@@ -188,6 +208,9 @@ func openExecutor(ctx context.Context, root string, expected, commandID *uuid.UU
 			_ = windows.CloseHandle(e.rootHandle)
 		}
 	}()
+	if check && !slot.matches(e.root) {
+		return nil, ErrInvalidRoot
+	}
 	lockPath := filepath.Join(e.root, "lock")
 	if info, err := os.Lstat(lockPath); err == nil {
 		if !info.Mode().IsRegular() {
@@ -202,10 +225,10 @@ func openExecutor(ctx context.Context, root string, expected, commandID *uuid.UU
 	}
 	markerPath := filepath.Join(e.root, "executor.json")
 	data, err := readMarker(markerPath)
-	if commandID != nil && expected != nil && errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
-		// Only RecoverCommand constructs this path. Check the physical slot
-		// and its contents again with the lock held; never create a marker.
-		if filepath.Base(e.root) != commandID.String() || filepath.Base(filepath.Dir(e.root)) != "commands" {
+	if slot != nil && expected != nil && errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+		// Check the physical slot and its contents again with the lock
+		// held; never create a marker during recovery.
+		if !slot.matches(e.root) {
 			return nil, ErrQuarantined
 		}
 		if err := commandRemnants(e.root, "lock", "executor.json.tmp"); err != nil {
@@ -214,7 +237,7 @@ func openExecutor(ctx context.Context, root string, expected, commandID *uuid.UU
 		if err := os.Remove(markerPath + ".tmp"); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, errors.Join(ErrCleanupPending, err)
 		}
-		e.rootID = *commandID
+		e.rootID = slot.id
 		ok = true
 		return e, nil
 	}
@@ -231,15 +254,15 @@ func openExecutor(ctx context.Context, root string, expected, commandID *uuid.UU
 				return nil, ErrInvalidRoot
 			}
 		}
-		if commandID == nil {
+		if slot == nil {
 			e.rootID = uuid.NewV7()
 		} else {
-			e.rootID = *commandID
+			e.rootID = slot.id
 		}
 		if err := securePath(e.root, owner, "", ""); err != nil {
 			return nil, err
 		}
-		if err := writeMarker(markerPath, rootMarker{Format: 1, RootID: e.rootID.String(), Owner: owner}); err != nil {
+		if err := writeMarker(markerPath, rootMarker{Format: rootFormat, RootID: e.rootID.String(), Owner: owner}); err != nil {
 			return nil, err
 		}
 	} else {
@@ -251,11 +274,13 @@ func openExecutor(ctx context.Context, root string, expected, commandID *uuid.UU
 			return nil, err
 		}
 		e.rootID, _ = uuid.Parse(marker.RootID)
-		if expected != nil && e.rootID != *expected {
+		if marker.Format != rootFormat || expected != nil && e.rootID != *expected {
 			return nil, ErrInvalidRoot
 		}
-		if err := securePath(e.root, owner, "", ""); err != nil {
-			return nil, err
+		if !check {
+			if err := securePath(e.root, owner, "", ""); err != nil {
+				return nil, err
+			}
 		}
 	}
 	runs := filepath.Join(e.root, "runs")
@@ -265,7 +290,7 @@ func openExecutor(ctx context.Context, root string, expected, commandID *uuid.UU
 		}
 	}
 	bound, err = openDirectory(runs, false)
-	if commandID != nil && expected != nil && errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+	if slot != nil && expected != nil && errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
 		if err := commandRemnants(e.root, "lock", "executor.json"); err != nil {
 			return nil, err
 		}
@@ -279,6 +304,12 @@ func openExecutor(ctx context.Context, root string, expected, commandID *uuid.UU
 	if err := durable.SyncDir(e.root); err != nil {
 		return nil, err
 	}
+	if check {
+		// Fresh one-shot root, or recovery by RecoverCheck/ReleaseCheck.
+		// Never let the ordinary multi-run sweep retire a check proof.
+		ok = true
+		return e, nil
+	}
 	// Reopen cleanup is finite even when the caller supplied Background.
 	cleanupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -289,7 +320,7 @@ func openExecutor(ctx context.Context, root string, expected, commandID *uuid.UU
 	defer dir.Close()
 	for {
 		if err := cleanupCtx.Err(); err != nil {
-			if commandID != nil {
+			if slot != nil {
 				return nil, errors.Join(ErrQuarantined, err)
 			}
 			return nil, errors.Join(ErrCleanupPending, err)
@@ -301,7 +332,7 @@ func openExecutor(ctx context.Context, root string, expected, commandID *uuid.UU
 			}
 			path := fencePath(e.root, entry.Name())
 			data, err := readMarker(path)
-			if commandID != nil && errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+			if slot != nil && errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
 				if err := commandRemnants(filepath.Dir(path), "fence.json.tmp"); err != nil {
 					return nil, err
 				}
@@ -317,14 +348,14 @@ func openExecutor(ctx context.Context, root string, expected, commandID *uuid.UU
 				return nil, errors.Join(ErrQuarantined, err)
 			}
 			f, err := decodeFence(data, e.rootID.String(), entry.Name())
-			if err != nil || (f.Format == 2) != (commandID != nil) {
+			if err != nil || f.Format == 3 || (f.Format == 2) != (slot != nil) {
 				return nil, fmt.Errorf("%w: run %s", ErrQuarantined, entry.Name())
 			}
 			if f.State != "closed" {
-				if commandID == nil {
+				if slot == nil {
 					return nil, fmt.Errorf("%w: run %s", ErrQuarantined, entry.Name())
 				}
-				if err := confirmCommand(cleanupCtx, path, &f); err != nil {
+				if err := confirmNamedJob(cleanupCtx, path, &f); err != nil {
 					return nil, errors.Join(ErrQuarantined, err)
 				}
 			}
@@ -406,7 +437,7 @@ func (e *Executor) Run(ctx context.Context, request Request) (Receipt, error) {
 		return Receipt{}, ErrClosed
 	}
 	e.mu.Lock()
-	if e.closeDone == nil || e.closed {
+	if e.closeDone == nil || e.closed || e.checkUsed {
 		e.mu.Unlock()
 		return Receipt{}, ErrClosed
 	}
@@ -425,6 +456,14 @@ func (e *Executor) Run(ctx context.Context, request Request) (Receipt, error) {
 	}
 	charge, err := validateRequest(request)
 	if err == nil {
+		protected := false
+		for _, seed := range request.WorkSeeds {
+			protected = protected || seed.Protected
+		}
+		if protected != e.check {
+			e.mu.Unlock()
+			return Receipt{}, ErrCheckIntegrity
+		}
 		for _, files := range [][]InputFile{request.Files, request.WorkSeeds} {
 			for _, file := range files {
 				local, localErr := filepath.Localize(file.Path)
@@ -474,13 +513,19 @@ func (e *Executor) Run(ctx context.Context, request Request) (Receipt, error) {
 		return Receipt{}, err
 	}
 	r.fence = runFence{Format: 1, RootID: e.rootID.String(), RunID: runID.String(), ProfileName: "dwarf-harness-" + runID.String(), State: "unconfirmed"}
-	if request.command != nil {
+	if e.check || request.command != nil {
 		session, err := currentSession()
-		if err != nil || request.command.id != e.rootID {
+		if err != nil || request.command != nil && request.command.id != e.rootID {
 			e.mu.Unlock()
 			return Receipt{}, errors.Join(ErrInvalid, err)
 		}
-		r.fence.Format, r.fence.Session, r.fence.JobName = 2, &session, commandJobName(e.rootID.String())
+		r.fence.Session = &session
+		if e.check {
+			r.fence.Format, r.fence.JobName = 3, checkJobName(e.rootID.String())
+			r.receipt.WorkIntegrity = "unavailable"
+		} else {
+			r.fence.Format, r.fence.JobName = 2, commandJobName(e.rootID.String())
+		}
 		// Reserve the name before persisting a fence that could authorize
 		// recovery to terminate it. Never adopt a pre-existing Job.
 		r.job, err = createJob(request.Limits, e.owner, r.fence.JobName)
@@ -489,6 +534,7 @@ func (e *Executor) Run(ctx context.Context, request Request) (Receipt, error) {
 			return Receipt{}, err
 		}
 	}
+	e.checkUsed = e.check
 	e.active = r
 	e.mu.Unlock()
 	r.request.Args = append([]string(nil), request.Args...)
@@ -634,6 +680,13 @@ func (r *nativeRun) setup() error {
 	if r.check(nil) {
 		return nil
 	}
+	if r.executor.check {
+		port, err := checkJobPort(r.job)
+		if err != nil {
+			return err
+		}
+		r.port = port
+	}
 	sid, err := createProfile(r.fence.ProfileName)
 	if err != nil {
 		return err
@@ -670,7 +723,7 @@ func (r *nativeRun) setup() error {
 		return err
 	}
 	workRights := "FA"
-	if r.request.command == nil {
+	if r.fence.JobName == "" {
 		if err := stageFiles(r.ctx, work, r.request.WorkSeeds); err != nil {
 			return err
 		}
@@ -688,20 +741,26 @@ func (r *nativeRun) setup() error {
 	if err := lowerLabel(workBinding.Handle); err != nil {
 		return err
 	}
-	if r.request.command != nil {
+	stageCtx := r.ctx
+	if r.fence.JobName != "" {
 		// Inherit the DACL and low label at creation. Setting them on a
 		// populated tree makes Windows walk every seed twice before launch.
-		stageCtx, cancel := context.WithDeadline(r.ctx, r.wallEnd)
-		err := stageFiles(stageCtx, work, r.request.WorkSeeds)
-		cancel()
-		if err != nil {
+		ctx, cancel := context.WithDeadline(r.ctx, r.wallEnd)
+		defer cancel()
+		if err := stageFiles(ctx, work, r.request.WorkSeeds); err != nil {
 			return err
+		}
+		if r.executor.check {
+			stageCtx = ctx
+			if err := r.protectWork(stageCtx); err != nil {
+				return errors.Join(ErrCheckIntegrity, err)
+			}
 		}
 	}
 	if err := lowerLabel(r.profile.Handle); err != nil {
 		return err
 	}
-	pins, err := stageInput(r.ctx, input, r.executor.owner, sid.String(), r.request.Files)
+	pins, err := stageInput(stageCtx, input, r.executor.owner, sid.String(), r.request.Files)
 	if err != nil {
 		return err
 	}
@@ -711,12 +770,12 @@ func (r *nativeRun) setup() error {
 		return err
 	}
 	r.pins = append(r.pins, directory.Handle)
-	if r.request.command == nil {
+	if r.job == 0 {
 		r.job, err = createJob(r.request.Limits, "", "")
 		if err != nil {
 			return err
 		}
-	} else {
+	} else if r.request.command != nil {
 		image, err := r.request.command.pinImage()
 		if err != nil {
 			return err
@@ -757,7 +816,7 @@ func (r *nativeRun) setup() error {
 	if err := processInJob(r.pi.Process, r.job); err != nil {
 		return err
 	}
-	if err := verifyJob(r.job, r.request.Limits, r.request.command != nil); err != nil {
+	if err := verifyJob(r.job, r.request.Limits, r.fence.JobName != ""); err != nil {
 		return err
 	}
 	r.observe("suspended_verified")
@@ -914,6 +973,9 @@ func (r *nativeRun) finish() {
 			if r.request.command != nil && usage.User100ns >= uint64(r.request.Limits.UserCPU/(100*time.Nanosecond)) {
 				r.check(windows.ERROR_NOT_ENOUGH_QUOTA)
 			}
+			if r.executor.check && usage.User100ns >= uint64(r.request.Limits.UserCPU/(100*time.Nanosecond)) {
+				r.receipt.CheckLimit = "cpu"
+			}
 		}
 	}
 	if r.pi.Thread != 0 {
@@ -923,6 +985,9 @@ func (r *nativeRun) finish() {
 	if r.pi.Process != 0 {
 		r.check(closeOwnedHandle("CloseHandle.process", r.pi.Process))
 		r.pi.Process = 0
+	}
+	if r.executor.check {
+		r.finishCheck()
 	}
 	for _, h := range r.pins {
 		r.check(closeOwnedHandle("CloseHandle.input", h))
@@ -1008,7 +1073,13 @@ func (r *nativeRun) finish() {
 	} else if r.created {
 		r.receipt.Outcome = Exited
 		if r.receipt.ExitCodeKnown && r.receipt.ExitCode != 0 {
-			r.err = errors.Join(r.err, ErrProcessExit)
+			if r.executor.check && r.err == nil {
+				// The caller must distinguish the expected canary exit
+				// from one component of a joined failure.
+				r.err = ErrProcessExit
+			} else {
+				r.err = errors.Join(r.err, ErrProcessExit)
+			}
 		}
 	}
 	if r.created && r.cause == NotStarted && r.receipt.OutputState != CompleteSealed && r.err == nil {
@@ -1051,10 +1122,18 @@ func (e *Executor) cleanup(ctx context.Context, f runFence) error {
 			return errors.Join(ErrCleanupPending, err)
 		}
 	}
-	if f.ProfileCreated {
-		profile, err := openDirectory(f.ProfilePath, true)
+	profilePath := f.ProfilePath
+	if e.check && f.ProfileCreated {
+		profilePath, err = checkProfilePath(f)
+		if err != nil {
+			_ = windows.CloseHandle(binding.Handle)
+			return errors.Join(ErrCleanupPending, err)
+		}
+	}
+	if f.ProfileCreated && profilePath != "" {
+		profile, err := openDirectory(profilePath, !e.check)
 		if err == nil {
-			if profile.Volume != f.ProfileVolume || profile.ID != f.ProfileFileID {
+			if profile.Volume != f.ProfileVolume || profile.ID != f.ProfileFileID || e.check && profile.Path != f.ProfilePath {
 				_ = windows.CloseHandle(profile.Handle)
 				_ = windows.CloseHandle(binding.Handle)
 				return ErrCleanupPending
@@ -1066,7 +1145,7 @@ func (e *Executor) cleanup(ctx context.Context, f runFence) error {
 			if err == nil && profile.Reparse {
 				err = unlink(ctx, profile.Path)
 			}
-		} else if errors.Is(err, os.ErrNotExist) {
+		} else if !e.check && errors.Is(err, os.ErrNotExist) {
 			err = nil
 		}
 		if err != nil {
@@ -1085,6 +1164,15 @@ func (e *Executor) cleanup(ctx context.Context, f runFence) error {
 			_ = windows.CloseHandle(binding.Handle)
 			return errors.Join(ErrCleanupPending, err)
 		}
+	}
+	if e.check {
+		// Keep the authoritative proof across any crash before the caller's
+		// durable reconciliation. ReleaseCheck alone retires this fence.
+		err := errors.Join(commandRemnants(dir, "fence.json"), windows.CloseHandle(binding.Handle), ctx.Err())
+		if err != nil {
+			return errors.Join(ErrCleanupPending, err)
+		}
+		return nil
 	}
 	if err := unlink(ctx, filepath.Join(dir, "fence.json")); err != nil {
 		_ = windows.CloseHandle(binding.Handle)

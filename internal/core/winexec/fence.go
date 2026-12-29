@@ -35,6 +35,7 @@ type runFence struct {
 // A command root uses the command ID as its durable identity. Recovery
 // never accepts a Job name chosen independently of the locked root.
 func commandJobName(id string) string { return `Local\dwarf-harness-command-` + id }
+func checkJobName(id string) string   { return `Local\dwarf-harness-check-` + id }
 
 func canonicalID(s string) bool {
 	id, err := uuid.Parse(s)
@@ -95,7 +96,7 @@ func decodeRoot(data []byte, owner string) (rootMarker, error) {
 	allowed := map[string]bool{"format": true, "root_id": true, "owner_sid": true}
 	fields, err := strictObject(data, allowed)
 	var r rootMarker
-	if err != nil || len(fields) != 3 || string(fields["format"]) != "1" {
+	if err != nil || len(fields) != 3 || string(fields["format"]) != "1" && string(fields["format"]) != "2" {
 		return r, ErrInvalidRoot
 	}
 	if err := json.Unmarshal(data, &r); err != nil || !canonicalID(r.RootID) || r.Owner != owner {
@@ -127,6 +128,10 @@ func decodeFence(data []byte, rootID, runID string) (runFence, error) {
 		if f.Session == nil || f.JobName != commandJobName(rootID) {
 			return runFence{}, ErrQuarantined
 		}
+	case "3":
+		if f.Session == nil || f.JobName != checkJobName(rootID) {
+			return runFence{}, ErrQuarantined
+		}
 	default:
 		return runFence{}, ErrQuarantined
 	}
@@ -156,7 +161,7 @@ func decodeFence(data []byte, rootID, runID string) (runFence, error) {
 			return runFence{}, ErrQuarantined
 		}
 	case "closed":
-		named := f.Format == 2 && (f.Proof == "named_job_empty" || f.Proof == "named_job_absent")
+		named := f.Format >= 2 && (f.Proof == "named_job_empty" || f.Proof == "named_job_absent")
 		if !hasProof || !named && f.Proof != "not_created" && (f.Proof != "job_empty" || !f.ProfileCreated) {
 			return runFence{}, ErrQuarantined
 		}

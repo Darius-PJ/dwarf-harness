@@ -216,7 +216,7 @@ func (c Command) open(ctx context.Context) (*Executor, error) {
 	if err := os.Mkdir(parent, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return nil, err
 	}
-	return openExecutor(ctx, filepath.Join(parent, c.id.String()), nil, &c.id)
+	return openExecutor(ctx, filepath.Join(parent, c.id.String()), nil, &namedSlot{id: c.id})
 }
 
 // Run creates a fresh one-command slot. Like Executor.Run it neither retries
@@ -286,7 +286,7 @@ func RecoverCommand(ctx context.Context, colony string, id uuid.UUID) (Recovery,
 		result.State, result.ResourcesReusable = Closed, true
 		return result, nil
 	}
-	e, err := openExecutor(ctx, root, &id, &id)
+	e, err := openExecutor(ctx, root, &id, &namedSlot{id: id})
 	if err != nil {
 		if errors.Is(err, ErrCleanupPending) && !errors.Is(err, ErrQuarantined) {
 			result.State = Closed
@@ -301,9 +301,9 @@ func RecoverCommand(ctx context.Context, colony string, id uuid.UUID) (Recovery,
 	return result, err
 }
 
-// Called only under the executor-root lock, after decoding a format-2 fence
-// against the expected command identity. Local names are session-relative.
-func confirmCommand(ctx context.Context, path string, f *runFence) error {
+// Called only under the executor-root lock after checking the named fence
+// against the expected slot identity. Local names are session-relative.
+func confirmNamedJob(ctx context.Context, path string, f *runFence) error {
 	session, err := currentSession()
 	if err != nil || f.Session == nil || *f.Session != session {
 		return errors.Join(ErrQuarantined, err)
@@ -351,6 +351,10 @@ func endCommandJob(ctx context.Context, job windows.Handle) error {
 // component relative to an already checked directory, without backup intent,
 // delete sharing, link traversal, cloud recall or a path-based second open.
 func copyChild(parent windows.Handle, name string) (*os.File, windows.ByHandleFileInformation, error) {
+	return openChild(parent, name, 0)
+}
+
+func openChild(parent windows.Handle, name string, extraAccess uint32) (*os.File, windows.ByHandleFileInformation, error) {
 	var info windows.ByHandleFileInformation
 	n, err := windows.NewNTUnicodeString(name)
 	if err != nil || name == "" || name == "." || name == ".." || strings.ContainsAny(name, `\/:`) {
@@ -360,7 +364,7 @@ func copyChild(parent windows.Handle, name string) (*os.File, windows.ByHandleFi
 	oa.Length = uint32(unsafe.Sizeof(oa))
 	var h windows.Handle
 	var status windows.IO_STATUS_BLOCK
-	err = windows.NtCreateFile(&h, windows.FILE_READ_ATTRIBUTES|windows.FILE_READ_DATA|windows.SYNCHRONIZE, &oa, &status, nil, 0,
+	err = windows.NtCreateFile(&h, windows.FILE_READ_ATTRIBUTES|windows.FILE_READ_DATA|windows.SYNCHRONIZE|extraAccess, &oa, &status, nil, 0,
 		windows.FILE_SHARE_READ, windows.FILE_OPEN, windows.FILE_OPEN_REPARSE_POINT|windows.FILE_OPEN_NO_RECALL|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)
 	if err != nil {
 		return nil, info, err

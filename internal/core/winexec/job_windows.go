@@ -1,6 +1,7 @@
 package winexec
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -112,6 +113,58 @@ func verifyJob(job windows.Handle, l Limits, command bool) error {
 	}
 	return nil
 }
+
+// Like gitprocess, associate while inactive and drain only after Job zero.
+// These messages are best effort; none is a substitute for accounting.
+func checkJobPort(job windows.Handle) (windows.Handle, error) {
+	port, err := windows.CreateIoCompletionPort(windows.InvalidHandle, 0, 0, 1)
+	if err != nil {
+		return 0, nativeError("CreateIoCompletionPort", err)
+	}
+	info := struct {
+		Key  uintptr
+		Port windows.Handle
+	}{1, port}
+	if err := setJob(job, windows.JobObjectAssociateCompletionPortInformation, unsafe.Pointer(&info), unsafe.Sizeof(info)); err != nil {
+		return 0, errors.Join(err, closeOwnedHandle("CloseHandle.port", port))
+	}
+	return port, nil
+}
+
+var checkCompletion = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetQueuedCompletionStatus")
+
+func (r *nativeRun) drainCheckPort(deadline time.Time) error {
+	// The OVERLAPPED value here is a PID, not a Go pointer.
+	var message uint32
+	var key, pid uintptr
+	var pin runtime.Pinner
+	pin.Pin(&message)
+	pin.Pin(&key)
+	pin.Pin(&pid)
+	defer pin.Unpin()
+	for time.Now().Before(deadline) {
+		ok, _, err := checkCompletion.Call(uintptr(r.port), uintptr(unsafe.Pointer(&message)), uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&pid)), 0)
+		if ok == 0 {
+			if err == windows.WAIT_TIMEOUT {
+				return nil
+			}
+			return nativeError("GetQueuedCompletionStatus", err)
+		}
+		if key != 1 {
+			return ErrUnsupported
+		}
+		switch message {
+		case 1: // JOB_OBJECT_MSG_END_OF_JOB_TIME
+			r.receipt.CheckLimit = "cpu"
+		case 3: // JOB_OBJECT_MSG_ACTIVE_PROCESS_LIMIT
+			r.receipt.CheckLimit = "processes"
+		case 10: // JOB_OBJECT_MSG_JOB_MEMORY_LIMIT
+			r.receipt.CheckLimit = "memory"
+		}
+	}
+	return context.DeadlineExceeded
+}
+
 func jobAccounting(job windows.Handle) (jobBasicAccounting, error) {
 	var a jobBasicAccounting
 	err := queryJob(job, windows.JobObjectBasicAccountingInformation, unsafe.Pointer(&a), unsafe.Sizeof(a))

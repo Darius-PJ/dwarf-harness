@@ -31,6 +31,25 @@
 // it carries neither bytes nor a source and is forbidden in the sealed tree.
 // Executor.Run never returns work or profile files.
 //
+// OpenCheck checks colony storage before claiming one fresh v<UUID>/n.
+// Run still uses the staged executable, not command resolution or collection.
+// Its distinct named Job has the command UI restrictions. Limit notices are
+// best effort, not accounting or closure proof. Protected work seeds retain
+// read handles on files and containing names from before child creation
+// through Job-zero and joined I/O. Only those names are rechecked under the
+// stop deadline. Observations refer to original seed ordinals. Other work
+// stays writable and is discarded. This does not authenticate test events.
+// For checks only, a lone ErrProcessExit identifies a natural nonzero exit;
+// the caller must still verify resume, closure, output, integrity and cleanup.
+//
+// Close releases the root lock, not the closed check fence. Under Core's
+// exclusive authority RecoverCheck can confirm the recorded session-local
+// Job like RecoverCommand, preserving the actual proof for another restart.
+// An unbound profile is reported, never adopted. RestartRequired means the
+// current host still holds pins and cannot release the slot. ReleaseCheck
+// retires the proof only after Core has durably reconciled that specific run.
+// Neither operation needs permission to start a new check.
+//
 // PrepareCommand instead checks colony storage permissions and resolves the
 // installed executable under Windows or Program Files. Command.Run starts it
 // in place, with a filtered system PATH, private home and temporary directories,
