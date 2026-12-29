@@ -22,13 +22,13 @@ import (
 )
 
 // PromotionTerminalFixture finishes all colony construction before a helper
-// host owns it. Its remaining methods only observe or serve the check's pipe.
+// host owns it. Its remaining methods only observe or serve the check's barrier.
 type PromotionTerminalFixture struct {
 	Host        TerminalHostFixture
 	WorkspaceID uuid.UUID
 	CommonDir   string
 	SubjectPath string // first context's working copy, read by TestRequired
-	barrier     *promotionPipeBarrier
+	barrier     *promotionWorkBarrier
 }
 
 func promotionTerminalSetting(s LoopContextSettings) terminal.ContextSettings {
@@ -126,7 +126,7 @@ func promotionHostFixture(t *testing.T, f *validationFixture, settings ...LoopCo
 
 func (f PromotionTerminalFixture) NextCheck(t *testing.T) func(string) {
 	t.Helper()
-	f.barrier.start(t)
+	f.barrier.start(t, f.Host.Root)
 	ctx, cancel := context.WithTimeout(t.Context(), promotionBarrierTimeout)
 	defer cancel()
 	select {
@@ -139,7 +139,7 @@ func (f PromotionTerminalFixture) NextCheck(t *testing.T) func(string) {
 		t.Cleanup(func() { release("test ended") })
 		return release
 	case <-ctx.Done():
-		t.Fatalf("terminal promotion check barrier: %v; %s", ctx.Err(), f.barrier.snapshot())
+		t.Fatalf("terminal promotion check barrier: %v", ctx.Err())
 	}
 	return nil
 }

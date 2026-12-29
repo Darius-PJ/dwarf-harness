@@ -78,9 +78,22 @@ type MidTurnPaths struct {
 	Native     string
 }
 
-// MidTurnLayout derives paths without inspecting or creating any directory.
-func MidTurnLayout(captureRoot string, executionID uuid.UUID) MidTurnPaths {
-	attempt := filepath.Join(captureRoot, "a"+executionID.String()[28:])
+// CheckLayout uses the entire queued UUID, under RunsRoot for a landing or
+// inside the recorded capture for mid-turn work.
+func CheckLayout(parent string, id uuid.UUID) MidTurnPaths {
+	return checkPaths(filepath.Join(parent, "v"+id.String()))
+}
+
+// MidTurnLayout reads both generations without probing the filesystem.
+// Historical executors allocated a separate random root identity.
+func MidTurnLayout(captureRoot string, executionID, rootID uuid.UUID) MidTurnPaths {
+	if rootID == executionID {
+		return CheckLayout(captureRoot, executionID)
+	}
+	return checkPaths(filepath.Join(captureRoot, "a"+executionID.String()[28:]))
+}
+
+func checkPaths(attempt string) MidTurnPaths {
 	host := filepath.Join(attempt, "h")
 	return MidTurnPaths{
 		Attempt: attempt,
@@ -105,7 +118,10 @@ func (r Result) MidTurn() (MidTurnFacts, bool) {
 // the host; Python runs wholly in the sandbox with a private interpreter copy.
 // It records nothing and grants nothing.
 func (r *Runner) RunMidTurn(ctx context.Context, a MidTurnAttempt, n MidTurnNotices) (Result, error) {
-	return r.runMidTurn(ctx, a, n)
+	q := ledger.ValidationAttemptQueued{ValidationID: a.ValidationID, AttemptID: a.AttemptID, RunID: a.RunID,
+		CheckSHA256: a.CheckSHA256, EnvironmentSHA256: a.EnvironmentSHA256, InventorySHA256: a.InventorySHA256,
+		RunnerSHA256: a.RunnerSHA256, AdapterSHA256: a.AdapterSHA256, BindingSHA256: a.RunnerSHA256}
+	return r.runCheck(ctx, Attempt{Queued: q, Check: a.Check, Environment: a.Environment, DependencyRoot: a.DependencyRoot}, &a, n)
 }
 
 // MidTurnRecovery states containment only. It never invents an adapter outcome.

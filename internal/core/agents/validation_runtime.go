@@ -43,14 +43,14 @@ func (s *Service) AttachValidations(ctx context.Context, options ValidationOptio
 		if !ok {
 			return ErrInvalid
 		}
-		engine, err := validation.New(validation.Config{Workspace: options.Workspace, Store: store, RunsRoot: r.runsRoot, SeedRoot: options.SeedRoot, Capacity: r.profile})
+		engine, err := validation.New(validation.Config{ColonyRoot: s.colony, Workspace: options.Workspace, Store: store, RunsRoot: r.runsRoot, SeedRoot: options.SeedRoot, Capacity: r.profile})
 		// New is inert. Detect unsupported platforms before creating any
 		// validation directory; a supported runner needs its root to exist.
 		if errors.Is(err, validation.ErrInvalid) {
 			if err := os.MkdirAll(r.runsRoot, 0700); err != nil {
 				return &ValidationRefusal{Operation: "validation.attach", Class: "unavailable", Reason: "runner_unavailable", Name: "validation_capacity"}
 			}
-			engine, err = validation.New(validation.Config{Workspace: options.Workspace, Store: store, RunsRoot: r.runsRoot, SeedRoot: options.SeedRoot, Capacity: r.profile})
+			engine, err = validation.New(validation.Config{ColonyRoot: s.colony, Workspace: options.Workspace, Store: store, RunsRoot: r.runsRoot, SeedRoot: options.SeedRoot, Capacity: r.profile})
 		}
 		if err != nil && !errors.Is(err, validation.ErrUnsupported) {
 			return &ValidationRefusal{Operation: "validation.attach", Class: "unavailable", Reason: "runner_unavailable", Name: "validation_capacity"}
@@ -59,11 +59,36 @@ func (s *Service) AttachValidations(ctx context.Context, options ValidationOptio
 	}
 	r.environmentNames = make(map[ledger.Digest]string)
 	s.mu.Lock()
+	// StartPromotions can resume a pending landing before the first window.
+	// Only a new request, not a grant or a successful result, upgrades the colony.
+	legacy := s.p.validation.firstSandboxTrigger == ""
+	if legacy && r.engine != nil {
+		for _, request := range s.p.promotions {
+			if request.receipt != nil && request.endedSequence == 0 {
+				r.startupLanding = true
+				break
+			}
+		}
+	}
 	policies := map[ledger.Digest]bool{}
 	for _, definition := range s.p.validation.definitions {
 		policies[definition.EnvironmentPolicyHash] = true
 	}
 	s.mu.Unlock()
+	if legacy && r.engine != nil {
+		if active, err := r.workspace.ActivePolicy(ctx, ledger.ActorOwner); err == nil {
+			for _, policy := range active.Target.WorkspacePolicies {
+				body, err := s.store.ReadBody(ctx, policy.CheckPolicyHash)
+				if err != nil {
+					continue
+				}
+				if checks, _, err := ledger.LoadWorkspaceChecks(body); err == nil && len(checks.Hooks) != 0 {
+					r.automaticHooks = true
+					break
+				}
+			}
+		}
+	}
 	for digest := range policies {
 		raw, err := s.store.ReadBody(ctx, digest)
 		if err != nil {
@@ -446,8 +471,14 @@ func (s *Service) runValidation(ctx context.Context, runtime *validationRuntime,
 			if errors.As(runErr, &busy) {
 				finish.Reason = busy.Reason
 			}
-			if errors.Is(runErr, ledger.ErrTooLarge) {
+			if errors.Is(runErr, ledger.ErrTooLarge) && finish.Reason != "output_truncated" && finish.Reason != "checks_staging_capacity" {
 				finish.Reason = "capacity_exceeded"
+			}
+		}
+		if finish.Outcome == "passed" {
+			inputs, ok := result.Inputs()
+			if runErr != nil || !ok || !workspace.ValidValidationFinish(plan.request, q, &inputs.Started, finish, &plan.checks[i]) {
+				finish.Outcome, finish.Reason = "incomplete", "evidence_unavailable"
 			}
 		}
 		bodyErr := error(nil)

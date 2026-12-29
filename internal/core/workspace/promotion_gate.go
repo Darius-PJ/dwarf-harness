@@ -124,7 +124,7 @@ func (s *Service) readPromotionProof(ctx context.Context, validationID uuid.UUID
 				var p ledger.ValidationAttemptFinished
 				p, err = ledger.DecodeValidationAttemptFinished(record.Payload)
 				index, exists := indices[p.AttemptID]
-				if !exists || proof.attempts[index].finished != nil || proof.attempts[index].queued.RunID != p.RunID {
+				if !exists || proof.attempts[index].finished != nil || !ValidValidationFinish(proof.request, proof.attempts[index].queued, proof.attempts[index].started, p, nil) {
 					proof.invalid = true
 				} else {
 					proof.attempts[index].finished = &p
@@ -157,9 +157,57 @@ func (s *Service) readPromotionProof(ctx context.Context, validationID uuid.UUID
 	}
 }
 
-// promotionChecks reads the active ordered definitions, hashing each adapter's
-// own frozen preimage (including python-unittest), never a Go-only projection.
-func (s *Service) promotionChecks(ctx context.Context, active ActivePolicy, workspaceID uuid.UUID) ([]ledger.ValidationRequiredCheck, ledger.Digest, error) {
+// ValidValidationFinish checks the record-only joins at both replay readers.
+// For a new intent the active definition is also available. Never reread a
+// historical policy body or use a later policy to reinterpret a committed CAS.
+func ValidValidationFinish(request ledger.ValidationRequested, q ledger.ValidationAttemptQueued, start *ledger.ValidationAttemptStarted, f ledger.ValidationAttemptFinished, check *ledger.CheckSpec) bool {
+	if request.CheckExecution(f) != nil || q.ValidationID != f.ValidationID || q.AttemptID != f.AttemptID || q.RunID != f.RunID {
+		return false
+	}
+	if start == nil {
+		if f.Started || f.Canary.CanarySHA256 != (ledger.Digest{}) || f.Canary.NonceSHA256 != (ledger.Digest{}) {
+			return false
+		}
+	} else if f.Canary.CanarySHA256 != start.CanarySHA256 || f.Canary.NonceSHA256 != start.NonceSHA256 {
+		return false
+	}
+	if request.Backend == "" || f.Outcome != "passed" {
+		return true
+	}
+	if start == nil || f.Execution.Sandbox != "ran" || f.ProcessRunID == (uuid.UUID{}) || f.ProcessRunID == q.RunID || f.Reason != "required_passed" {
+		return false
+	}
+	// check() proved sorted, unique and complete; also require presence.
+	kinds := []string{"events", "integrity", "manifest", "overlay", "stderr"}
+	if f.Execution.HostBuild == "ran" {
+		kinds = append(kinds, "stdout")
+	}
+	if len(f.Artifacts) != len(kinds) {
+		return false
+	}
+	for i, artifact := range f.Artifacts {
+		if artifact.Kind != kinds[i] || (artifact.Kind == "integrity" || artifact.Kind == "overlay") && artifact.SHA256 != start.OverlaySHA256 {
+			return false
+		}
+	}
+	if check == nil {
+		return true
+	}
+	inventory, err := check.InventoryPreimage()
+	if err != nil || sha256.Sum256(inventory) != q.InventorySHA256 || (check.Adapter == "go-test-json") != (f.Execution.HostBuild == "ran") ||
+		f.Canary.TemplateSHA256 != check.Canary.TemplateSHA256 || len(f.RequiredResults) != len(check.Inventory) {
+		return false
+	}
+	for i, node := range check.Inventory {
+		if got := f.RequiredResults[i]; got.Name != node.Name || got.Package != node.Package {
+			return false
+		}
+	}
+	return true
+}
+
+// promotionChecks reads the active ordered definitions for the fresh intent.
+func (s *Service) promotionChecks(ctx context.Context, active ActivePolicy, workspaceID uuid.UUID) ([]ledger.CheckSpec, ledger.Digest, error) {
 	var hash ledger.Digest
 	for _, policy := range active.Target.WorkspacePolicies {
 		if policy.WorkspaceID == workspaceID {
@@ -174,15 +222,11 @@ func (s *Service) promotionChecks(ctx context.Context, active ActivePolicy, work
 	if err != nil || digest != hash || checks.WorkspaceID != workspaceID {
 		return nil, hash, ErrInvalid
 	}
-	var required []ledger.ValidationRequiredCheck
+	var required []ledger.CheckSpec
 	for _, id := range checks.Required {
 		for _, check := range checks.Checks {
 			if check.CheckID == id {
-				preimage, err := check.CheckPreimage()
-				if err != nil {
-					return nil, hash, err
-				}
-				required = append(required, ledger.ValidationRequiredCheck{CheckID: id, CheckSHA256: ledger.Digest(sha256.Sum256(preimage))})
+				required = append(required, check)
 			}
 		}
 	}
@@ -194,18 +238,19 @@ func (s *Service) promotionChecks(ctx context.Context, active ActivePolicy, work
 
 // verdict applies the same bound proof at completion and recovery. Recovery
 // supplies nil required: the intent already committed the active-policy check.
-func (p promotionProof) verdict(colony uuid.UUID, r requestState, subject ledger.ValidationSubject, required []ledger.ValidationRequiredCheck, policyHash ledger.Digest) (outcome, reason string) {
+func (p promotionProof) verdict(colony uuid.UUID, r requestState, subject ledger.ValidationSubject, required []ledger.CheckSpec, policyHash ledger.Digest) (outcome, reason string) {
 	unavailable := func(reason string) (string, string) { return ledger.FailedValidationUnavailable, reason }
 	request := p.request
 	if p.invalid || request.ValidationID == (uuid.UUID{}) || request.Trigger.Kind != "promotion" || request.Trigger.SourceSequence != int64(r.sequence) || request.Trigger.SourceRecordHash != subject.SourceRecordHash || request.Origin.ContextID != r.admission.ContextID || request.Subject != subject || request.IncidentID != (uuid.UUID{}) || request.IncidentVersion != 0 || len(request.ReproductionPlan) != 0 {
 		return unavailable("evidence_unavailable")
 	}
 	if required != nil {
-		if request.CheckPolicyHash != policyHash || len(request.RequiredChecks) != len(required) {
+		if request.Backend != ledger.ValidationSandboxBackend || request.CheckPolicyHash != policyHash || len(request.RequiredChecks) != len(required) {
 			return unavailable("evidence_unavailable")
 		}
 		for i, check := range required {
-			if request.RequiredChecks[i].CheckID != check.CheckID || request.RequiredChecks[i].CheckSHA256 != check.CheckSHA256 {
+			preimage, err := check.CheckPreimage()
+			if err != nil || request.RequiredChecks[i].CheckID != check.CheckID || request.RequiredChecks[i].CheckSHA256 != sha256.Sum256(preimage) {
 				return unavailable("evidence_unavailable")
 			}
 		}
@@ -242,15 +287,19 @@ func (p promotionProof) verdict(colony uuid.UUID, r requestState, subject ledger
 			return unavailable("evidence_unavailable")
 		}
 		finish := attempt.finished
+		var definition *ledger.CheckSpec
+		if required != nil {
+			definition = &required[i]
+		}
+		if !ValidValidationFinish(request, q, attempt.started, *finish, definition) {
+			return unavailable("evidence_unavailable")
+		}
 		attemptFailed := finish.Outcome == "failed" && e.Summary == "failed"
 		failed = failed || attemptFailed
 		if finish.Outcome != "passed" && finish.Outcome != "failed" && attemptReason == "" {
 			attemptReason = promotionReason(finish.Reason)
 		}
 		if finish.Outcome == "passed" {
-			if attempt.started == nil || finish.Canary.CanarySHA256 != attempt.started.CanarySHA256 || finish.Canary.NonceSHA256 != attempt.started.NonceSHA256 {
-				return unavailable("evidence_unavailable")
-			}
 			if e.Summary != "passed" || e.PassCount <= 0 || e.FailureCount != 0 {
 				nonpassing = true
 			}

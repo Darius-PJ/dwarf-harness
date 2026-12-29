@@ -228,7 +228,7 @@ func newGoFixture(t *testing.T, required, subjectTest string) goFixture {
 			t.Fatal(err)
 		}
 	}
-	runner, err := New(Config{Workspace: ws, Store: store, RunsRoot: runs, SeedRoot: processSeedRoot, Capacity: capacity})
+	runner, err := New(Config{ColonyRoot: colony, Workspace: ws, Store: store, RunsRoot: runs, SeedRoot: processSeedRoot, Capacity: capacity})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,22 +308,13 @@ func TestRequired(t *testing.T) {
 	if os.Getenv("GOFLAGS") != "" || strings.Contains(os.Getenv("PATH"), "dwarf-hostile-parent-path") {
 		t.Fatal("inherited parent")
 	}
-	if os.Getenv("PATH") != filepath.Join(os.Getenv("GOROOT"), "bin") {
-		t.Fatal("unexpected derived PATH")
-	}
 	cwd, err := os.Getwd()
-	if err != nil || os.Getenv("PWD") != cwd { t.Fatal("unexpected derived PWD") }
-	for _, entry := range os.Environ() {
-		name, _, _ := strings.Cut(entry, "=")
-		switch strings.ToUpper(name) {
-		case "CGO_ENABLED", "GOENV", "GOTOOLCHAIN", "GOFLAGS", "GOWORK",
-			"GOPROXY", "GOSUMDB", "GOVCS", "GOOS", "GOARCH", "GOMAXPROCS",
-			"GOROOT", "GOCACHE", "GOPATH", "GOMODCACHE", "GOTMPDIR",
-			"TMP", "TEMP", "USERPROFILE", "SYSTEMROOT", "PATH", "PWD":
-		default:
-			t.Fatal("unexpected suite environment variable")
-		}
+	if err != nil || !strings.EqualFold(cwd, filepath.Join(os.Getenv("DWARF_WORK"), "s")) {
+		t.Fatalf("unexpected check directory %q: %v", cwd, err)
 	}
+	data, err := os.ReadFile("subject.go")
+	if err != nil || string(data) != "package check\n" { t.Fatalf("wrong subject %q: %v", data, err) }
+	if err := os.WriteFile("scratch.txt", data, 0600); err != nil { t.Fatal(err) }
 	t.Attr("contract", "required")
 }
 func TestExcluded(t *testing.T) { t.Fatal("not inventoried") }
@@ -358,7 +349,10 @@ func TestExcluded(t *testing.T) { t.Fatal("not inventoried") }
 			if got.Outcome != row.want {
 				t.Fatalf("outcome=%s reason=%s canary=%s", got.Outcome, got.Reason, got.Canary.State)
 			}
-			if row.want == "passed" && (!got.ExitKnown || *got.ExitCode != 1 || got.Canary.State != "expected_failed" || !got.TreeClosed) {
+			if got.Execution == nil || got.Execution.HostBuild != "ran" || !row.cancel && got.Execution.Sandbox != "ran" {
+				t.Fatalf("wrong execution evidence: %+v", got.Execution)
+			}
+			if row.want == "passed" && (!got.ExitKnown || *got.ExitCode != 1 || got.Canary.State != "expected_failed" || !got.TreeClosed || got.RootPID != got.Canary.ObservedPID) {
 				t.Fatalf("pass without native/canary evidence: %+v", got)
 			}
 		})
@@ -369,7 +363,7 @@ func TestValidationRequiredSet(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, source, want, integrity string }{
 		{"replaces weakened test", "package check\nimport \"testing\"\nfunc TestRequired(t *testing.T){t.Fatal(\"pinned failure\")}\n", "failed", "verified"},
-		{"detects defining file mutation", "package check\nimport (\"testing\";\"os\")\nfunc TestRequired(t *testing.T){if err:=os.Chmod(\"required_test.go\",0600);err!=nil {t.Fatal(err)};if err:=os.WriteFile(\"required_test.go\",[]byte(\"package check\\n\"),0600);err!=nil {t.Fatal(err)}}\n", "incomplete", "changed"},
+		{"protects defining file", "package check\nimport (\"testing\";\"os\")\nfunc TestRequired(t *testing.T){if err:=os.WriteFile(\"required_test.go\",[]byte(\"package check\\n\"),0600);err==nil {t.Fatal(\"wrote pinned test\")}}\n", "passed", "verified"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

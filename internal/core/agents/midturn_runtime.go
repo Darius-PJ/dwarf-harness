@@ -202,7 +202,7 @@ func (s *Service) midTurnAttempt(runtime *validationRuntime, plan validationPlan
 		case errors.Is(err, context.Canceled):
 			finish.Outcome, finish.Reason = "incomplete", "checks_cancelled"
 		case errors.Is(err, validation.ErrNativeCapacity):
-			finish.Outcome, finish.Reason = "infra_failure", "checks_native_capacity"
+			finish.Outcome, finish.Reason = "infra_failure", "checks_staging_capacity"
 		case errors.As(err, &refusal):
 			finish.Outcome, finish.Reason = "incomplete", refusal.reason
 		}
@@ -403,7 +403,9 @@ func (s *Service) finishMidTurn(runtime *validationRuntime, plan validationPlan,
 		return err
 	}
 	id := m.request.RunID
-	if s.p.midturn[id].ending.ResourceState == "quarantined" {
+	if state := s.p.midturn[id].ending.ResourceState; state == "quarantined" || state == "cleanup_pending" {
+		runtime.recoveryPending++
+		runtime.reconciled = false
 		if live := runtime.live[id]; live != nil {
 			live.quarantined = true
 		}

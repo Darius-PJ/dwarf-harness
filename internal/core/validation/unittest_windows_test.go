@@ -153,7 +153,7 @@ func newUnittestFixture(t *testing.T, toolchain string, manifest []byte, source,
 	if err := os.Mkdir(runs, 0700); err != nil {
 		t.Fatal(err)
 	}
-	runner, err := New(Config{Workspace: ws, Store: store, RunsRoot: runs, Capacity: capacity})
+	runner, err := New(Config{ColonyRoot: colony, Workspace: ws, Store: store, RunsRoot: runs, Capacity: capacity})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +205,7 @@ func TestUnittestAdmissibility(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			f := newUnittestFixture(t, pythonFixture.root, pythonFixture.manifest, row.source, "raise RuntimeError('candidate test must be replaced')\n", row.names, 1<<24)
+			f := newUnittestFixture(t, pythonFixture.root, pythonFixture.manifest, row.source, "raise RuntimeError('candidate test must be replaced')\n", row.names, 64<<20)
 			result, err := f.runner.Run(t.Context(), f.attempt, Notices{})
 			t.Cleanup(func() {
 				if err := result.Release(); err != nil {
@@ -221,6 +221,9 @@ func TestUnittestAdmissibility(t *testing.T) {
 			}
 			if finish.Outcome != row.outcome || finish.Reason != row.reason || finish.Canary.State != row.canary || !finish.ExitKnown || finish.ExitCode == nil || *finish.ExitCode != row.exit {
 				t.Fatalf("finish: %+v", finish)
+			}
+			if finish.Execution == nil || finish.Execution.Sandbox != "ran" || finish.Execution.HostBuild != "not_run" {
+				t.Fatalf("missing Python sandbox evidence: %+v", finish.Execution)
 			}
 			if row.canary == "expected_failed" && (finish.RootPID != finish.Canary.ObservedPID || finish.RunnerSuspect) {
 				t.Fatalf("unbound canary: %+v", finish)

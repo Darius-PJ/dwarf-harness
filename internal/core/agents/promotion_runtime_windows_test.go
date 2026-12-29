@@ -56,8 +56,7 @@ func (s *promotionTestStore) SubmitAt(ctx context.Context, through uint64, comma
 
 type promotionFixture struct {
 	*validationFixture
-	ledger  *promotionTestStore
-	barrier *promotionPipeBarrier
+	ledger *promotionTestStore
 }
 
 func newPromotionFixture(t *testing.T, sources []string, configure ...func(*validationFixture)) *promotionFixture {
@@ -161,9 +160,6 @@ func (f *promotionFixture) waitContext(t *testing.T, contextID, id uuid.UUID, te
 
 func (f *promotionFixture) dump(t *testing.T) {
 	t.Helper()
-	if f.barrier != nil {
-		t.Logf("promotion pipe barriers: %s", f.barrier.snapshot())
-	}
 	if !f.service.mu.TryLock() {
 		t.Log("promotion train dump: agents mutex is busy")
 		return
@@ -208,10 +204,9 @@ type promotionCheckCall struct {
 	err    error
 }
 
-func promotionNextCheck(t *testing.T, f *promotionFixture, barrier *promotionPipeBarrier, requestID uuid.UUID) promotionCheckCall {
+func promotionNextCheck(t *testing.T, f *promotionFixture, barrier *promotionWorkBarrier, requestID uuid.UUID) promotionCheckCall {
 	t.Helper()
-	f.barrier = barrier
-	barrier.start(t)
+	barrier.start(t, f.root)
 	ctx, cancel := context.WithTimeout(t.Context(), promotionBarrierTimeout)
 	defer cancel()
 	for {
@@ -240,7 +235,7 @@ func promotionNextCheck(t *testing.T, f *promotionFixture, barrier *promotionPip
 		select {
 		case call := <-barrier.calls:
 			if call.err != nil {
-				t.Fatalf("promotion named-pipe check barrier: %v", call.err)
+				t.Fatalf("promotion check barrier: %v", call.err)
 			}
 			return call
 		case <-page.Wake:

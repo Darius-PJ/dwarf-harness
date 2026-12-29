@@ -77,18 +77,19 @@ func (r *validationRequestState) clone() *validationRequestState {
 }
 
 type validationProjection struct {
-	definitions map[uuid.UUID]ledger.ValidationCheckDefined
-	requests    map[uuid.UUID]*validationRequestState
-	evidence    map[uuid.UUID]ledger.ValidationEvidence
-	incidents   map[uuid.UUID]validationIncident
-	hooks       map[validationHookKey]bool
+	definitions         map[uuid.UUID]ledger.ValidationCheckDefined
+	requests            map[uuid.UUID]*validationRequestState
+	evidence            map[uuid.UUID]ledger.ValidationEvidence
+	incidents           map[uuid.UUID]validationIncident
+	hooks               map[validationHookKey]bool
+	firstSandboxTrigger string
 }
 
 func newValidationProjection() validationProjection {
-	return validationProjection{map[uuid.UUID]ledger.ValidationCheckDefined{}, map[uuid.UUID]*validationRequestState{}, map[uuid.UUID]ledger.ValidationEvidence{}, map[uuid.UUID]validationIncident{}, map[validationHookKey]bool{}}
+	return validationProjection{map[uuid.UUID]ledger.ValidationCheckDefined{}, map[uuid.UUID]*validationRequestState{}, map[uuid.UUID]ledger.ValidationEvidence{}, map[uuid.UUID]validationIncident{}, map[validationHookKey]bool{}, ""}
 }
 func (p validationProjection) clone() validationProjection {
-	return validationProjection{maps.Clone(p.definitions), maps.Clone(p.requests), maps.Clone(p.evidence), maps.Clone(p.incidents), maps.Clone(p.hooks)}
+	return validationProjection{maps.Clone(p.definitions), maps.Clone(p.requests), maps.Clone(p.evidence), maps.Clone(p.incidents), maps.Clone(p.hooks), p.firstSandboxTrigger}
 }
 
 type validationGroup struct {
@@ -104,20 +105,23 @@ type validationLive struct {
 	quarantined bool
 }
 type validationRuntime struct {
-	workspace            *workspace.Service
-	engine               *validation.Runner
-	capacity             *workspace.ValidationCapacity
-	profile              workspace.CapacityProfile
-	runsRoot             string
-	live                 map[uuid.UUID]*validationLive
-	pending              map[uuid.UUID]validationPlan
-	lastWorkspace        uuid.UUID
-	stopping, reconciled bool
-	recoveryPending      int
-	environmentNames     map[ledger.Digest]string
-	failure              error
-	midTurnFailure       error
-	midTurnReconciled    bool
+	workspace                      *workspace.Service
+	engine                         *validation.Runner
+	capacity                       *workspace.ValidationCapacity
+	profile                        workspace.CapacityProfile
+	runsRoot                       string
+	live                           map[uuid.UUID]*validationLive
+	pending                        map[uuid.UUID]validationPlan
+	lastWorkspace                  uuid.UUID
+	stopping, reconciled           bool
+	recoveryPending                int
+	recovering                     bool
+	midTurnPending                 int
+	environmentNames               map[ledger.Digest]string
+	startupLanding, automaticHooks bool
+	failure                        error
+	midTurnFailure                 error
+	midTurnReconciled              bool
 }
 
 type validationPlan struct {

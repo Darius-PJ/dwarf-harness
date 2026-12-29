@@ -6,7 +6,7 @@ import (
 )
 
 const (
-	DraftVersion  = 6
+	DraftVersion  = 7
 	MaxFrameBytes = 1_048_576
 	MaxTextBytes  = 65_536
 	MaxJSONDepth  = 32
@@ -479,6 +479,7 @@ type SessionHealth struct {
 	UnlistedQuarantinedChecks int64  `json:"unlisted_quarantined_checks"`
 	CheckRecoveryPending      int64  `json:"check_recovery_pending"`
 	ChecksFault               string `json:"checks_fault"`
+	CheckUpgrade              string `json:"check_upgrade"`
 }
 type SessionListResult struct {
 	DisabledServices []ServiceConnection `json:"disabled_services,omitempty"`

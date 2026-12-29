@@ -537,8 +537,16 @@ func (s *Service) InspectionStorage(ctx context.Context) (inspection.StorageSnap
 	}
 	for id, request := range s.p.validation.requests {
 		for _, attempt := range request.attempts {
-			if owned[id] || attempt.started != nil && !attempt.closed {
-				snapshot.Runs = append(snapshot.Runs, inspection.StorageRun{Path: validationRunRoot(runtime, attempt), RunID: attempt.queued.RunID, State: request.state, Live: owned[id]})
+			if owned[id] || request.ending == nil {
+				row := inspection.StorageRun{Path: validationRunRoot(runtime, request.request, attempt), RunID: attempt.queued.RunID, State: request.state, Live: owned[id]}
+				if request.request.Backend == ledger.ValidationSandboxBackend {
+					native := inspection.StorageNative{Path: filepath.Join(row.Path, "n"), RootID: attempt.queued.RunID}
+					if f := attempt.finished; f != nil && f.Execution.Sandbox == "ran" && pendingHostStage(f) == "" {
+						native.RunID = f.ProcessRunID
+					}
+					row.Native = append(row.Native, native)
+				}
+				snapshot.Runs = append(snapshot.Runs, row)
 			}
 		}
 	}
@@ -555,7 +563,7 @@ func (s *Service) InspectionStorage(ctx context.Context) (inspection.StorageSnap
 			if attempt.start == nil || attempt.start.NativeRootID == (uuid.UUID{}) {
 				continue
 			}
-			native := inspection.StorageNative{Path: validation.MidTurnLayout(row.Path, attempt.start.ExecutionID).Native, RootID: attempt.start.NativeRootID}
+			native := inspection.StorageNative{Path: validation.MidTurnLayout(row.Path, attempt.start.ExecutionID, attempt.start.NativeRootID).Native, RootID: attempt.start.NativeRootID}
 			if attempt.finish != nil {
 				native.RunID = attempt.finish.NativeRunID
 			}

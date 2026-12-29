@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,14 +16,13 @@ import (
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
-	"github.com/Darius-PJ/dwarf-harness/internal/core/gitprocess"
 )
 
 func New(c Config) (*Runner, error) {
 	if !supported() {
 		return nil, ErrUnsupported
 	}
-	if c.Workspace == nil || c.Store == nil || c.Capacity.MaxFiles < 1 || c.Capacity.Validation == nil || c.Capacity.Validation.Validate() != nil || !filepath.IsAbs(c.RunsRoot) {
+	if c.Workspace == nil || c.Store == nil || c.Capacity.MaxFiles < 1 || c.Capacity.Validation == nil || c.Capacity.Validation.Validate() != nil || !filepath.IsAbs(c.RunsRoot) || !filepath.IsAbs(c.ColonyRoot) {
 		return nil, ErrInvalid
 	}
 	info, err := os.Lstat(c.RunsRoot)
@@ -49,19 +47,12 @@ func New(c Config) (*Runner, error) {
 			return nil, err
 		}
 	}
-	return &Runner{workspace: c.Workspace, store: c.Store, runsRoot: root, seedRoot: seedRoot, maxFiles: c.Capacity.MaxFiles, limits: c.Capacity.Validation.PerJob}, nil
+	return &Runner{colonyRoot: c.ColonyRoot, workspace: c.Workspace, store: c.Store, runsRoot: root, seedRoot: seedRoot, maxFiles: c.Capacity.MaxFiles, limits: c.Capacity.Validation.PerJob}, nil
 }
 
 func validID(id uuid.UUID) bool { return id[6]>>4 == 7 && id[8]&0xc0 == 0x80 }
 
-func (r *Runner) preflight(a Attempt) error {
-	if r == nil || a.Queued.Subject != a.Subject.Descriptor() {
-		return ErrInvalid
-	}
-	return r.preflightPins(a.Queued, a.Check, a.Environment)
-}
-
-func (r *Runner) preflightPins(q ledger.ValidationAttemptQueued, c ledger.CheckSpec, e ledger.EnvironmentSpec) error {
+func (r *Runner) preflightPins(ctx context.Context, q ledger.ValidationAttemptQueued, c ledger.CheckSpec, e ledger.EnvironmentSpec) error {
 	adapter, err := AdapterDigest(q.RunnerSHA256, c.Adapter, c.AdapterVersion)
 	if err != nil {
 		return err
@@ -94,201 +85,205 @@ func (r *Runner) preflightPins(q ledger.ValidationAttemptQueued, c ledger.CheckS
 	if err != nil {
 		return err
 	}
-	sum, _, err := fileDigest(context.Background(), program, 1<<63-1)
+	sum, _, err := fileDigest(ctx, program, 1<<63-1)
 	if err != nil || sum != q.RunnerSHA256 {
 		return ErrInvalid
 	}
 	return nil
 }
 
-// Run completes one attempt synchronously. It neither appends records nor
-// retries checks. Cancellation is joined by the attempt's native Owner.
+// Run exports the bound workspace subject. It never executes a test on the host.
 func (r *Runner) Run(ctx context.Context, a Attempt, n Notices) (Result, error) {
+	notices := MidTurnNotices{Started: n.Started}
+	if n.Prepared != nil {
+		notices.Prepared = func(ctx context.Context, in MidTurnInputs) error {
+			return n.Prepared(ctx, in.Inputs)
+		}
+	}
+	return r.runCheck(ctx, a, nil, notices)
+}
+
+// checkWork owns the private copy. Neither caller can supply a launch path.
+type checkWork struct {
+	a                      Attempt
+	paths                  MidTurnPaths
+	host, subject, pattern string
+	files                  []ledger.ValidationFile
+	template               []byte
+	prepared               preparedAttempt
+	wall, grace            time.Duration
+	binding                MidTurnBinding
+	facts                  MidTurnFacts
+	s                      *resultState
+}
+
+func (r *Runner) runCheck(ctx context.Context, a Attempt, mid *MidTurnAttempt, notices MidTurnNotices) (Result, error) {
 	if !supported() {
 		return Result{}, ErrUnsupported
 	}
 	q := a.Queued
-	s := &resultState{safe: true, bodies: map[ledger.Digest][]byte{}, finish: ledger.ValidationAttemptFinished{
-		ValidationID: q.ValidationID, AttemptID: q.AttemptID, RunID: q.RunID, Outcome: "infra_failure", Reason: "environment_unavailable", ClosureProof: "not_started", Canary: ledger.ValidationCanaryResult{State: "not_run", TemplateSHA256: a.Check.Canary.TemplateSHA256}, RequiredResults: []ledger.ValidationRequiredResult{}, Artifacts: []ledger.ValidationArtifact{}, InputIntegrity: "unavailable",
-	}}
+	s := &resultState{safe: true, bodies: map[ledger.Digest][]byte{}}
+	s.finish = ledger.ValidationAttemptFinished{ValidationID: q.ValidationID, AttemptID: q.AttemptID, RunID: q.RunID,
+		Outcome: "infra_failure", Reason: "environment_unavailable", ClosureProof: "not_started", InputIntegrity: "unavailable",
+		Canary: ledger.ValidationCanaryResult{State: "not_run", TemplateSHA256: a.Check.Canary.TemplateSHA256}, RequiredResults: []ledger.ValidationRequiredResult{}, Artifacts: []ledger.ValidationArtifact{}}
 	result := Result{state: s}
-	if ctx == nil {
+	w := checkWork{a: a, s: s, grace: 5 * time.Second, facts: MidTurnFacts{State: "not_started"}}
+	if mid == nil {
+		s.finish.Execution = &ledger.ValidationExecution{Sandbox: "not_run", HostBuild: "not_run"}
+	} else {
+		s.midturn = &w.facts
+		began := time.Now()
+		defer func() { w.facts.Elapsed = time.Since(began) }()
+	}
+	if ctx == nil || r == nil || a.Check.WallMS <= 0 || a.Check.WallMS > int64((1<<63-1)/time.Millisecond) {
 		return result, ErrInvalid
 	}
-	if err := r.preflight(a); err != nil {
+	parent := r.runsRoot
+	w.wall = time.Duration(a.Check.WallMS) * time.Millisecond
+	if mid != nil {
+		if mid.Captured == nil || mid.Bind == nil || mid.StopGrace <= 0 || mid.StopGrace%time.Millisecond != 0 || mid.Deadline.IsZero() {
+			return result, ErrInvalid
+		}
+		parent = filepath.Dir(mid.Captured.Directory())
+		rel, err := filepath.Rel(r.runsRoot, parent)
+		if err != nil || rel == "." || !filepath.IsLocal(rel) || strings.ContainsAny(rel, `/\`) {
+			return result, ErrInvalid
+		}
+		w.grace = mid.StopGrace
+		deadline := mid.Deadline.Add(-w.grace)
+		w.wall = min(w.wall, time.Until(deadline).Truncate(time.Millisecond))
+		if w.wall <= 0 {
+			return result, context.DeadlineExceeded
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	} else if q.Subject != a.Subject.Descriptor() {
+		return result, ErrInvalid
+	}
+	if err := r.preflightPins(ctx, q, a.Check, a.Environment); err != nil {
 		return result, err
 	}
-	var args []string
+	units := a.Environment.ValidationCPUUnits()
+	if units <= 0 || int64(w.wall) > (1<<63-1)/units || units > (1<<63-1)/100 {
+		return result, ErrInvalid
+	}
 	var err error
-	switch a.Check.Adapter {
-	case "go-test-json":
-		args, err = goArguments(a.Check)
-	case "python-unittest":
-		if a.Check.WallMS > int64((1<<63-1)/time.Millisecond) {
-			err = ledger.ErrUnsupportedValidation
+	if a.Check.Adapter == "go-test-json" {
+		w.pattern, err = goTestPattern(a.Check)
+		if err != nil {
+			return result, errors.Join(ErrAdapterUnsupported, err)
 		}
 	}
+	expected, err := CanaryTemplate(a.Check.Adapter, a.Check.AdapterVersion)
 	if err != nil {
 		return result, err
 	}
-	expectedTemplate, err := CanaryTemplate(a.Check.Adapter, a.Check.AdapterVersion)
-	if err != nil {
-		return result, err
-	}
-	template, err := r.store.ReadBody(ctx, a.Check.Canary.TemplateSHA256)
-	if err != nil || !bytes.Equal(template, expectedTemplate) || sha256.Sum256(template) != a.Check.Canary.TemplateSHA256 {
-		if a.Check.Adapter == "python-unittest" {
-			s.finish.Reason = "definition_unavailable"
-		}
-		return result, fmt.Errorf("validation: %s", s.finish.Reason)
+	w.template, err = r.store.ReadBody(ctx, a.Check.Canary.TemplateSHA256)
+	if err != nil || !bytes.Equal(w.template, expected) || sha256.Sum256(w.template) != a.Check.Canary.TemplateSHA256 {
+		s.finish.Reason = "definition_unavailable"
+		return result, errors.Join(ErrInvalid, err)
 	}
 	verified, err := r.verifyEnvironment(ctx, a.Environment, a.DependencyRoot)
 	if err != nil {
-		return result, fmt.Errorf("validation: environment_unavailable: %w", err)
+		return result, err
 	}
 	if err := ctx.Err(); err != nil {
 		s.finish.Outcome, s.finish.Reason = "incomplete", "cancelled"
 		return result, err
 	}
-	id := q.RunID.String()
-	root := filepath.Join(r.runsRoot, id[len(id)-8:])
-	if err := os.Mkdir(root, 0700); err != nil {
+	w.paths = CheckLayout(parent, q.RunID)
+	if err := os.Mkdir(w.paths.Attempt, 0700); err != nil {
 		return result, err
 	}
-	s.root = root
-	s.rootInfo, err = os.Lstat(root)
+	s.root = w.paths.Attempt
+	s.rootInfo, err = os.Lstat(s.root)
 	if err != nil {
 		s.safe = false
 		return result, err
 	}
-	export, err := r.workspace.ExportValidationSubject(ctx, a.Subject, root, r.limits.MaterializedBytes)
-	if err != nil {
-		s.finish.Reason = "subject_unavailable"
+	w.host = filepath.Dir(w.paths.HostOwners[0])
+	if err := os.Mkdir(w.host, 0700); err != nil {
 		return result, err
 	}
-	prepared, err := r.prepareAttempt(ctx, root, export.Directory(), a, verified, args, false)
-	if err != nil {
-		s.preparationFailed(prepared, err, a.Check.OutputBytes)
-		return result, err
-	}
-	args = prepared.args
-	canary, binding, nonceHash := prepared.canary, prepared.binding, prepared.nonceHash
-	pins, overlay, env := prepared.pins, prepared.overlay, prepared.env
-	integrity, manifest, metadata := prepared.integrity, prepared.manifest, prepared.metadata
-	s.finish.InputIntegrity = integrity
-	if a.Environment.Python == nil {
-		seed, err := r.seedGoCache(ctx, root, "", 0, a)
-		if !seed.closed {
-			s.safe = false
-			s.finish.Outcome, s.finish.Reason = "incomplete", "recovery_pending"
+	s.finish.Reason = "subject_unavailable"
+	var manifest []byte
+	if mid == nil {
+		export, err := r.workspace.ExportValidationSubject(ctx, a.Subject, w.host, r.limits.MaterializedBytes)
+		if err != nil {
+			return result, err
 		}
-		if err != nil || !seed.closed {
+		w.subject, manifest = export.Directory(), export.Manifest()
+	} else {
+		w.subject = filepath.Join(w.host, "s")
+		if err := os.Mkdir(w.subject, 0700); err != nil {
+			return result, err
+		}
+		manifest = mid.Captured.MaterializedManifest()
+		if sha256.Sum256(manifest) != mid.Captured.MaterializedManifestSHA256() {
+			return result, ErrInvalid
+		}
+	}
+	digest, err := ledger.LoadFileManifest(bytes.NewReader(manifest), int64(r.maxFiles), func(file ledger.ValidationFile) error {
+		w.files = append(w.files, file)
+		return nil
+	})
+	if err != nil || digest != sha256.Sum256(manifest) {
+		return result, errors.Join(err, ErrInvalid)
+	}
+	if mid != nil {
+		if err := r.copyCaptured(ctx, *mid, w.subject, w.files); err != nil {
 			return result, err
 		}
 	}
-	owner, _, err := gitprocess.Open(ctx, filepath.Join(root, "processes"), gitprocess.Options{RequireTree: true, MaxConcurrent: 1, MaxDescendants: int(a.Check.Processes)})
-	if err != nil {
+	if err := verifyTree(ctx, w.subject, w.files, r.maxFiles); err != nil {
 		return result, err
 	}
-	closeOwner := func() error {
-		err := owner.Close()
-		if err != nil {
-			s.safe = false
+	w.facts.RootID, w.facts.Directory = q.RunID, w.paths.Native
+	w.binding = MidTurnBinding{NativeRootID: q.RunID, RunnerSHA256: q.RunnerSHA256, AdapterSHA256: q.AdapterSHA256,
+		MaterializedManifestSHA256: digest, WallMS: w.wall.Milliseconds(), StopGraceMS: w.grace.Milliseconds()}
+	if mid != nil {
+		w.a.Queued.BindingSHA256, err = mid.Bind(ctx, w.binding)
+		if err != nil || w.a.Queued.BindingSHA256 == (ledger.Digest{}) {
+			return result, errors.Join(ErrInvalid, err)
 		}
+	}
+	var args []string
+	if a.Environment.Python == nil {
+		args = []string{"test", "-c", "-vet=off", "-json", "-p=1", "-o", filepath.Join(w.host, "suite.exe"), a.Check.Package}
+	}
+	p, err := r.prepareAttempt(ctx, w.host, w.subject, w.a, verified, args)
+	if err != nil {
+		s.preparationFailed(p, err, a.Check.OutputBytes)
+		return result, err
+	}
+	w.prepared = p
+	s.finish.InputIntegrity, s.finish.Reason = p.integrity, "checks_sandbox_unavailable"
+	s.inputs = &Inputs{Started: ledger.ValidationAttemptStarted{ValidationID: q.ValidationID, AttemptID: q.AttemptID, RunID: q.RunID,
+		MaterializedManifestSHA256: digest, OverlaySHA256: sha256.Sum256(p.overlay), CanarySHA256: sha256.Sum256(p.canary),
+		NonceSHA256: p.nonceHash, ConcreteEnvironmentSHA256: p.env.digest}, MaterializedManifest: manifest, OverlayManifest: p.overlay}
+	err = r.executeCheck(ctx, &w, notices)
+	return result, err
+}
+
+func (r *Runner) copyCaptured(ctx context.Context, a MidTurnAttempt, target string, files []ledger.ValidationFile) error {
+	if err := verifyTree(ctx, a.Captured.Directory(), files, r.maxFiles); err != nil {
 		return err
 	}
-	inputs := Inputs{Started: ledger.ValidationAttemptStarted{ValidationID: q.ValidationID, AttemptID: q.AttemptID, RunID: q.RunID, MaterializedManifestSHA256: sha256.Sum256(export.Manifest()), OverlaySHA256: sha256.Sum256(overlay), CanarySHA256: sha256.Sum256(canary), NonceSHA256: nonceHash, ConcreteEnvironmentSHA256: env.digest}, MaterializedManifest: export.Manifest(), OverlayManifest: overlay}
-	if n.Prepared != nil {
-		if err := n.Prepared(ctx, cloneInputs(inputs)); err != nil {
-			return result, errors.Join(err, closeOwner())
+	for _, file := range files {
+		source, err := regularPath(a.Captured.Directory(), file.Path, false)
+		if err != nil {
+			return err
+		}
+		destination, err := regularPath(target, file.Path, true)
+		if err != nil {
+			return err
+		}
+		if err = copyDependency(ctx, source, destination, file); err != nil {
+			return err
 		}
 	}
-	s.inputs = &inputs
-	s.finish.Canary.CanarySHA256, s.finish.Canary.NonceSHA256 = inputs.Started.CanarySHA256, nonceHash
-	// Prepared may take time. Re-read pins after it, immediately before launch.
-	_, integrity = verifyFiles(ctx, export.Directory(), pins, r.limits.MaterializedBytes)
-	if integrity != "verified" {
-		s.finish.InputIntegrity = integrity
-		return result, errors.Join(fmt.Errorf("validation: integrity_unavailable"), closeOwner())
-	}
-	runCtx, cancel := context.WithTimeout(ctx, time.Duration(a.Check.WallMS)*time.Millisecond)
-	defer cancel()
-	var reducer eventReducer
-	switch a.Check.Adapter {
-	case "go-test-json":
-		reducer = newGoReducer(a.Check, binding)
-	case "python-unittest":
-		reducer = newUnittestReducer(a.Check, binding, a.Environment.ToolchainVersion)
-	}
-	collection := &collection{limit: a.Check.OutputBytes - metadata, cancel: cancel, reducer: reducer}
-	var pid int
-	native, runErr := owner.Run(runCtx, gitprocess.Spec{Program: env.program, Args: args, Env: env.values, Dir: filepath.Join(export.Directory(), filepath.FromSlash(a.Check.WorkingDirectory)), Stdout: collectionWriter{collection, true}, Stderr: collectionWriter{collection, false}, Started: func(p int) {
-		pid = p
-		if n.Started != nil {
-			n.Started(p)
-		}
-	}})
-	closeErr := closeOwner()
-	collection.mu.Lock()
-	collection.sealed = true
-	collection.mu.Unlock()
-	s.safe = closeErr == nil && !errors.Is(runErr, gitprocess.ErrUnconfirmed) && (pid == 0 || native.RootExited && native.TreeClosed && native.IOJoined && native.Proof == "live")
-	if pid == 0 {
-		s.finish.Reason = "launch_failed"
-		if !s.safe {
-			s.finish.Outcome, s.finish.Reason = "incomplete", "recovery_pending"
-		}
-		return result, errors.Join(runErr, closeErr)
-	}
-	f := &s.finish
-	f.Started, f.RootPID, f.ProcessRunID = true, int64(pid), native.RunID
-	f.RootExited, f.TreeClosed, f.IOJoined = native.RootExited, native.TreeClosed, native.IOJoined
-	f.ClosureProof = "unconfirmed"
-	if s.safe {
-		f.ClosureProof = native.Proof
-	}
-	if native.RootExited && native.ExitCode >= 0 {
-		exit := int64(native.ExitCode)
-		f.ExitCode = &exit
-		f.ExitKnown = true
-	}
-	reducer.finish()
-	f.InputIntegrity = "unavailable"
-	if s.safe {
-		actual, state := verifyFiles(context.WithoutCancel(ctx), export.Directory(), pins, r.limits.MaterializedBytes)
-		f.InputIntegrity = state
-		postTemplate, templateErr := r.store.ReadBody(context.WithoutCancel(ctx), a.Check.Canary.TemplateSHA256)
-		if templateErr != nil || !bytes.Equal(postTemplate, template) {
-			f.InputIntegrity = "changed"
-		}
-		integrityBody, encodeErr := manifestBytes(actual)
-		if encodeErr == nil {
-			s.artifact("integrity", integrityBody, state != "missing" && state != "unavailable")
-		} else {
-			f.InputIntegrity = "unavailable"
-		}
-	}
-	stopReason := ""
-	if ctx.Err() != nil {
-		stopReason = "cancelled"
-	} else if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-		stopReason = "timeout"
-	}
-	switch reducer := reducer.(type) {
-	case *goReducer:
-		reconcileGo(reducer, f, stopReason, collection.overflow)
-	case *unittestReducer:
-		reconcileUnittest(reducer, f, stopReason, collection.overflow)
-	}
-	f.Canary.CanarySHA256, f.Canary.NonceSHA256 = inputs.Started.CanarySHA256, nonceHash
-	if runErr != nil && !errors.Is(runErr, gitprocess.ErrExit) && stopReason == "" && s.safe && (a.Check.Adapter == "go-test-json" || !collection.overflow) {
-		f.Outcome, f.Reason = "incomplete", "invalid_output"
-	}
-	s.artifact("events", collection.stdout.Bytes(), native.IOJoined && !collection.overflow)
-	s.artifact("stderr", collection.stderr.Bytes(), native.IOJoined && !collection.overflow)
-	s.artifact("manifest", manifest, true)
-	slices.SortFunc(f.Artifacts, func(a, b ledger.ValidationArtifact) int { return strings.Compare(a.Kind, b.Kind) })
-	return result, closeErr
+	return nil
 }
 
 func cloneInputs(in Inputs) Inputs {
@@ -324,7 +319,7 @@ func (s *resultState) preparationFailed(p preparedAttempt, err error, outputByte
 	}
 }
 
-func (r *Runner) prepareAttempt(ctx context.Context, root, subject string, a Attempt, verified *verifiedEnvironment, args []string, sandbox bool) (p preparedAttempt, err error) {
+func (r *Runner) prepareAttempt(ctx context.Context, root, subject string, a Attempt, verified *verifiedEnvironment, args []string) (p preparedAttempt, err error) {
 	p.reason, p.integrity, p.args = "environment_unavailable", "unavailable", args
 	if a.Check.Adapter == "python-unittest" {
 		cwd := filepath.Join(subject, filepath.FromSlash(a.Check.WorkingDirectory))
@@ -347,23 +342,24 @@ func (r *Runner) prepareAttempt(ctx context.Context, root, subject string, a Att
 	case "go-test-json":
 		p.env, err = r.prepareEnvironment(ctx, root, subject, a, verified.dependencies)
 	case "python-unittest":
-		p.env, p.plan, err = preparePythonEnvironment(root, subject, a, p.binding, p.canary, sandbox)
-		p.args = []string{"-I", "-S", "-B", "-u", filepath.Join(root, "driver.py"), filepath.Join(root, "plan.json")}
-		if sandbox {
-			directory := filepath.ToSlash(filepath.Join("s", filepath.FromSlash(a.Check.WorkingDirectory)))
-			prefix := strings.Repeat("../", len(strings.Split(directory, "/")))
-			p.args = []string{"-I", "-S", "-B", "-u", prefix + "r/driver.py", prefix + "r/plan.json"}
-			cwd = "work:" + directory
-		}
+		p.env, p.plan, err = preparePythonEnvironment(a, p.binding)
+		directory := filepath.ToSlash(filepath.Join("s", filepath.FromSlash(a.Check.WorkingDirectory)))
+		prefix := strings.Repeat("../", len(strings.Split(directory, "/")))
+		p.args = []string{"-I", "-S", "-B", "-u", prefix + "r/driver.py", prefix + "r/plan.json"}
+		cwd = "work:" + directory
 	}
 	if err != nil {
 		return p, err
 	}
 	if err = r.checkMaterialization(ctx, root, subject, verified.goHeaders); err != nil {
+		if errors.Is(err, ledger.ErrTooLarge) {
+			p.reason = "checks_staging_capacity"
+		}
 		return p, err
 	}
 	_, p.integrity = verifyFiles(ctx, subject, p.pins, r.limits.MaterializedBytes)
 	if p.integrity != "verified" {
+		p.reason = "checks_integrity"
 		return p, fmt.Errorf("validation: integrity_unavailable")
 	}
 	p.manifest, err = json.Marshal(struct {
@@ -377,8 +373,9 @@ func (r *Runner) prepareAttempt(ctx context.Context, root, subject string, a Att
 		return p, err
 	}
 	// Integrity has the overlay's bounded path set and at most 19 size digits.
-	p.metadata = int64(len(p.manifest) + len(p.overlay) + 19*len(p.pins))
+	p.metadata = int64(len(p.manifest)) + 2*int64(len(p.overlay)) + 19*int64(len(p.pins))
 	if p.metadata >= a.Check.OutputBytes {
+		p.reason = "output_truncated"
 		return p, ledger.ErrTooLarge
 	}
 	return p, nil

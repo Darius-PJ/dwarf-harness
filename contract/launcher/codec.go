@@ -674,7 +674,8 @@ func validateValue(value any) error {
 		}
 	case SessionHealth:
 		if !validHolds(p.UnlistedUnknownHolds, p.UnlistedUnknownHeldMicros) || p.UnlistedQuarantinedChecks < 0 || p.CheckRecoveryPending < 0 ||
-			!slices.Contains([]string{"", "checks_recording_failed", "check_state_unknown"}, p.ChecksFault) {
+			!slices.Contains([]string{"", "checks_recording_failed", "check_state_unknown"}, p.ChecksFault) ||
+			!slices.Contains([]string{"", "request", "startup", "resumed"}, p.CheckUpgrade) {
 			return ErrProtocol
 		}
 	case SessionListResult:
@@ -741,7 +742,12 @@ func validateValue(value any) error {
 			return ErrProtocol
 		}
 	case ChecksCause:
-		if !slices.Contains([]string{"checks_disabled", "unsupported_platform", "checks_invalid_names", "checks_undeclared", "checks_read_scope", "checks_run_bound", "checks_time_bound", "checks_result_bound", "checks_input_bound", "checks_queue_full", "checks_native_capacity", "checks_priority_waiting", "checks_policy_changed", "checks_cancelled", "checks_interrupted", "checks_native_quarantined", "checks_content_invalid", "checks_recording_failed", "checks_cleanup_failed", "checks_stopping", "checks_recovery_pending", "checks_capture_busy", "checks_host_recovery_pending", "checks_inputs_invalid", "checks_failed", "checks_finished"}, p.Code) || !refusalToken(p.Reason) {
+		if !slices.Contains([]string{"checks_disabled", "unsupported_platform", "checks_invalid_names", "checks_undeclared", "checks_read_scope", "checks_run_bound", "checks_time_bound", "checks_result_bound", "checks_input_bound", "checks_queue_full", "checks_native_capacity", "checks_priority_waiting", "checks_policy_changed", "checks_cancelled", "checks_interrupted", "checks_native_quarantined", "checks_content_invalid", "checks_recording_failed", "checks_cleanup_failed", "checks_stopping", "checks_recovery_pending", "checks_capture_busy", "checks_host_recovery_pending", "checks_inputs_invalid", "checks_failed", "checks_finished",
+			"checks_staging_capacity", "checks_storage_exposed", "checks_sandbox_unavailable", "checks_execution_incomplete", "checks_integrity",
+			"checks_limit_cpu", "checks_limit_processes", "checks_limit_memory", "checks_build_unavailable",
+			"checks_converter_unavailable", "checks_conversion_failed", "checks_build_recovery_pending",
+			"checks_converter_recovery_pending", "checks_conversion_recovery_pending", "checks_seed_recovery_pending",
+			"checks_host_include_denied"}, p.Code) || !refusalToken(p.Reason) {
 			return ErrProtocol
 		}
 		if !slices.Contains([]string{"", "checks", "validation_capacity.mid_turn_checks", "mid_turn_checks.max_runs_per_turn", "mid_turn_checks.total_ms", "turn.deadline_utc_ns", "turn_policy.max_result_bytes", "validation_capacity.queued_jobs", "validation_capacity.jobs_per_pair", "validation_capacity.per_job.materialized_bytes"}, p.Name) {

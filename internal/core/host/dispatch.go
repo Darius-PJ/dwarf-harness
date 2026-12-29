@@ -315,6 +315,10 @@ func (c *connection) listSessions(r launcher.Request) {
 	// Session probes and stale partial pages must not consume the startup report.
 	if a.Window && out.NextAgentID == (uuid.UUID{}) {
 		c.host.mu.Lock()
+		if c.host.composition.windowAttached && out.Health.CheckUpgrade == "resumed" {
+			out.Health.CheckUpgrade = ""
+		}
+		c.host.composition.windowAttached = true
 		reports := c.host.composition.FolderRecovery
 		c.host.composition.FolderRecovery = nil
 		commands := c.host.composition.CommandRecovery

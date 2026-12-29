@@ -7,6 +7,9 @@ import (
 func reconcileGo(r *goReducer, f *ledger.ValidationAttemptFinished, stopReason string, overflow bool) {
 	f.RequiredResults = r.results()
 	f.Canary, f.RunnerSuspect = r.canary()
+	if f.Canary.State == "expected_failed" && (f.RootPID <= 0 || f.Canary.ObservedPID != f.RootPID) {
+		f.Canary.State, f.RunnerSuspect = "unbound", true
+	}
 	f.Outcome, f.Reason = "no_status", "no_execution"
 	if r.executed {
 		f.Outcome = "incomplete"

@@ -111,6 +111,9 @@ func appendPromotionRun(t *testing.T, f *promotionGateFixture, mode string) prom
 	t.Helper()
 	origin := f.request.Native.Submission.Origin
 	r := ledger.ValidationRequested{ValidationID: uuid.NewV7(), Origin: ledger.ValidationOrigin{AgentID: origin.AgentID, ExecutionSessionID: origin.SessionID, ContextID: origin.ContextID}, Trigger: ledger.ValidationTrigger{Kind: "promotion", SourceSequence: f.subject.SourceSequence, SourceRecordHash: f.subject.SourceRecordHash}, Subject: f.subject, ActivationRecordHash: f.active.RecordHash, Epoch: int64(f.active.Epoch), FieldLawSHA256: f.active.Target.FieldLawSHA256, ValidationPolicyHash: f.active.Target.ValidationPolicyHash, CheckPolicyHash: f.active.Target.WorkspacePolicies[0].CheckPolicyHash, EnvironmentPolicyHash: f.active.Target.WorkspacePolicies[0].EnvironmentPolicyHash, CapacityProfileSHA256: promotionDigest("capacity")}
+	if mode != "legacy" {
+		r.Backend = ledger.ValidationSandboxBackend
+	}
 	checks := f.checks.Checks
 	if mode == "missing_required" || mode == "reproduction" {
 		checks = checks[:1]
@@ -174,8 +177,32 @@ func appendPromotionRun(t *testing.T, f *promotionGateFixture, mode string) prom
 		for _, node := range checks[i].Inventory {
 			finish.RequiredResults = append(finish.RequiredResults, ledger.ValidationRequiredResult{Package: node.Package, Name: node.Name, Outcome: "passed"})
 		}
-		for _, kind := range []string{"events", "integrity", "manifest", "overlay", "stderr", "stdout"} {
-			finish.Artifacts = append(finish.Artifacts, ledger.ValidationArtifact{Kind: kind, SHA256: promotionDigest(kind), Bytes: 1, Complete: true})
+		kinds := []string{"events", "integrity", "manifest", "overlay", "stderr"}
+		if mode != "legacy" && mode != "mixed" {
+			finish.Execution = &ledger.ValidationExecution{Sandbox: "ran", HostBuild: "not_run"}
+			if checks[i].Adapter == "go-test-json" {
+				finish.Execution.HostBuild = "ran"
+				kinds = append(kinds, "stdout")
+			}
+			if mode == "wrong_build" && i == 0 {
+				if finish.Execution.HostBuild == "ran" {
+					finish.Execution.HostBuild = "not_run"
+					kinds = kinds[:5]
+				} else {
+					finish.Execution.HostBuild = "ran"
+					kinds = append(kinds, "stdout")
+				}
+			}
+			if mode == "missing_result" && i == 0 {
+				finish.RequiredResults[0].Name = "A"
+			}
+		}
+		for _, kind := range kinds {
+			hash := promotionDigest(kind)
+			if kind == "integrity" {
+				hash = start.OverlaySHA256
+			}
+			finish.Artifacts = append(finish.Artifacts, ledger.ValidationArtifact{Kind: kind, SHA256: hash, Bytes: 1, Complete: true})
 		}
 		comparison := ledger.ValidationComparison{Schema: 1, Subject: q.Subject, CheckSHA256: q.CheckSHA256, EnvironmentSHA256: q.EnvironmentSHA256, InventorySHA256: q.InventorySHA256, FieldLawSHA256: r.FieldLawSHA256, ValidationPolicyHash: r.ValidationPolicyHash, RunnerSHA256: q.RunnerSHA256, AdapterSHA256: q.AdapterSHA256}
 		evidence := ledger.ValidationEvidence{EvidenceID: uuid.NewV7(), ValidationID: r.ValidationID, Subject: q.Subject, DefinitionID: q.DefinitionID, CheckSHA256: q.CheckSHA256, EnvironmentSHA256: q.EnvironmentSHA256, ComparisonSHA256: ledger.Digest(sha256.Sum256(encoded(t, comparison))), BindingSHA256: q.BindingSHA256, AttemptIDs: []uuid.UUID{q.AttemptID}, Summary: "passed", FailureGrade: "none", PassCount: 1, RequiredCount: 2, Prior: ledger.ValidationRational{Numerator: 1, Denominator: 20}, Confidence: ledger.ValidationRational{Numerator: 99, Denominator: 100}}
@@ -208,11 +235,17 @@ func appendPromotionRun(t *testing.T, f *promotionGateFixture, mode string) prom
 func TestPromotionGate(t *testing.T) {
 	t.Parallel()
 	history := newGitFixture(t, "sha1")
-	for _, mode := range []string{"pass", "explicit", "reproduction", "missing_required", "flaky", "wrong_generation", "unended", "superseded"} {
+	for _, mode := range []string{"pass", "legacy", "mixed", "missing_result", "wrong_build", "explicit", "reproduction", "missing_required", "flaky", "wrong_generation", "unended", "superseded"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			f := newPromotionGateFixture(t, history)
 			run := appendPromotionRun(t, f, mode)
+			if mode == "legacy" {
+				intent := ledger.FinalizationIntended{ValidationWitness: &run.witness, ActivationRecordHash: f.active.RecordHash}
+				if err := f.svc.recoverPromotionProof(t.Context(), f.svc.workspaces[f.w.ID], f.svc.requests[f.request.RequestID], intent); err != nil {
+					t.Fatalf("lost previously committed legacy witness: %v", err)
+				}
+			}
 			var successor Request
 			if mode == "pass" || mode == "unended" {
 				// Admission leaves an unconsumed tail after the unended run.

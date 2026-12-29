@@ -3,7 +3,6 @@ package agents
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,11 +10,14 @@ import (
 	"github.com/Darius-PJ/dwarf-harness/internal/core/session"
 )
 
-func validationCanonicalFailure(t *testing.T, f *validationFixture) session.ValidationView {
+func validationCanonicalFailure(t *testing.T, f *validationFixture, barrier *promotionWorkBarrier) session.ValidationView {
 	t.Helper()
 	result, err := f.view.Do(t.Context(), validationCommand(f.origin.ContextID, "validation.request", session.ValidationRequest{WorkspaceID: f.registered.ID, Subject: session.ValidationSubject{Kind: "canonical"}}))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if barrier != nil {
+		barrier.respond(t, f.root, "first observation")
 	}
 	view := validationWait(t, f, result.Data.(session.ValidationView).ValidationID)
 	if view.Incident == nil || view.Incident.Version != 1 || view.Incident.FailureGrade != "F1" {
@@ -51,16 +53,16 @@ func TestValidationReproduction(t *testing.T) {
 		t.Run(fmt.Sprintf("mixed_%t", mixed), func(t *testing.T) {
 			t.Parallel()
 			source := validationFailing
+			var barrier *promotionWorkBarrier
 			if mixed {
-				marker := filepath.Join(testRoot(t), "observed")
-				source = fmt.Sprintf("package check\nimport(\"os\";\"testing\")\nfunc TestRequired(t *testing.T){f,e:=os.OpenFile(%q,os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600);if e==nil{f.Close();t.Error(\"first observation\")}else if !os.IsExist(e){t.Fatal(e)}}\n", marker)
+				source, barrier = promotionCheckBarrier(t)
 			}
 			f := newValidationFixture(t, []string{source}, false, nil)
 			cap := int64(2)
 			f.capacity.Validation.IncidentExecutions = &cap
 			f.activate(t)
 			f.attach(t, true)
-			initial := validationCanonicalFailure(t, f)
+			initial := validationCanonicalFailure(t, f, barrier)
 			if !mixed {
 				validationReproductionRefused(t, f, validationReproductionArgs(initial, "adjacent"), "acceptance_unavailable")
 			}
@@ -70,6 +72,9 @@ func TestValidationReproduction(t *testing.T) {
 				t.Fatal(err)
 			}
 			id := result.Data.(session.ValidationView).ValidationID
+			if mixed {
+				barrier.respond(t, f.root, "")
+			}
 			view := validationWait(t, f, id)
 			f.service.mu.Lock()
 			request := f.service.p.validation.requests[id].clone()
@@ -116,14 +121,13 @@ func validationReopen(t *testing.T, f *validationFixture, cap *int64) {
 
 func TestValidationIncidentBudget(t *testing.T) {
 	t.Parallel()
-	marker := filepath.Join(testRoot(t), "observed")
-	source := fmt.Sprintf("package check\nimport(\"os\";\"testing\")\nfunc TestRequired(t *testing.T){f,e:=os.OpenFile(%q,os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600);if e==nil{f.Close();t.Error(\"initial failure\")}else if os.IsExist(e){select{}}else{t.Fatal(e)}}\n", marker)
+	source, barrier := promotionCheckBarrier(t)
 	f := newValidationFixture(t, []string{source}, false, nil)
 	// Queue two attempts of one check so cancellation must deduplicate its ID.
 	f.activate(t, "../../../contract/law/testdata/validation-policy/v1/policy.json")
 	f.attach(t, true)
 	beforePaid := serviceCountRecords(t, f.service, ledger.TypeRuntimePaidResult)
-	initial := validationCanonicalFailure(t, f)
+	initial := validationCanonicalFailure(t, f, barrier)
 	if initial.Gate != "failed" {
 		t.Fatalf("canonical failure: %+v", initial)
 	}
@@ -258,7 +262,7 @@ func TestValidationAdjacentEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.attach(t, true)
-	initial := validationCanonicalFailure(t, f)
+	initial := validationCanonicalFailure(t, f, nil)
 	args := validationReproductionArgs(initial, "adjacent")
 	validationReproductionRefused(t, f, args, "budget_exhausted")
 	cap++

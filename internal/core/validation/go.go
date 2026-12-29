@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
@@ -93,17 +92,6 @@ func AdapterDigest(runner ledger.Digest, adapter string, version int64) (ledger.
 		TemplateSHA256 ledger.Digest `json:"template_sha256"`
 	}{1, runner, "go-test-json", 1, sha256.Sum256(template)})
 	return sha256.Sum256(b), nil
-}
-
-func goArguments(c ledger.CheckSpec) ([]string, error) {
-	if c.WallMS > int64((1<<63-1)/time.Millisecond) {
-		return nil, ledger.ErrUnsupportedValidation
-	}
-	pattern, err := goTestPattern(c)
-	if err != nil {
-		return nil, err
-	}
-	return []string{"test", "-json", "-count=1", "-p=1", "-vet=off", "-timeout=" + (time.Duration(c.WallMS) * time.Millisecond).String(), "-run=" + pattern, c.Package}, nil
 }
 
 func goTestPattern(c ledger.CheckSpec) (string, error) {

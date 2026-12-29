@@ -103,7 +103,13 @@ func TestValidationHook(t *testing.T) {
 	}
 }
 
-const validationBlocking = "package check\nimport(\"os\";\"testing\")\nfunc TestRequired(t *testing.T){if err:=os.WriteFile(\"entered.tmp\",[]byte(\"started\"),0600);err!=nil{t.Fatal(err)};if err:=os.Rename(\"entered.tmp\",\"entered\");err!=nil{t.Fatal(err)};select{}}\n"
+const validationBlocking = `package check
+import("os"; "testing"; "time")
+func TestRequired(t *testing.T) {
+ if err:=os.WriteFile("entered",nil,0600);err!=nil {t.Fatal(err)}
+ for { time.Sleep(time.Second) }
+}
+`
 
 func validationEntered(t *testing.T, f *validationFixture, id uuid.UUID) {
 	t.Helper()
@@ -111,23 +117,34 @@ func validationEntered(t *testing.T, f *validationFixture, id uuid.UUID) {
 	run := f.service.p.validation.requests[id].attempts[0].queued.RunID.String()
 	live := f.service.validation.live[id]
 	f.service.mu.Unlock()
-	marker := filepath.Join(f.root, "validation", "runs", run[len(run)-8:], "subject", "entered")
+	runs := filepath.Join(f.root, "validation", "runs", "v"+run, "n", "runs")
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
 	timer := time.NewTicker(20 * time.Millisecond)
 	defer timer.Stop()
 	for {
-		if raw, err := os.ReadFile(marker); err == nil {
-			if string(raw) != "started" {
-				t.Fatal("bad child barrier")
+		if entries, err := os.ReadDir(runs); err == nil && len(entries) == 1 {
+			marker := filepath.Join(runs, entries[0].Name(), "work", "s", "entered")
+			if _, err := os.Stat(marker); err == nil {
+				return
 			}
-			return
 		}
 		select {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		case <-live.done:
-			t.Fatal("attempt ended before entering required test")
+			f.service.mu.Lock()
+			attempt := f.service.p.validation.requests[id].clone().attempts[0]
+			f.service.mu.Unlock()
+			if attempt.finished != nil {
+				for _, a := range attempt.finished.Artifacts {
+					if a.Kind == "events" {
+						data, _ := f.store.ReadBody(t.Context(), a.SHA256)
+						t.Logf("events: %s", data)
+					}
+				}
+			}
+			t.Fatalf("attempt ended before entering required test: %+v", attempt.finished)
 		case <-timer.C:
 		}
 	}

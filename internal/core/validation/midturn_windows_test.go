@@ -183,7 +183,7 @@ func TestMidTurnChecksContained(t *testing.T) {
 		t.Fatal(err)
 	}
 	failedBudget := a.Check.OutputBytes
-	_, _, _, failedProvision := f.runner.converter(ctx, a, environment{program: filepath.Join(f.runner.runsRoot, "missing-go.exe")}, failedHost, filepath.Join(failedHost, "t"), &failedBudget)
+	_, _, _, failedProvision := f.runner.converter(ctx, f.attempt, a.StopGrace, environment{program: filepath.Join(f.runner.runsRoot, "missing-go.exe")}, failedHost, filepath.Join(failedHost, "t"), &failedBudget)
 	if failedProvision.err == nil || failedProvision.pid != 0 {
 		t.Fatalf("missing compiler provisioning: %+v", failedProvision)
 	}

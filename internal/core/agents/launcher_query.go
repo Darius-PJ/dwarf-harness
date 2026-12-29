@@ -36,6 +36,7 @@ type LauncherSessionHealth struct {
 	UnlistedQuarantinedChecks int64
 	CheckRecoveryPending      int64
 	ChecksFault               string
+	CheckUpgrade              string
 }
 
 type LauncherSessions struct {
@@ -119,6 +120,14 @@ func (s *Service) LauncherSessionList(ctx context.Context) (LauncherSessions, er
 			t.micros.Add(&t.micros, big.NewInt(a.admission.Quote.MaximumMicros))
 		}
 		if v := s.validation; v != nil {
+			switch first := s.p.validation.firstSandboxTrigger; {
+			case first == "promotion" && v.startupLanding:
+				page.Health.CheckUpgrade = "resumed"
+			case first == "" && (v.automaticHooks || v.startupLanding):
+				page.Health.CheckUpgrade = "startup"
+			case first == "":
+				page.Health.CheckUpgrade = "request"
+			}
 			for id, live := range v.live {
 				if live.quarantined {
 					t := &unlisted

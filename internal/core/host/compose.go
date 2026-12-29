@@ -71,6 +71,7 @@ type Composition struct {
 	managed          bool
 	validation       *launcher.ValidationStartup
 	midTurn          *launcher.MidTurnStartup
+	windowAttached   bool
 }
 
 func NewComposition(dir string, configuration Configuration, output io.Writer) *Composition {

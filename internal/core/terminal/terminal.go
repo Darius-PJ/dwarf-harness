@@ -121,6 +121,7 @@ type runner struct {
 	turns                map[uuid.UUID]*turnState
 	origins              map[uuid.UUID]lineIDs
 	finalPrinted         map[uuid.UUID]bool // Retained across reconnects, released when Run ends.
+	checkUpgradeShown    bool
 	cursors              map[cursorKey]eventCursor
 	promotions           map[uuid.UUID]*promotionTracking
 	unknownTools         *launcher.ToolsList
@@ -297,6 +298,7 @@ func Run(ctx context.Context, cfg Config) error {
 	} else {
 		r.writeService(cfg.Connection.HostLines)
 	}
+	r.checkUpgrade(false)
 	r.folderRecovery(cfg.Connection.FolderRecovery)
 	r.commandRecovery(cfg.Connection.CommandRecovery)
 	r.disabledServices(cfg.Connection.DisabledServices)
@@ -1212,12 +1214,47 @@ func (r *runner) prepare(ids lineIDs, command session.Command) *job {
 	return r.queue(ids, command)
 }
 
+// The notice is per window, not per connection. In particular a reconnect
+// cannot announce an upgrade twice, or promise a sandbox on an older host.
+func (r *runner) checkUpgrade(submitting bool) {
+	if r.checkUpgradeShown {
+		return
+	}
+	switch r.connection.Health.CheckUpgrade {
+	case "request":
+		if !submitting {
+			return
+		}
+	case "startup":
+	case "resumed":
+		r.window("A landing you had asked for resumed and upgraded this colony. Older builds won't open it any more; nothing in it is lost.")
+		r.checkUpgradeShown = true
+		return
+	default:
+		return
+	}
+	r.window("Recording a check request upgrades this colony. Older builds won’t open it. Keep a backup made with the host stopped if you need to go back.")
+	r.checkUpgradeShown = true
+}
+
+// Print on the event loop before the command can reach the worker. A status
+// read, cancelled landing or failed preparation does not submit a request.
+func (r *runner) checkSubmission(operation string) {
+	switch operation {
+	case "promotion.request", "validation.request", "validation.reproduce":
+		r.checkUpgrade(true)
+		r.window("If checks run, Python tests and Go test binaries run in an offline sandbox. Go builds and output conversion run under your account. There is no retry outside the sandbox.")
+		r.window("Tests that need the network, a host tool, the null device or files outside the copy may stop a landing. Use offline fixtures and explicit child streams, or adapt the test before landing.")
+	}
+}
+
 func (r *runner) queue(ids lineIDs, command session.Command) *job {
 	if command.Operation == "message.send" && r.kept[ids.agent] != nil {
 		r.secondMessage(ids)
 		return nil
 	}
 	if r.enabled(ids) {
+		r.checkSubmission(command.Operation)
 		r.pending = append(r.pending, job{command: command, ids: ids})
 		return &r.pending[len(r.pending)-1]
 	}
@@ -1552,6 +1589,7 @@ func (r *runner) reconnected(answer reconnectAnswer, err error) {
 	if selectionLost {
 		r.cause(lineIDs{}, "selection_unavailable", "")
 	}
+	r.checkUpgrade(false)
 	r.folderRecovery(answer.connection.FolderRecovery)
 	r.commandRecovery(answer.connection.CommandRecovery)
 	r.disabledServices(answer.connection.DisabledServices)

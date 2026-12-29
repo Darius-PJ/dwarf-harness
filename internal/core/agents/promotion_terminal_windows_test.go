@@ -135,7 +135,7 @@ func TestPromotionLandFromTerminal(t *testing.T) {
 	h := promotionWindow(t, t.Context(), f.Host, f.Host.Settings.Contexts[0].ContextID, terminal.Plain)
 	initial := agents.PromotionTerminalMain(t, f.CommonDir)
 	h.send(t, "/land")
-	f.NextCheck(t)("ok")
+	f.NextCheck(t)("")
 	landed := h.wait(t, 0, ": LANDED:")
 	first := agents.PromotionTerminalMain(t, f.CommonDir)
 	if first == initial {
@@ -162,7 +162,7 @@ func TestPromotionLandFromTerminal(t *testing.T) {
 	}
 	edit("fixed")
 	h.send(t, "/land "+choice)
-	f.NextCheck(t)("ok")
+	f.NextCheck(t)("")
 	h.wait(t, retry+1, ": LANDED:")
 	h.stop(t)
 	stop()
@@ -192,7 +192,7 @@ func TestPromotionTerminal(t *testing.T) {
 	}
 	releaseFirst := fixture.NextCheck(t)
 	h.wait(t, admission+1, "promotion", "request="+first.String(), "phase=validating")
-	releaseFirst("ok")
+	releaseFirst("")
 	h.wait(t, admission+1, "promotion", "request="+first.String(), "state=accepted")
 	// No promotion.status was sent: the completion must arrive through the
 	// terminal's existing Wake/read queue, not a manufactured Session event.

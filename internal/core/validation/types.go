@@ -18,24 +18,27 @@ var ErrInvalid = errors.New("validation: invalid attempt")
 
 // Config supplies host-owned services and explicit admission maxima. The caller
 // reserves aggregate capacity before Run and retains it through terminal commit.
+// ColonyRoot is the host's colony, not its work or cache directory.
 // New does not create directories. RunsRoot must be an existing real directory.
 // SeedRoot holds build-cache seeds and converters. When set, it must be an
 // existing real directory like RunsRoot; empty means RunsRoot.
 type Config struct {
-	Workspace *workspace.Service
-	Store     *ledgerstore.Store
-	RunsRoot  string
-	SeedRoot  string
-	Capacity  workspace.CapacityProfile
+	ColonyRoot string
+	Workspace  *workspace.Service
+	Store      *ledgerstore.Store
+	RunsRoot   string
+	SeedRoot   string
+	Capacity   workspace.CapacityProfile
 }
 
 type Runner struct {
-	workspace *workspace.Service
-	store     *ledgerstore.Store
-	runsRoot  string
-	seedRoot  string
-	maxFiles  int
-	limits    workspace.ValidationResources
+	colonyRoot string
+	workspace  *workspace.Service
+	store      *ledgerstore.Store
+	runsRoot   string
+	seedRoot   string
+	maxFiles   int
+	limits     workspace.ValidationResources
 }
 
 // Attempt carries already-authorized immutable input. DependencyRoot is the
@@ -50,8 +53,8 @@ type Attempt struct {
 }
 
 // Notices never receive a verdict. Prepared publishes bodies and durably records
-// launch intent before any untrusted child. Its error prevents launch. Started is
-// a synchronous, prompt PID notice with gitprocess.Spec.Started's restrictions.
+// launch intent before any check child. Its error prevents launch. Started
+// observes the suspended sandbox PID synchronously; it must return promptly.
 type Notices struct {
 	Prepared func(context.Context, Inputs) error
 	Started  func(int)
@@ -87,6 +90,10 @@ func (r Result) Finish() ledger.ValidationAttemptFinished {
 		return ledger.ValidationAttemptFinished{}
 	}
 	f := r.state.finish
+	if f.Execution != nil {
+		execution := *f.Execution
+		f.Execution = &execution
+	}
 	f.RequiredResults = slices.Clone(f.RequiredResults)
 	f.Artifacts = slices.Clone(f.Artifacts)
 	if f.ExitCode != nil {
@@ -100,10 +107,7 @@ func (r Result) Inputs() (Inputs, bool) {
 	if r.state == nil || r.state.inputs == nil {
 		return Inputs{}, false
 	}
-	v := *r.state.inputs
-	v.MaterializedManifest = bytes.Clone(v.MaterializedManifest)
-	v.OverlayManifest = bytes.Clone(v.OverlayManifest)
-	return v, true
+	return cloneInputs(*r.state.inputs), true
 }
 
 func (r Result) Bodies() map[ledger.Digest][]byte {

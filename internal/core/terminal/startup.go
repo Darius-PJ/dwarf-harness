@@ -186,12 +186,14 @@ func startupFindings(summary launcher.StartupSummary, refs *messageBook, report 
 	// Startup rows have no authorized origin. Group them by problem, never
 	// borrowing a context or revealing a private recovery directory.
 	groups := make(map[string][]uuid.UUID)
+	unbound := false
 	var more int64
 	if v := summary.Validation; v != nil {
 		if v.Disabled != "" {
 			window(plainCause(v.Disabled, "", 0, false))
 		}
 		for _, request := range v.Requests {
+			unbound = unbound || request.Reason == "checks_profile_unbound"
 			state := "interrupted"
 			if request.State == "recovery_pending" {
 				state = request.State
@@ -205,6 +207,7 @@ func startupFindings(summary launcher.StartupSummary, refs *messageBook, report 
 			window(plainCause(v.Disabled, "", 0, false))
 		}
 		for _, run := range v.Runs {
+			unbound = unbound || run.Reason == "checks_profile_unbound"
 			switch run.State {
 			case "interrupted", "recovery_pending", "quarantined", "cleanup_pending":
 				groups[run.State] = append(groups[run.State], run.RunID)
@@ -215,6 +218,9 @@ func startupFindings(summary launcher.StartupSummary, refs *messageBook, report 
 			}
 		}
 		more += v.More
+	}
+	if unbound {
+		window(plainCause("checks_profile_unbound", "", 0, false))
 	}
 	for _, state := range []string{"interrupted", "recovery_pending", "quarantined", "cleanup_pending"} {
 		n := int64(len(groups[state]))
@@ -234,11 +240,11 @@ func startupFindings(summary launcher.StartupSummary, refs *messageBook, report 
 		case "recovery_pending":
 			text = quantity(n,
 				"check run still needs recovery: its process isn't confirmed stopped.",
-				"check runs still need recovery: their processes aren't confirmed stopped.") + " Restart the host to try again; restarting Windows stops any such process."
+				"check runs still need recovery: their processes aren't confirmed stopped.") + " " + heldCheckNext
 		case "quarantined":
 			text = quantity(n,
-				"old check folder was set aside (quarantined) when this host started, because its process wasn't confirmed stopped. It won't be reused. Delete it only when no check process can be running, for example after restarting Windows.",
-				"old check folders were set aside (quarantined) when this host started, because their processes weren't confirmed stopped. They won't be reused. Delete them only when no check process can be running, for example after restarting Windows.")
+				"old check folder was set aside because its process wasn't confirmed stopped.",
+				"old check folders were set aside because their processes weren't confirmed stopped.") + " " + heldCheckNext
 		case "cleanup_pending":
 			text = quantity(n,
 				"old check folder couldn't be cleaned up; its process is stopped.",
@@ -290,7 +296,7 @@ func (r *runner) listFindings() {
 			"checks from contexts this window doesn't list may still be running after they should have stopped. Restart the host to recover them."))
 	}
 	if n := h.CheckRecoveryPending; n != 0 {
-		r.report(m, quantity(n, "check folder is", "check folders are")+" waiting for recovery, so new landings are refused. Restart the host to try recovery again.")
+		r.report(m, quantity(n, "check folder is", "check folders are")+" waiting for recovery, so new landings are refused. "+heldCheckNext)
 	}
 	switch h.ChecksFault {
 	case "":

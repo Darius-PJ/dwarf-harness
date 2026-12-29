@@ -138,6 +138,38 @@ func folderRecoveryText(r session.FolderRecovery) string {
 // file_scratch_failed. Failed tool events print their exact /cause selector.
 type HostCause struct{ Cause, Next string }
 
+const heldCheckNext = "Restart in the same Windows session to retry recovery. Don’t delete the held files."
+
+var heldCheck = HostCause{"The host couldn’t confirm that the check stopped. Its files and capacity are being held.", heldCheckNext}
+
+// Shared by released check reports and both presentation formats. Look up
+// only trusted, scoped reasons, never fragments of a test's own output.
+var checkRepairs = map[string]HostCause{
+	"checks_storage_exposed":             {"The sandbox can’t safely use the colony’s storage permissions.", "Use private colony storage, then try again."},
+	"checks_staging_capacity":            {"The check and its runtime don’t fit the staging limit.", "Reduce the copied files or review the validation capacity settings."},
+	"checks_sandbox_unavailable":         {"The sandbox couldn’t start this check.", "Check the runtime installation and the length of the project’s paths."},
+	"checks_execution_incomplete":        {"The sandbox started the check but couldn’t confirm its result.", "Review the check output before trying again."},
+	"checks_profile_unbound":             {"The host couldn't verify ownership of a possible leftover sandbox profile.", "Leave it in place and ask the administrator to review it."},
+	"checks_integrity":                   {"A protected check file changed or couldn’t be verified.", "Restore the check inputs and try again."},
+	"checks_limit_processes":             {"The check reached its process limit.", "Reduce simultaneous child processes or review the check’s limit."},
+	"checks_limit_cpu":                   {"The check reached its CPU time limit.", "Reduce its work or review its CPU time limit."},
+	"checks_limit_memory":                {"The check reached its memory limit.", "Reduce its memory use or review the check’s memory limit."},
+	"timeout":                            {"The check ran out of time.", "Reduce its work or review its time limit."},
+	"output_truncated":                   {"The check produced too much output.", "Reduce its output or review its output limit."},
+	"checks_cleanup_failed":              {"The check stopped, but its private files still need cleanup.", "Restart the host to retry cleanup."},
+	"checks_build_unavailable":           {"The host couldn’t build the Go test binary.", "Check the pinned Go installation and the project’s paths."},
+	"checks_converter_unavailable":       {"The host couldn’t prepare the Go output converter.", "Check the pinned Go installation and the project’s paths."},
+	"checks_conversion_failed":           {"The host couldn’t convert the Go test output.", "Check the converter and the check output."},
+	"checks_seed_recovery_pending":       {"The host couldn’t confirm that the Go seed build stopped.", heldCheckNext},
+	"checks_build_recovery_pending":      {"The host couldn’t confirm that the Go test build stopped.", heldCheckNext},
+	"checks_converter_recovery_pending":  {"The host couldn’t confirm that the Go converter build stopped.", heldCheckNext},
+	"checks_conversion_recovery_pending": {"The host couldn’t confirm that Go output conversion stopped.", heldCheckNext},
+	"checks_host_recovery_pending":       heldCheck,
+	"checks_recovery_pending":            heldCheck,
+	"process_recovery_pending":           heldCheck,
+	"validation_recovery_pending":        heldCheck,
+}
+
 const hostIncludeAdvice = "This Go check was not built: an assembler include or input is outside the supported private build files. Use a simple header name in the same package or a pinned Go header, then run the check again. No outside include was opened."
 
 var hostCauses = map[string]HostCause{
@@ -158,7 +190,7 @@ var hostCauses = map[string]HostCause{
 	"unreachable":                       {"a recorded source establishes provider unreachability", "inspect /service and its source; do not infer restoration from silence"},
 	"owner_money_exhausted":             {"the recorded service source establishes a money limit", "inspect /service and the named scope's recorded exposure"},
 	"service_cause_unsupported":         {"this build does not interpret the recorded service cause", "use a supporting build and inspect /service"},
-	"checks_native_quarantined_unknown": {"a check's native containment is unconfirmed; this notice does not establish host liveness", "preserve the retained run and inspect /cause before choosing live recovery or directory cleanup"},
+	"checks_native_quarantined_unknown": {"a check's native containment is unconfirmed; this notice does not establish host liveness", heldCheckNext},
 	"cursor_gap":                        {"this position cannot continue the verified event stream", "take a new authorized snapshot; no work was acknowledged"},
 	"snapshot_failed":                   {"the snapshot did not complete; its height was not adopted and the event stream stopped", "use /reconnect to reload before new work"},
 	"recovery_unavailable":              {"the recovery operation is unavailable in this host or connection", "use matching builds; shut down with the host's build before replacing it"},
@@ -202,7 +234,6 @@ var hostCauses = map[string]HostCause{
 	"validation_disabled":               {"validation disabled: validation_capacity is not configured", "use startup set for a managed colony, or add validation_capacity to the legacy settings file"},
 	"unsupported_platform":              {"validation disabled: this platform cannot run validation", "restart Core on a supported platform"},
 	"validation_interrupted":            {"validation was interrupted by the previous host exit", "inspect validation.status before requesting new work"},
-	"validation_recovery_pending":       {"validation closure remains unconfirmed", "restart Core to retry recovery before requesting new work"},
 	"file_scratch_required":             {"this context cannot create the task's scratch", "use the task's own context, or let it make an authorized file call before a sibling writes"},
 	"file_git_unavailable":              {"the required Git executable is unavailable", "restore the required Git executable and run doctor before new work"},
 	"file_inputs_unavailable":           {"the pinned workspace inputs are unavailable", "restore retained input bodies or review workspace inputs while the host is stopped"},
@@ -228,13 +259,10 @@ var hostCauses = map[string]HostCause{
 	"checks_cancelled":                  {"the checks were cancelled, not passed", "start new work explicitly if wanted"},
 	"checks_content_invalid":            {"check content was withheld by the credential/content guard", "remove sensitive or invalid output before explicitly starting new work"},
 	"checks_stopping":                   {"validation is shutting down", "wait for shutdown to finish; no new model call or automatic retry follows"},
-	"checks_recovery_pending":           {"checks recovery has not completed", "inspect the retained run and complete explicit recovery before starting new work"},
 	"checks_capture_busy":               {"the task scratch cannot be captured while another context owns it", "finish the existing writer before an explicit later opportunity"},
 	"checks_native_quarantined_live":    {"native closure and reuse are unproved; the reservation remains held", "preserve the run, stop affected work and restart the host for native recovery; restart does not promise to clear quarantine"},
 	"checks_interrupted":                {"mid-turn checks were interrupted by the previous host exit", "inspect the retained run; start new work explicitly if wanted"},
-	"checks_host_recovery_pending":      {"a check's host process closure remains unconfirmed", "delete the named directory once no check process is running, which a restart of Windows guarantees; then restart the host"},
-	"checks_native_quarantined":         {"a check's native containment remains unconfirmed; the directory is retained and will never be reused", "delete the named directory once no check process is running, which a restart of Windows guarantees"},
-	"checks_cleanup_failed":             {"a check's trees are closed but cleanup is incomplete", "inspect the retained directory and restart the host to retry cleanup"},
+	"checks_native_quarantined":         {"a check's process wasn't confirmed stopped; its directory is retained until recovery", heldCheckNext},
 	"checks_recording_failed":           {"a check's journal could not be completed; its live reservation remains held", "stop affected validation and repair storage before restarting the host"},
 }
 
@@ -245,7 +273,6 @@ var validationNext = map[string]string{
 	"unittest_load_error":        "repair the import or the inventory; a suite that needs pytest is unsupported in this release",
 	"unittest_fixture_error":     "inspect the retained output and repair the fixture",
 	"unittest_runner_error":      "inspect the retained output; report a harness defect if the suite is ordinary",
-	"output_truncated":           "reduce the output or raise the limit within capacity",
 	"unsupported_adapter":        "install support; this build runs go-test-json and python-unittest checks only",
 }
 
@@ -278,13 +305,12 @@ var promotionCauses = map[string]HostCause{
 	"integration_unavailable":    {"the landing integration is unavailable", "inspect workspace and validation readiness before submitting again"},
 	"dependency_failed":          {"a predecessor landing did not succeed", "inspect the failed predecessor, repair the change and submit a new promotion request"},
 	"interrupted":                {"the landing was interrupted", "inspect its durable status before submitting a new promotion request"},
-	"closure_unconfirmed":        {"the landing check's closure is unconfirmed", "restart Core through normal reconciliation and inspect promotion.status; do not assume acceptance"},
+	"closure_unconfirmed":        heldCheck,
 	"writer_unfenced":            {"recovery has not fenced the previous writer", "restart Core through normal reconciliation and inspect promotion.status; do not assume acceptance"},
 	"finalization_pending":       {"landing finalization remains unresolved", "restart Core through normal reconciliation and inspect promotion.status; do not assume acceptance"},
 	"proof_unavailable":          {"landing recovery proof is unavailable", "restart Core through normal reconciliation and inspect promotion.status; do not assume acceptance"},
 	"origin_unavailable":         {"the requesting origin is unavailable", "select an enabled context and inspect its grants before submitting again"},
 	"promotion_recovery_pending": {"promotion recovery remains pending", "restart Core through normal reconciliation and inspect promotion.status; do not assume acceptance"},
-	"process_recovery_pending":   {"validation process recovery remains pending", "restart Core through normal reconciliation and inspect validation.status before requesting new work"},
 	"request_in_flight":          {"this request is already in flight", "inspect promotion.status for its original ID before explicitly cancelling or retrying"},
 	"runner_unavailable":         {"the validation runner is unavailable", "restore the configured validation runner before submitting a new request"},
 	"unsupported_adapter":        {"the check adapter is unsupported", validationNext["unsupported_adapter"]},
@@ -294,6 +320,9 @@ var promotionCauses = map[string]HostCause{
 // PromotionCauseFor returns fixed text, including a generic owner action for
 // lower-layer reasons. The boolean identifies known tokens for refusal callers.
 func PromotionCauseFor(reason string) (HostCause, bool) {
+	if cause, ok := checkRepairs[reason]; ok {
+		return cause, true
+	}
 	if cause, ok := promotionCauses[reason]; ok {
 		return cause, true
 	}
@@ -333,11 +362,17 @@ func promotionPhaseCause(phase string) (HostCause, bool) {
 
 // ValidationNext returns fixed public advice for a validation reason.
 func ValidationNext(reason string) (string, bool) {
+	if cause, ok := checkRepairs[reason]; ok {
+		return cause.Cause + " " + cause.Next, true
+	}
 	next, ok := validationNext[reason]
 	return next, ok
 }
 
 func HostCauseFor(code string) HostCause {
+	if cause, ok := checkRepairs[code]; ok && code != "timeout" && code != "output_truncated" {
+		return cause
+	}
 	if cause, ok := inspectionCauses[code]; ok {
 		return cause
 	}
@@ -348,6 +383,9 @@ func HostCauseFor(code string) HostCause {
 }
 func WriteHostCause(w io.Writer, code string) error {
 	cause, ok := hostCauses[code]
+	if !ok && code != "timeout" && code != "output_truncated" {
+		cause, ok = checkRepairs[code]
+	}
 	if !ok {
 		code = "unavailable"
 		cause = hostCauses[code]
@@ -362,6 +400,8 @@ func WriteValidationRecovery(w io.Writer, id, state, reason string) error {
 	code := "validation_interrupted"
 	if state == "recovery_pending" {
 		code = "validation_recovery_pending"
+	} else if reason == "checks_profile_unbound" {
+		code = reason
 	}
 	cause := HostCauseFor(code)
 	_, err := fmt.Fprintf(w, "[terminal] %s: validation=%s state=%s reason=%s; %s; next: %s\n", code, id, state, reason, cause.Cause, cause.Next)

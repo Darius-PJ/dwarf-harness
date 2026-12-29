@@ -1,8 +1,8 @@
-// Package validation implements C4's synchronous Windows validation engines.
+// Package validation implements C4's synchronous Windows validation engine.
 // It consumes frozen F4-17/F4-18 values, exact workspace subjects and host bodies;
 // it appends no records, grants no authority and cannot promote a workspace.
-// New, Run and RunMidTurn refuse unsupported systems before effects. The landing-
-// gate Run is described first; the separate mid-turn backend is described below.
+// New, Run and RunMidTurn refuse unsupported systems before effects. The two
+// entrances have distinct admission and evidence, but one execution backend.
 //
 // # Admission and lifetime
 //
@@ -10,8 +10,8 @@
 // the job's lane and aggregate resources before Run. The engine enforces its
 // per-job materialization, output and process limits, checks CPU/memory requests
 // against that profile, and never supplies a production capacity default. Memory
-// and CPU are admission reservations, not native enforcement or measurements.
-// Process limits and whole-tree closure belong exclusively to gitprocess.
+// and CPU are reservations for the host stages. The native Job enforces sandbox
+// limits; gitprocess owns each host process tree.
 //
 // Attempt.Subject is an opaque value resolved by the same workspace Service.
 // Its descriptor must equal the queued subject. Export verifies source currency,
@@ -21,12 +21,14 @@
 // its index never supply validation bytes.
 //
 // Prepared receives detached manifests and attempt_started inputs after export,
-// overlay and environment preparation. S3 must durably publish those inputs and
-// launch intent before returning nil; its callback may refuse launch. Started
-// reports the actual native root PID, not the suite PID. Each attempt gets one
-// gitprocess Owner and one Run; Close is mandatory even after a launch error.
+// overlay and environment preparation. The caller durably publishes those inputs
+// and launch intent before returning nil; its callback may refuse launch.
+// Started reports the suspended sandbox root PID. Only a verified resume proves
+// sandbox execution. In a recovered gate finish Started can instead record a
+// process run with positive closure proof: the PID and exit are unknown, as is
+// sandbox execution. A restart cannot reconstruct a passing check.
 // A Result is opaque and synchronous. Finish, Inputs and Bodies return copies;
-// the result is evidence, never a reusable pass capability. S3 performs source,
+// the result is evidence, never a reusable pass capability. The caller performs source,
 // activation, deadline and attempt-binding guards before terminal bookkeeping.
 // Release removes only the originally owned run-root identity, after the caller's
 // durable terminal bookkeeping and proven native closure. Unconfirmed closure
@@ -89,11 +91,10 @@
 // with only the frozen allowlist and fixed Go controls:
 // CGO_ENABLED=0, GOENV=off, GOTOOLCHAIN=local, GOFLAGS empty, GOWORK=off,
 // GOPROXY=off, GOSUMDB=off and GOVCS=*:off. Parent PATH, GOFLAGS, credentials and
-// proxy settings are not inherited. cmd/go may derive its suite environment
-// (including its own toolchain bin directory); that is not parent inheritance.
-// These settings disable Go dependency acquisition, not arbitrary test network
-// access: this engine is not C10 containment or protection against same-user
-// filesystem races, hostile test code, nonce reading or forged suite output.
+// proxy settings are not inherited. These settings disable dependency acquisition;
+// the compiler is still a host process consuming project-controlled input.
+// The sandbox does not prove honesty of the in-process test protocol or prevent
+// nonce reading, forged events or a same-user race on host files.
 //
 // The build-cache seed is the build cache the pinned go command leaves after it
 // tests a generated package holding one empty test, with this route's own
@@ -104,7 +105,7 @@
 // arguments, the fixed Go controls and the generated files. It lives at
 // Config.SeedRoot/g<key>; an empty SeedRoot means RunsRoot. The first landing
 // attempt that finds no seed builds one inside its own run root under a separate
-// host Owner, before Prepared, bounded by the check's wall time and process
+// host Owner, after Prepared, bounded by the shared deadline and process
 // limit. The build's output is discarded and is no part of the attempt's
 // artifacts or output budget. After positive closure and exit 0 the engine lists
 // every cache file with its size and SHA-256, writes that manifest beside the
@@ -135,9 +136,9 @@
 //
 // # Go events and outcomes
 //
-// Invocation is the absolute pinned executable with argv:
-// test -json -count=1 -p=1 -vet=off -timeout=<wall duration>
-// -run=^(<sorted regexp-quoted top-level inventory names plus canary>)$ <package>.
+// The pinned host Go command compiles only. The sandbox suite runs with
+// -test.run=^(<sorted regexp-quoted top-level inventory names plus canary>)$
+// and the remaining wall time. The host converts its sealed output, below.
 // There is one explicit package and one expected import path. All inventoried
 // subtest parents must be present. An emitted test/example/subtest outside the
 // inventory is invalid output, including an unlisted child of a selected parent;
@@ -189,20 +190,18 @@
 // interpreter manifest and executable hash verification (no Go buildinfo);
 // empty dependency manifest verification, without reading a dependency directory;
 // subject export; lock-file verification before overlay; nonce and canary
-// generation; defining-file overlay; fresh home, temp and bytecode-cache folders;
-// writing driver, plan and canary outside the subject; materialization budget;
-// pin verification; manifest; Prepared; pin recheck; one owned launch and closure;
-// pin and template rehash; frame reduction and reconciliation. The interpreter
-// folder is used in place and never written. A changed lock is lock_changed;
+// generation; defining-file overlay; materialization budget; pin verification;
+// manifest; Prepared; pin recheck; one sandbox launch and closure; protected
+// input and template recheck; frame reduction and reconciliation. The original
+// interpreter folder is only a verified copy source. A changed lock is lock_changed;
 // missing/differing interpreter files or nonempty dependencies are
 // environment_unavailable; unavailable template/defining bytes are
 // definition_unavailable. These prelaunch refusals are infra_failure with
 // started false, closure not_started and canary not_run.
 //
-// Argv is the absolute pinned interpreter, -I -S -B -u, absolute driver path,
-// absolute plan path; cwd is the check's working directory. The environment is
-// built from nothing: TMP and TEMP name fresh temp, USERPROFILE names fresh home,
-// and declared variables supply literal loader/owner values or home/temp paths.
+// The staged interpreter receives -I -S -B -u and relative driver and plan
+// paths. The executor supplies the private temp and resolves the requested
+// environment against the fresh work tree, as described below.
 // No PATH or PYTHON* variable is passed and no Go controls are synthesized.
 // Defining paths are subject-relative; lock paths, import roots and inventory
 // file names are working-directory-relative. Import roots retain declared order.
@@ -281,7 +280,7 @@
 // are cross-checked against callbacks, not used instead of named results.
 // Integrity remains the FileManifest of defining-file pins only; the stored
 // template is reread too. The outside-subject driver, plan and generated canary
-// are not additional pins. Candidate code still runs in the interpreter and a
+// are separately protected controls. Candidate code still runs in the interpreter and a
 // targeted in-process forgery remains outside this accidental-failure detector.
 //
 // # Exact digest preimages
@@ -322,10 +321,8 @@
 //
 // concrete_environment_sha256 = SHA-256 of
 // {"schema":1,"variables":[{"name":K,"value":V},...]}.
-// For gate runs, entries include every supplied child environment variable,
-// sorted by case-sensitive name; run paths are actual absolute paths, not
-// placeholders. No redaction or normalization is applied to these input bytes.
-// Go mid-turn uses its host build's environment. Python mid-turn instead hashes
+// Go hashes its host build environment, sorted by case-sensitive name,
+// including actual absolute run paths. Python instead hashes
 // its request variables in the manifest's work-tree form below, with the same
 // schema, member order and name ordering. It cannot hash sandbox absolute paths,
 // which the executor allocates only after Prepared. The executor's fixed
@@ -333,36 +330,21 @@
 //
 // # Manifest artifact and retained bytes
 //
-// The manifest artifact is compact typed JSON, no LF, in this field order:
-// {"schema":1,"argv":["<absolute executable>","test",...],
-// "working_directory":"<absolute directory>",
-// "environment":[{"name":"<name>","value":"<literal or run path>"},...]}.
-// argv contains the exact rendered arguments, environment is the same complete
-// sorted list used above, and paths are actual values. Artifact hashes cover
-// exact raw bytes. events is raw newline-delimited go-test JSON stdout; stderr
-// is raw stderr, both bounded. integrity is the post-closure FileManifest of
-// pinned files actually read, incomplete if missing/unavailable. The manifest
-// is complete once rendered. Artifacts have unique kinds in lexical order.
-// The environment records exactly what the engine passed to go, not go's suite
-// derivations. Pinned cmd/go prepends its GOROOT/bin to PATH (the engine passes
-// no PATH, so that is the suite's entire PATH), and adds PWD=<package directory>.
-// These two derived entries are not inserted into this artifact or its digest.
-// MaterializedManifest and OverlayManifest in Inputs are frozen FileManifest
-// bodies, separate from artifacts; the latter includes every defining file and
-// the substituted canary. Bodies contains artifact bytes for publication, not
-// fabricated body-store pins. The caller owns publishing and durable retention.
+// The planned launch block is compact typed JSON, no LF, in this field order:
+// schema (1), argv, working_directory, environment, then plan for Python.
+// For Go it describes the host build, using absolute paths. Python records
+// the planned sandbox request. Gate runs with a native receipt use an envelope
+// with planned (that block) and native (the actual sandbox launch, including
+// absolute paths, rewritten environment and limits). Mid-turn retains the
+// actual launch separately as native_receipt. A cut-off block is incomplete.
+// Artifacts have unique kinds in lexical order. The caller publishes detached
+// Bodies and the MaterializedManifest and OverlayManifest in Inputs before
+// referring to them. Python's overlay and integrity artifacts contain only
+// defining files, never the outside-subject canary.
 //
-// For gate Python the manifest has the same schema/argv/working_directory/environment
-// members and order, followed by plan. Plan's typed JSON member order is nonce,
-// toolchain_version, import_roots, inventory, bytecode_cache, canary. Roots and
-// cache/canary paths are absolute. Each inventory entry is name, file, module,
-// class, method in that order; file is absolute and name is the inventory name.
-// Argv contains the Python flags and the absolute driver/plan paths. events is
-// the exact frame-only stdout pipe, stderr the exact other pipe; stdout kind
-// and report files are unused. Python's OverlayManifest and integrity contain
-// defining files only, never the outside-subject canary.
-//
-// Mid-turn Python keeps those members and order, but describes the request:
+// The Python plan records nonce, toolchain_version, import_roots, inventory,
+// bytecode_cache and canary. Inventory entries give name, file, module, class,
+// method. The Python request uses relative names:
 // argv starts with "py/<executable path below toolchain_root>", then -I -S -B -u,
 // then the driver and plan relative to the working directory. Clean
 // "s/<working_directory>" has one "../" per element, followed by "r/driver.py"
@@ -381,7 +363,7 @@
 // Its nonce and toolchain_version are unchanged. Native absolute paths and the
 // resulting child environment appear in the host-private native receipt.
 //
-// # Mid-turn host build and contained execution
+// # Shared host build and contained execution
 //
 // RunMidTurn consumes an opaque workspace.CapturedScratch, not a proposal or a
 // live scratch path. It shares the gate's pin verification, overlay, environment,
@@ -393,7 +375,7 @@
 // build: Python has none. Its native pass proof and closure over every launched
 // stage are the same rules; there is no new token or gitprocess fallback.
 //
-// The caller's Bind function receives the locked native-root identity, runner
+// The mid-turn caller's Bind function receives the queued root identity, runner
 // and adapter digests, materialized-manifest digest, wall and stop grace before
 // canary generation. Prepared receives the resulting binding and detached inputs
 // before any process. Started describes the suspended sandbox PID before resume.
@@ -442,8 +424,8 @@
 // stay unchanged. No host home, PATH or ambient credential is inherited.
 //
 // Python verifies the placed interpreter and empty dependency manifest before
-// creating its run root. The host copies CapturedScratch, opens the unchanged
-// executor and calls Bind before generating the canary. Lock files on the copy
+// creating its run root. The host exports a subject or copies CapturedScratch
+// and obtains its binding before generating the canary. Lock files on the copy
 // are verified before the defining-file overlay; materialization budget, pins
 // and manifest follow. No driver, plan, canary or state folder is written under
 // the host area. Every interpreter manifest row streams through a FileSource as
@@ -464,7 +446,7 @@
 // Python charges the complete staged request and counts files plus directory
 // seeds before Prepared. Then come Prepared, pin recheck, overlay artifact,
 // one executor.Run and closure. Finish.Started follows the receipt's root PID;
-// no process means infra_failure/launch_failed with canary not_run and closure
+// no process means a prelaunch refusal with canary not_run and closure
 // not_started, unless cancellation or deadline preserves the not-started return.
 // The native state remains the receipt's. There is no host Owner, build,
 // converter or conversion; all Python statements, including startup, execute
@@ -481,21 +463,13 @@
 // and staged files plus directory seeds must fit the profile's file count.
 // ErrNativeCapacity is a refusal before native admission, not a fallback;
 // Python's charge is known before Prepared, while Go's check follows its build.
-// Memory and aggregate user-CPU usage at or above their native limit, or process
-// usage strictly above its limit because the Job also counts the root's console
-// host, changes a nonpass reason to checks_native_limit.
-// These comparisons are best effort: commitment peaks are native counters,
-// TotalProcesses is cumulative rather than a denial count, and Job CPU kill may
-// overshoot. They neither prove a denial nor turn a nonpass into a pass.
+// Only an observed Job notification supports a specific native cutoff reason.
+// Notifications are best effort. Peaks and cumulative process counts do not
+// establish a denial. CPU enforcement can overshoot. Neither check route has
+// network access or a fallback to the host. Implicit child streams opening
+// NUL, real-path resolution and long Windows paths can fail on both routes.
 //
-// Python's mid-turn limits differ from the gate: tests needing the null device
-// (os.devnull or subprocess.DEVNULL), network, a host tool or a file outside the
-// copied tree, or real-path resolution, can fail only mid-turn. TEMP is the
-// container's. The sandbox root is deeper, so a working directory or path near
-// Windows' 260 UTF-16-unit limit can fail only mid-turn. Only the landing gate
-// decides eligibility.
-//
-// # Mid-turn streams, facts and retention
+// # Streams, facts and retention
 //
 // DiagnosticText derives ordered Go diagnostics through the existing event
 // decoder and required results, or Python stderr in stream order, from detached
@@ -526,11 +500,11 @@
 //
 // The aggregate output budget covers retained host/native stdout, stderr,
 // events, metadata and the native receipt; overflow retains a bounded prefix
-// with incomplete evidence. Post-closure integrity rechecks the staged host
-// copy's pins and template (only defining-file pins for Python), not mutable work files. A Python test
-// changing its work-copy pins is not detected mid-turn; the gate rehashes in
-// place. The work-tree driver, plan and canary remain writable, the same A1
-// residual as at the gate (tickets 22 and 46). No work/profile files are collected.
+// with incomplete evidence. Both entrances require exact observations for
+// the protected work-seed ordinals, in addition to the host and stored-template
+// rechecks. Native handles pin the files and containing names through Job-zero
+// and I/O closure. Verification uses actual sizes and digests; incomplete
+// observations cannot pass. No other work or profile files are collected.
 //
 // MidTurn returns validation-owned facts, never a winexec type. Receipt is an
 // unfrozen, host-private encoding/json diagnostic: native Receipt fields plus
@@ -539,36 +513,23 @@
 // Exit facts describe the sandbox if launched, otherwise the host build. Closure
 // proof is the conjunction over stages actually launched: Go's seed build,
 // suite build, converter build, sandbox and conversion, or Python's sandbox
-// alone. Any unconfirmed stage makes the attempt incomplete/recovery_pending with
-// unconfirmed proof, retaining its Owner fence and refusing Release. A closed
-// sandbox with sealed output may still pass while native cleanup is pending;
-// live closure does not mean reusable resources. A retained cleanup failure does
-// not invalidate closure, but quarantine or a new executor Close failure does.
-// Release makes one native cleanup attempt per Result, under sync.Once; it does
-// not retry a failed Release. Later native cleanup retries use RecoverMidTurn.
+// alone. An unconfirmed stage, failed close or pending native cleanup prevents
+// a pass and retains the reservation. A positive closure is not a reuse grant.
 //
-// The caller creates a run root directly under RunsRoot for the shared capture.
-// MidTurnLayout derives each check's attempt directory, host Owner roots and
-// native root from that capture root and the check's execution ID. Each check
-// gets a<last-eight-run-id>/h for host files and /n for its executor. Host Owner
-// roots are h/b (build), h/g (seed build), h/t (converter build) and h/j
-// (conversion); each is created only after Prepared has returned.
-// Native layout remains n/runs/<full-native-uuid>/{input,work}; shortening happens
-// only above it. RecoverMidTurn opens the existing native root with its expected
-// identity and reports closed, cleanup_pending or quarantined without admission.
-// Gate recovery still visits only RunsRoot/<last-eight-run-id>/processes. Restart
-// bookkeeping must discover and reconcile these host Owner roots as well as /n;
-// native recovery alone cannot discard host fences.
+// CheckLayout places v<full queued UUID> under RunsRoot for a gate attempt or
+// under the recorded capture root for mid-turn work. Its h directory contains
+// separate Owners b (candidate build), g (seed), t (converter build) and j
+// (conversion). OpenCheck binds n to that same full UUID after Prepared and
+// before any host or sandbox stage. Native process runs have distinct UUIDs.
+// Seed, builds, staging, sandbox execution, conversion and reduction share
+// one work deadline after the pin recheck. Closure alone uses stop grace
+// (five seconds at the gate, configured at mid-turn).
 //
-// This backend is windows-host-build-appcontainer-run-v1. The build runs under
-// the host account, as hook and landing builds do; only compiled tests are
-// contained. A test using a host tool, toolchain, network or default child standard
-// streams can fail here but pass at the gate (default streams may open denied
-// NUL). Only the landing gate determines eligibility. LocalAppData's native
-// exposure, ALL APPLICATION PACKAGES grants, environment rewriting, lack of a
-// work/profile disk quota and host-loss quarantine remain winexec's limitations.
-// A check's host build starts from the build-cache seed and compiles only what
-// the seed lacks, and each check still links its own test binary. The first Go
-// check for a toolchain also pays the seed build, when none is published, and
-// the converter build.
+// ReleaseCheck retires the native slot only after durable bookkeeping.
+// Recovery checks every Owner and the native slot, even for pending cleanup
+// after a durable finish. A retained Job proved empty or exact name absence
+// in the recorded session can establish closure, never a successful test.
+// A later cleanup does not rewrite a historical mid-turn quarantine. Only
+// legacy recovery uses the old short layouts and RecoverMidTurn. An old
+// host-run gate pass is not evidence for a new landing intent.
 package validation

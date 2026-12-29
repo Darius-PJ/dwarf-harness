@@ -7,8 +7,8 @@ import (
 	"uuid"
 )
 
-func (*Runner) runMidTurn(context.Context, MidTurnAttempt, MidTurnNotices) (Result, error) {
-	return Result{}, ErrUnsupported
+func (*Runner) executeCheck(context.Context, *checkWork, MidTurnNotices) error {
+	return ErrUnsupported
 }
 
 func recoverMidTurn(context.Context, string, uuid.UUID) (MidTurnRecovery, error) {

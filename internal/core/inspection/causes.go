@@ -218,6 +218,7 @@ func (q *Query) projectCauses(ctx context.Context, record ledger.Record, rows []
 					// arbitrary result values and member paths are never echoed.
 					if slices.Contains([]string{
 						"checks_disabled", "checks_undeclared", "checks_invalid_names", "checks_read_scope", "checks_run_bound", "checks_time_bound", "checks_result_bound", "checks_input_bound", "checks_queue_full", "checks_native_capacity", "checks_capture_busy", "checks_recording_failed", "checks_recovery_pending", "checks_stopping",
+						"checks_staging_capacity",
 						"file_scratch_required", "file_git_unavailable", "file_inputs_unavailable", "file_inputs_stale", "file_workspace_unverified", "file_scratch_failed",
 					}, metadata.Error.Code) {
 						row.Reason = metadata.Error.Code
@@ -264,6 +265,10 @@ func (q *Query) projectCauses(ctx context.Context, record ledger.Record, rows []
 			case "checks_disabled", "unsupported_platform", "checks_invalid_names", "checks_undeclared", "checks_read_scope",
 				"checks_run_bound", "checks_time_bound", "checks_result_bound", "checks_input_bound", "checks_queue_full",
 				"checks_native_capacity", "checks_priority_waiting", "checks_policy_changed", "checks_cancelled",
+				"checks_staging_capacity", "checks_storage_exposed", "checks_sandbox_unavailable", "checks_execution_incomplete", "checks_integrity",
+				"checks_limit_cpu", "checks_limit_processes", "checks_limit_memory", "checks_build_unavailable",
+				"checks_converter_unavailable", "checks_conversion_failed", "checks_build_recovery_pending",
+				"checks_converter_recovery_pending", "checks_conversion_recovery_pending", "checks_seed_recovery_pending",
 				"checks_interrupted", "checks_native_quarantined", "checks_content_invalid", "checks_recording_failed",
 				"checks_cleanup_failed", "checks_stopping", "checks_recovery_pending", "checks_capture_busy",
 				"checks_host_recovery_pending", "checks_host_include_denied", "checks_finished":

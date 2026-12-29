@@ -123,6 +123,30 @@ func TestValidationRestart(t *testing.T) {
 	if err := service.AttachValidations(t.Context(), ValidationOptions{Workspace: ws, Capacity: &signal.Capacity, SeedRoot: validationSeedRoot(t)}); err != nil {
 		t.Fatal(err)
 	}
+	service.mu.Lock()
+	run := service.p.validation.requests[signal.ID].attempts[0].queued.RunID
+	service.mu.Unlock()
+	root := filepath.Join(signal.Root, "validation", "runs", "v"+run.String())
+	// A different owner's directory is not closure evidence. Keep the
+	// authentic root, then put it back to resume the same interrupted run.
+	native := filepath.Join(root, "n")
+	held := filepath.Join(container, "held")
+	if err := os.Rename(native, held); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(native, []byte("not a check slot"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := service.ReconcileValidations(t.Context())
+	if err != nil || len(blocked) != 1 || blocked[0].State != "recovery_pending" || service.validation.reconciled || service.validation.recoveryPending == 0 || serviceCountRecords(t, service, ledger.TypeValidationAttemptFinished) != 0 {
+		t.Fatalf("ambiguous root was released: %+v %v", blocked, err)
+	}
+	if err := os.Remove(native); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(held, native); err != nil {
+		t.Fatal(err)
+	}
 	views, err := service.ReconcileValidations(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -144,8 +168,9 @@ func TestValidationRestart(t *testing.T) {
 	if finish == nil || finish.Outcome != "incomplete" || finish.Reason != "interrupted" || !finish.TreeClosed || !finish.RootExited || !finish.IOJoined || len(request.evidence) != 0 {
 		t.Fatalf("recovery invented a normal result or lacks closure: %+v", finish)
 	}
-	runID := request.attempts[0].queued.RunID.String()
-	root := filepath.Join(signal.Root, "validation", "runs", runID[len(runID)-8:])
+	if finish.Execution == nil || finish.Execution.Sandbox != "unknown" || finish.RootPID != 0 || finish.ExitKnown || finish.ProcessRunID == (uuid.UUID{}) || !closureProof(finish.ClosureProof) {
+		t.Fatalf("invalid recovered execution: %+v", finish)
+	}
 	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("positively closed recovery retained its materialized run root: %v", err)
 	}

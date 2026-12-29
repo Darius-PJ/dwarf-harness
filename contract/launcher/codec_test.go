@@ -168,7 +168,7 @@ func TestRoundTrip(t *testing.T) {
 			}},
 			Health: SessionHealth{
 				UnlistedUnknownHolds: 1, UnlistedUnknownHeldMicros: "325", UnlistedQuarantinedChecks: 3,
-				CheckRecoveryPending: 4, ChecksFault: "checks_recording_failed",
+				CheckRecoveryPending: 4, ChecksFault: "checks_recording_failed", CheckUpgrade: "startup",
 			},
 			ThroughSeq: 10,
 		}, ""},

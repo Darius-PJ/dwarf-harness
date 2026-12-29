@@ -58,7 +58,7 @@ func cachePaths(t *testing.T, root string) map[string]bool {
 
 func seededCache(t *testing.T, result Result, files []ledger.ValidationFile) int {
 	t.Helper()
-	paths := cachePaths(t, filepath.Join(result.state.root, "state", "gocache"))
+	paths := cachePaths(t, filepath.Join(result.state.root, "h", "state", "gocache"))
 	for _, file := range files {
 		if !paths[file.Path] {
 			t.Fatalf("seeded cache lost %s", file.Path)
@@ -190,14 +190,14 @@ func TestGoCacheSeed(t *testing.T) {
 	// A malformed published manifest takes the cold path without provisioning.
 	testWrite(t, filepath.Join(root, "manifest.json"), []byte("{}"))
 	cold := runSeedAttempt(t, f)
-	coldCount := len(cachePaths(t, filepath.Join(cold.state.root, "state", "gocache")))
+	coldCount := len(cachePaths(t, filepath.Join(cold.state.root, "h", "state", "gocache")))
 	if coldCount < 300 {
 		t.Fatalf("cold check wrote only %d files", coldCount)
 	}
 	t.Logf("cold cache: %d files", coldCount)
 	first := runSeedAttempt(t, f)
 	entries, err := os.ReadDir(f.runner.seedRoot)
-	if err != nil || len(entries) != 1 || entries[0].Name() != "g"+key.String() {
+	if err != nil || len(entries) != 2 || entries[0].Name() != "g"+key.String() || entries[1].Name() != "t"+f.attempt.Environment.ToolchainManifestSHA256.String() {
 		t.Fatalf("published seeds: %v %v", entries, err)
 	}
 	files := seedRows(t, root)
@@ -234,7 +234,7 @@ func TestGoCacheSeed(t *testing.T) {
 	if got.Outcome != want.Outcome || got.Reason != want.Reason || !slices.Equal(got.RequiredResults, want.RequiredResults) {
 		t.Fatalf("damaged seed changed verdict: %+v versus %+v", got, want)
 	}
-	copied, err := os.ReadFile(filepath.Join(after.state.root, "state", "gocache", filepath.FromSlash(damaged.Path)))
+	copied, err := os.ReadFile(filepath.Join(after.state.root, "h", "state", "gocache", filepath.FromSlash(damaged.Path)))
 	if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
@@ -284,10 +284,11 @@ func TestGoCacheSeedConcurrent(t *testing.T) {
 	}
 	root = filepath.Join(root, "g"+key.String())
 	files := seedRows(t, root)
-	for _, result := range attempts {
-		if additional := seededCache(t, result, files); additional >= seededExtraFileLimit {
-			t.Fatalf("concurrent seeded cache compiled too much: %d", additional)
-		}
+	// Both private caches must contain the entire seed. Only the attempt
+	// provisioning test2json also compiles its -trimpath dependencies.
+	extra := []int{seededCache(t, attempts[0], files), seededCache(t, attempts[1], files)}
+	if slices.Min(extra) >= seededExtraFileLimit {
+		t.Fatalf("neither concurrent check reused the warm cache: %v additional files", extra)
 	}
 	if got := seedBuildCount(root); got != 1 {
 		t.Fatalf("concurrent seed builds=%d", got)

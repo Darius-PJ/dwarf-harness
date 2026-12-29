@@ -9,8 +9,8 @@ import (
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
-	"github.com/Darius-PJ/dwarf-harness/internal/core/gitprocess"
 	"github.com/Darius-PJ/dwarf-harness/internal/core/validation"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/winexec"
 )
 
 // MidTurnRecovery reports content-free startup facts. Directory is a host-derived
@@ -44,30 +44,48 @@ func (s *Service) midTurnRecoveryReport(id uuid.UUID, state, reason, directory s
 	return MidTurnRecovery{RunID: id, State: state, Reason: reason, Directory: directory}
 }
 
-func reconcileMidTurnHost(ctx context.Context, root string) error {
-	info, err := os.Lstat(root)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+// F4-152 cannot revise a quarantine after the fact. If it recorded an
+// unconfirmed native run, preserve its closure across interrupted release.
+func reconcileMidTurnSlot(ctx context.Context, paths validation.MidTurnPaths, start *ledger.ValidationMidTurnCheckStarted, finish *ledger.ValidationMidTurnCheckFinished, processes int64) (checkRecovery, error) {
+	var outstanding *ledger.ValidationAttemptFinished
+	var nativeRun uuid.UUID
+	if finish != nil {
+		if finish.Attempt != nil && finish.Attempt.ClosureProof == "unconfirmed" {
+			outstanding = finish.Attempt
+		}
+		if finish.NativeState == "quarantined" {
+			nativeRun = finish.NativeRunID
+		}
 	}
-	if err != nil || !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-		return ErrUnavailable
+	if outstanding != nil && pendingHostStage(outstanding) == "" {
+		if nativeRun != (uuid.UUID{}) && nativeRun != outstanding.ProcessRunID {
+			return checkRecovery{}, ErrIntegrity
+		}
+		nativeRun = outstanding.ProcessRunID
 	}
-	owner, _, err := gitprocess.Open(ctx, root, gitprocess.Options{MaxConcurrent: 1, RequireTree: true})
-	if err != nil {
-		return err
+	claim := hostClosure{Attempt: start.AttemptID, Execution: start.ExecutionID, Process: nativeRun, Stage: "n"}
+	if nativeRun != (uuid.UUID{}) {
+		if err := claim.load(paths.Attempt); err != nil {
+			return checkRecovery{}, err
+		}
+		if claim.Proof != "" {
+			outstanding, nativeRun = nil, uuid.UUID{}
+		}
 	}
-	report, err := owner.Reconcile(ctx)
-	err = errors.Join(err, owner.Close())
-	if len(report.Pending) != 0 || report.Reservations != 0 {
-		err = errors.Join(err, gitprocess.ErrUnconfirmed)
+	result, err := recoverCheckRoots(ctx, paths, start.AttemptID, start.ExecutionID, processes, outstanding, nativeRun)
+	if err == nil && nativeRun != (uuid.UUID{}) {
+		if result.process != nativeRun || !closureProof(result.proof) {
+			return result, ErrUnavailable
+		}
+		err = claim.persist(paths.Attempt, result.proof)
 	}
-	return err
+	return result, err
 }
 
 // ReconcileMidTurnChecks runs before loop recovery even when checks are disabled.
 // It never populates the dispatch map, launches a check, or visits shared seeds.
-// A host Owner that cannot prove closure holds only its own tool and context;
-// native uncertainty is terminal, retained, and never a capacity reservation.
+// An unresolved check slot keeps admission fenced. Historical, unnamed native
+// Jobs keep their original quarantine rules.
 func (s *Service) ReconcileMidTurnChecks(ctx context.Context) ([]MidTurnRecovery, error) {
 	if err := s.enter(ctx); err != nil {
 		return nil, err
@@ -75,11 +93,18 @@ func (s *Service) ReconcileMidTurnChecks(ctx context.Context) ([]MidTurnRecovery
 	defer s.active.Done()
 	s.mu.Lock()
 	runtime := s.validation
-	if runtime == nil || len(runtime.live) != 0 || len(runtime.pending) != 0 {
+	if runtime == nil || runtime.recovering || len(runtime.live) != 0 || len(runtime.pending) != 0 {
 		s.mu.Unlock()
 		return nil, ErrInvalid
 	}
 	runtime.midTurnReconciled = false
+	runtime.recovering = true
+	defer func() {
+		s.mu.Lock()
+		runtime.recovering = false
+		s.mu.Unlock()
+	}()
+	pending := 0
 	ids := make([]uuid.UUID, 0, len(s.p.midturn))
 	for id := range s.p.midturn {
 		ids = append(ids, id)
@@ -100,28 +125,56 @@ func (s *Service) ReconcileMidTurnChecks(ctx context.Context) ([]MidTurnRecovery
 				continue
 			}
 		}
-		if run.ending != nil && run.ending.ResourceState != "cleanup_pending" {
-			if run.ending.ResourceState == "quarantined" {
-				reports = append(reports, s.midTurnRecoveryReport(id, "quarantined", "checks_native_quarantined", root))
-			}
+		if run.ending != nil && run.ending.ResourceState != "cleanup_pending" && run.ending.ResourceState != "quarantined" {
 			continue
 		}
-		// Do the complete host walk before the first finish of this run. One
-		// uncertain root means no record for it is written during this start.
-		held := false
-		for _, a := range run.attempts {
-			if a.start == nil || a.finish != nil {
+		// Reconcile every stage before consuming any durable proof.
+		held, current := false, false
+		if _, err := validationDirectory(root); err != nil {
+			held = true
+		}
+		for i, a := range run.attempts {
+			if held || a.start == nil {
 				continue
 			}
-			paths := validation.MidTurnLayout(root, a.start.ExecutionID)
+			paths := validation.MidTurnLayout(root, a.start.ExecutionID, a.start.NativeRootID)
+			modern := a.start.ExecutionID == a.start.NativeRootID
+			current = current || modern
+			exists, err := validationDirectory(paths.Attempt)
+			if err != nil || !exists && a.finish == nil {
+				held = true
+				continue
+			}
+			if !exists {
+				continue
+			}
+			check, err := s.recordedCheck(ctx, run.request.CheckPolicyHash, run.request.Checks[i].CheckSHA256)
+			if err != nil {
+				held = true
+				continue
+			}
+			if modern {
+				recovered, err := reconcileMidTurnSlot(ctx, paths, a.start, a.finish, check.Processes)
+				if recovered.unboundProfile {
+					reports = append(reports, s.midTurnRecoveryReport(id, "interrupted", "checks_profile_unbound", ""))
+				}
+				held = err != nil
+				continue
+			}
+			if _, err := validationDirectory(filepath.Dir(paths.HostOwners[0])); err != nil {
+				held = true
+				continue
+			}
 			for _, host := range paths.HostOwners {
-				if err := reconcileMidTurnHost(ctx, host); err != nil {
+				var recovered checkRecovery
+				if err := recovered.owner(ctx, paths.Attempt, host, check.Processes, nil); err != nil {
 					held = true
-					reports = append(reports, s.midTurnRecoveryReport(id, "recovery_pending", "checks_host_recovery_pending", host))
 				}
 			}
 		}
 		if held {
+			pending++
+			reports = append(reports, s.midTurnRecoveryReport(id, "recovery_pending", "checks_recovery_pending", root))
 			continue
 		}
 		quarantined, cleanupPending := false, false
@@ -129,11 +182,25 @@ func (s *Service) ReconcileMidTurnChecks(ctx context.Context) ([]MidTurnRecovery
 			if a.start == nil {
 				continue
 			}
+			if a.start.ExecutionID == a.start.NativeRootID {
+				paths := validation.CheckLayout(root, a.start.ExecutionID)
+				if a.finish == nil {
+					finish := ledger.MidTurnFinishArguments{RunID: id, Ordinal: int64(i + 1), CheckID: a.start.CheckID, Outcome: "interrupted", Reason: "interrupted", NativeState: "closed", NativeRootID: a.start.NativeRootID, Artifacts: []ledger.ValidationArtifact{}}
+					if _, err := s.midTurnTransition(ctx, id, "finish", finish, nil, false); err != nil {
+						s.midTurnFailed(runtime, err)
+						return reports, err
+					}
+				}
+				if exists, err := validationDirectory(paths.Attempt); err != nil || exists && winexec.ReleaseCheck(ctx, paths.Native, a.start.ExecutionID) != nil {
+					cleanupPending = true
+				}
+				continue
+			}
 			if a.finish != nil && (a.finish.NativeState == "quarantined" || a.finish.Attempt != nil && a.finish.Attempt.ClosureProof == "unconfirmed") {
 				quarantined = true
 				continue
 			}
-			paths := validation.MidTurnLayout(root, a.start.ExecutionID)
+			paths := validation.MidTurnLayout(root, a.start.ExecutionID, a.start.NativeRootID)
 			if a.finish != nil {
 				// A finished check already has closure facts. Missing directories
 				// are successful prior cleanup, not a new quarantine.
@@ -171,6 +238,9 @@ func (s *Service) ReconcileMidTurnChecks(ctx context.Context) ([]MidTurnRecovery
 		}
 		resources := "released"
 		if cleanupPending {
+			if current {
+				pending++
+			}
 			resources = "cleanup_pending"
 		}
 		if run.ending == nil {
@@ -191,7 +261,8 @@ func (s *Service) ReconcileMidTurnChecks(ctx context.Context) ([]MidTurnRecovery
 		}
 	}
 	s.mu.Lock()
-	runtime.midTurnReconciled = true
+	runtime.midTurnPending = pending
+	runtime.midTurnReconciled = pending == 0
 	s.mu.Unlock()
 	return reports, nil
 }

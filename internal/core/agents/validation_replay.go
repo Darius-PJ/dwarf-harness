@@ -9,6 +9,7 @@ import (
 	"uuid"
 
 	"github.com/Darius-PJ/dwarf-harness/contract/ledger"
+	"github.com/Darius-PJ/dwarf-harness/internal/core/workspace"
 )
 
 func isValidationType(typ string) bool {
@@ -135,14 +136,7 @@ func (s *Service) planValidation(ctx context.Context, reads *historyReadSet, g *
 	}
 	finish := func(f ledger.ValidationAttemptFinished) bool {
 		a := find(f.AttemptID)
-		if a == nil || a.finished != nil || a.queued.RunID != f.RunID || r.ending != nil {
-			return false
-		}
-		if a.started == nil {
-			if f.Started || f.Canary.CanarySHA256 != (ledger.Digest{}) || f.Canary.NonceSHA256 != (ledger.Digest{}) {
-				return false
-			}
-		} else if f.Canary.CanarySHA256 != a.started.CanarySHA256 || f.Canary.NonceSHA256 != a.started.NonceSHA256 {
+		if a == nil || a.finished != nil || r.ending != nil || !workspace.ValidValidationFinish(r.request, a.queued, a.started, f, nil) {
 			return false
 		}
 		a.finished = &f
@@ -258,6 +252,9 @@ func (s *Service) planValidation(ctx context.Context, reads *historyReadSet, g *
 			p.incidents[q.IncidentID] = incident
 		}
 		p.requests[q.ValidationID] = r
+		if q.Backend == ledger.ValidationSandboxBackend && p.firstSandboxTrigger == "" {
+			p.firstSandboxTrigger = q.Trigger.Kind
+		}
 	case ledger.ValidationLaunchArguments:
 		attempt := find(a.AttemptID)
 		if attempt == nil || r.state != "running" || r.ending != nil || attempt.started != nil || attempt.finished != nil || attempt.queued.RunID != a.RunID {

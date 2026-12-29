@@ -116,6 +116,9 @@ func (r *runner) advice(m *message, code string) string {
 // Keep native diagnostics, open tokens and provider-supplied strings out of
 // reports. The repair is part of each cause, not a generic retry suffix.
 func plainCause(code, service string, n uint64, turn bool) string {
+	if cause, ok := checkRepairs[code]; ok && code != "timeout" && code != "output_truncated" {
+		return cause.Cause + " " + cause.Next
+	}
 	switch code {
 	case "task_boundary", "money_limit":
 		return yieldText(code)
@@ -251,8 +254,6 @@ func plainCause(code, service string, n uint64, turn bool) string {
 		return "This platform can't run the checks; no check passed. Use a supported platform."
 	case "validation_interrupted":
 		return fmt.Sprintf("The previous host exit interrupted the checks; they didn't pass. Check /timeline @%d before running them again.", n)
-	case "validation_recovery_pending":
-		return "Check processes may not have stopped. Restart the host for recovery before new work."
 	case "file_scratch_required":
 		return "This context can't create the task's working copy. Let the task's own context make an allowed file call first."
 	case "file_git_unavailable":
@@ -303,22 +304,16 @@ func plainCause(code, service string, n uint64, turn bool) string {
 		return "The guard withheld check content. Remove sensitive or invalid output at its source; don't bypass the guard."
 	case "checks_stopping":
 		return "Checks are stopping. Wait until they stop; no model call or retry follows."
-	case "checks_recovery_pending":
-		return "Check recovery isn't finished. Restart the host to finish recovery before new work."
 	case "checks_capture_busy":
 		return "Another context is writing this working copy. Let it finish before saving the change for checking."
 	case "checks_native_quarantined_live":
 		return "A check folder is quarantined (set aside because its process may still be running). The host is still holding its reservation. Keep the folder, stop affected work and restart the host." + folderAdvice
 	case "checks_native_quarantined_unknown":
-		return "A check folder is quarantined (set aside because its process may still be running). This report doesn't say whether the host still holds its reservation. Keep the folder and check before removing it." + folderAdvice
+		return "A check folder was set aside. This report doesn't say whether the host still holds its reservation. " + heldCheckNext + folderAdvice
 	case "checks_interrupted":
 		return "The last host exit interrupted these checks. Check their history before sending that work again."
-	case "checks_host_recovery_pending":
-		return "A check's host process may still be running. Keep its folder until no check process runs, for example after restarting Windows, then remove it and restart the host." + folderAdvice
 	case "checks_native_quarantined":
-		return "This check folder is quarantined (set aside because its process may still be running) and won't be reused. Remove it only after no check process runs, for example after restarting Windows." + folderAdvice
-	case "checks_cleanup_failed":
-		return "Check processes have stopped but cleanup failed. Check the old folder and restart the host to try cleanup." + folderAdvice
+		return "This check folder was set aside because its process wasn't confirmed stopped. " + heldCheckNext + folderAdvice
 	case "checks_recording_failed":
 		return "The check result couldn't be saved; its processes and folders are still in use. Stop affected checks and repair storage before restarting."
 	default:
@@ -342,6 +337,9 @@ func (r *runner) outputFileCommand(n uint64, artifact string) string {
 // These actions apply to an individual check as well as to a landing.
 // A validation ID alone isn't an output selector.
 func (r *runner) checkAdvice(reason string, n uint64, output bool) string {
+	if cause, ok := checkRepairs[reason]; ok {
+		return cause.Cause + " " + cause.Next
+	}
 	switch reason {
 	case "checks_host_include_denied":
 		if output {
@@ -361,8 +359,6 @@ func (r *runner) checkAdvice(reason string, n uint64, output bool) string {
 		return fmt.Sprintf("A test fixture failed. Repair it. See /timeline @%d.", n)
 	case "unittest_runner_error":
 		return "The unittest runner failed. Read its output and report a harness defect if this is a supported suite."
-	case "output_truncated":
-		return "Check output was cut off at its limit. Reduce output or raise its limit within capacity before another run."
 	case "unsupported_adapter":
 		return "This check adapter isn't supported; only go-test-json and python-unittest are. Use a supporting build or check."
 	case "environment_unavailable":
@@ -442,7 +438,7 @@ func (r *runner) landingAdvice(reason string, n uint64, m message) string {
 	case "interrupted":
 		return "The landing was interrupted. Land it again if still wanted."
 	case "closure_unconfirmed":
-		return "Landing checks may still be running. Restart the host before another request."
+		return heldCheck.Cause + " " + heldCheckNext
 	case "writer_unfenced":
 		return "The process that was writing the change may still be running. Restart the host before another request."
 	case "finalization_pending":
@@ -453,8 +449,6 @@ func (r *runner) landingAdvice(reason string, n uint64, m message) string {
 		return "Landing recovery isn't finished. Restart the host before another request."
 	case "origin_unavailable":
 		return "The context that requested this landing isn't available. Choose an enabled context and review its permissions."
-	case "process_recovery_pending":
-		return "Check-process recovery isn't finished. Restart the host before new work."
 	case "request_in_flight":
 		return "This landing request is already running. Don't send it again. Check " + inspect + " before cancelling it: " + cancel()
 	}

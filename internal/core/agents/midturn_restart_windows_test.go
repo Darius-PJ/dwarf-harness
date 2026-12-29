@@ -73,9 +73,23 @@ func TestMidTurnChecksCrashChild(t *testing.T) {
 	f.service.deps.midTurnStarted = func(run uuid.UUID, ordinal int64, pid int) { notices <- midTurnNativeNotice{run, ordinal, pid} }
 	midTurnEnable(t, f, setup.SeedRoot)
 	_, turn := f.send(t)
-	native := midTurnNative(t, notices)
+	f.service.loop.mu.Lock()
+	live := f.service.loop.turns[turn.TurnID]
+	f.service.loop.mu.Unlock()
+	if live == nil {
+		t.Fatal("crash child ended before the native start")
+	}
+	var native midTurnNativeNotice
+	select {
+	case native = <-notices:
+	case <-live.done:
+		run := midTurnForTurn(t, f, turn.TurnID)
+		t.Fatalf("turn ended before native start: %v finish=%+v ending=%+v", live.terminalError, run.attempts[0].finish, run.ending)
+	case <-t.Context().Done():
+		t.Fatal(t.Context().Err())
+	}
 	run := midTurnCopy(t, f.service, native.run)
-	if run.capture == nil || run.attempts[0].start == nil || run.attempts[0].finish != nil || native.ordinal != 1 || posts.Load() != 1 {
+	if native.pid <= 0 || run.capture == nil || run.attempts[0].start == nil || run.attempts[0].finish != nil || native.ordinal != 1 || posts.Load() != 1 {
 		t.Fatal("crash child missed its real native-start barrier")
 	}
 	signal := midTurnCrashSignal{Root: f.root, TurnID: turn.TurnID, PrivateGrant: f.privateGrant, ObservationID: observation.ID, Origin: f.origin, Capacity: f.capacity, Setting: f.setting, Through: f.store.Durable(), Requested: run.request, Captured: *run.capture, Started: *run.attempts[0].start}
@@ -87,11 +101,31 @@ func TestMidTurnChecksCrashChild(t *testing.T) {
 	t.Fatal("crash barrier unexpectedly released")
 }
 
+// Nesting two test directory names above the three UUIDs can exceed
+// the Windows working-directory limit.
+func shortMidTurnContainer(t *testing.T) string {
+	t.Helper()
+	parent, err := filepath.EvalSymlinks(os.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	container, err := os.MkdirTemp(parent, "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(container); err != nil {
+			t.Error(err)
+		}
+	})
+	return container
+}
+
 func TestMidTurnChecksRestart(t *testing.T) {
 	t.Parallel()
 	toolchain, manifest, digest := validationPinnedToolchain(t)
 	setup := midTurnCrashSetup{Toolchain: toolchain, Manifest: manifest, Executable: digest, SeedRoot: validationSeedRoot(t)}
-	container := testRoot(t)
+	container := shortMidTurnContainer(t)
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -178,6 +212,9 @@ func TestMidTurnChecksRestart(t *testing.T) {
 	}
 	if !reflect.DeepEqual(run.request, signal.Requested) || !reflect.DeepEqual(*run.capture, signal.Captured) || !reflect.DeepEqual(*run.attempts[0].start, signal.Started) || finish.RunID != signal.Requested.RunID || finish.Ordinal != signal.Started.Ordinal || finish.CheckID != signal.Started.CheckID || finish.NativeRootID != signal.Started.NativeRootID || finish.NativeRunID != (uuid.UUID{}) {
 		t.Fatal("restart changed identities, pins or invented a native execution identity")
+	}
+	if _, err := os.Lstat(midTurnRoot(service.validation, signal.Requested.RunID)); !errors.Is(err, os.ErrNotExist) || run.ending.ResourceState != "released" {
+		t.Fatalf("interrupted check still occupies its slot: %+v %v", run.ending, err)
 	}
 	for _, view := range views {
 		if view.RunID != run.request.RunID || filepath.IsAbs(view.Directory) {

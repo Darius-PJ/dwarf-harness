@@ -294,7 +294,7 @@ func (s *Service) midTurnAdmission(ctx context.Context, reads *historyReadSet, t
 				return nil
 			})
 			if err != nil || over || size > runtime.capacity.PerJob.MaterializedBytes || files > int64(runtime.profile.MaxFiles) {
-				return plan, midTurnRefuse("checks_native_capacity", "validation_capacity.per_job.materialized_bytes")
+				return plan, midTurnRefuse("checks_staging_capacity", "validation_capacity.per_job.materialized_bytes")
 			}
 		}
 	}

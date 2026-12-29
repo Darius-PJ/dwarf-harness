@@ -39,6 +39,7 @@ func TestGoEventReconcile(t *testing.T) {
 		suspect      bool
 	}{
 		{"complete", stream, 1, true, "passed", "required_passed", false},
+		{"different test process", strings.Replace(stream, ":1234", ":1235", 1), 1, true, "incomplete", "canary_unbound", true},
 		{"missing terminal", strings.Replace(stream, `{"Action":"pass","Package":"example.test/check","Test":"TestRequired"}`+"\n", "", 1), 1, true, "incomplete", "terminal_missing", false},
 		{"cached", strings.Replace(stream, `{"Action":"fail","Package":"example.test/check"}`, `{"Action":"output","Package":"example.test/check","Output":"ok example.test/check (cached)\n"}`+"\n"+`{"Action":"fail","Package":"example.test/check"}`, 1), 1, true, "incomplete", "cached_output", false},
 		{"passed canary", strings.Replace(stream, `"Action":"fail","Package":"example.test/check","Test":"TestDwarfCanaryV1"`, `"Action":"pass","Package":"example.test/check","Test":"TestDwarfCanaryV1"`, 1), 1, true, "incomplete", "canary_passed", true},
@@ -57,7 +58,7 @@ func TestGoEventReconcile(t *testing.T) {
 				p = p[n:]
 			}
 			r.finish()
-			f := ledger.ValidationAttemptFinished{Started: true, ExitKnown: true, ExitCode: &row.exit, RootExited: true, TreeClosed: row.closed, IOJoined: true, ClosureProof: "live", InputIntegrity: "verified"}
+			f := ledger.ValidationAttemptFinished{Started: true, RootPID: 1234, ExitKnown: true, ExitCode: &row.exit, RootExited: true, TreeClosed: row.closed, IOJoined: true, ClosureProof: "live", InputIntegrity: "verified"}
 			reconcileGo(r, &f, "", false)
 			if f.Outcome != row.want || f.Reason != row.reason || f.RunnerSuspect != row.suspect {
 				t.Fatalf("outcome=%s reason=%s suspect=%v; want %s/%s/%v", f.Outcome, f.Reason, f.RunnerSuspect, row.want, row.reason, row.suspect)

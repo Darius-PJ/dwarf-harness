@@ -121,6 +121,7 @@ func landCommandFor(ids lineIDs, op string, args any) session.Command {
 // The read and its single continuation occupy the typed line's place in
 // the queue. Neither a later message nor a reconnect can get between them.
 func (r *runner) continueLand(ids lineIDs, action landAction, command session.Command) {
+	r.checkSubmission(command.Operation)
 	r.pending = slices.Insert(r.pending, 0, job{ids: ids, land: action, command: command})
 }
 

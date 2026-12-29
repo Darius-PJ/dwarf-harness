@@ -25,7 +25,7 @@ const goSeedTest = "package seed\nimport \"testing\"\nfunc TestDwarfSeed(t *test
 
 type goSeedResult struct {
 	closed, seeded bool
-	build          ledger.ValidationAttemptFinished
+	build          hostRun
 }
 
 // Entries are immutable after done closes. A failed builder wakes its waiters
@@ -88,24 +88,14 @@ func StorageKeys(spec ledger.EnvironmentSpec) (seed, converter string, err error
 	return "g" + key.String(), "t" + spec.ToolchainManifestSHA256.String(), nil
 }
 
-func goSeedArguments(wall int64) ([]string, error) {
-	return goArguments(ledger.CheckSpec{
-		Package: ".", WallMS: wall,
-		Inventory: []ledger.ValidationInventoryNode{{Package: "dwarf.invalid/seed", Name: "TestDwarfSeed"}},
-		Canary:    ledger.ValidationCanarySpec{TestName: "TestDwarfSeed"},
-	})
+// This host-generated module alone can run go test on the host. No check
+// definition, package name or project source is an input to this command.
+func goSeedArguments(timeout string) []string {
+	return []string{"test", "-json", "-count=1", "-p=1", "-vet=off", "-timeout=" + timeout, "-run=^(TestDwarfSeed)$", "."}
 }
 
 func goSeedKey(spec ledger.EnvironmentSpec) (ledger.Digest, error) {
-	args, err := goSeedArguments(0)
-	if err != nil {
-		return ledger.Digest{}, err
-	}
-	for i, arg := range args {
-		if strings.HasPrefix(arg, "-timeout=") {
-			args[i] = "-timeout="
-		}
-	}
+	args := goSeedArguments("")
 	type generatedFile struct {
 		Path  string `json:"path"`
 		Bytes []byte `json:"bytes"`
@@ -262,8 +252,6 @@ func (r *Runner) goSeed(ctx context.Context, root, runRoot, ownerRoot string, gr
 
 func (r *Runner) buildGoSeed(ctx context.Context, root, runRoot, ownerRoot string, grace time.Duration, a Attempt) (files []ledger.ValidationFile, seed goSeedResult, err error) {
 	seed.closed = true
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(a.Check.WallMS)*time.Millisecond)
-	defer cancel()
 	stage, err := os.MkdirTemp(runRoot, "seed-")
 	if err != nil {
 		return nil, seed, err
@@ -289,23 +277,23 @@ func (r *Runner) buildGoSeed(ctx context.Context, root, runRoot, ownerRoot strin
 	if err != nil {
 		return nil, seed, err
 	}
-	args, err := goSeedArguments(a.Check.WallMS)
-	if err != nil {
-		return nil, seed, err
+	remaining := time.Duration(a.Check.WallMS) * time.Millisecond
+	if deadline, ok := ctx.Deadline(); ok {
+		remaining = min(remaining, time.Until(deadline))
 	}
+	if remaining <= 0 {
+		return nil, seed, context.DeadlineExceeded
+	}
+	args := goSeedArguments(remaining.String())
 	goSeeds.Lock()
 	goSeeds.builds[root]++
 	goSeeds.Unlock()
-	if ownerRoot == "" {
-		ownerRoot = filepath.Join(stage, "processes")
-	}
 	build := hostCommand(ctx, ownerRoot, env.program, args, module, env.values, nil, goSeedOutputBytes, grace, a.Check.Processes)
 	seed.closed = build.closed
-	if build.pid != 0 {
-		seed.build.Started = true
-		applyHostFinish(&seed.build, build)
+	if !seed.closed {
+		seed.build = build
 	}
-	if !seed.closed || !build.complete || build.err != nil || build.result.ExitCode != 0 || ctx.Err() != nil {
+	if !build.succeeded() || ctx.Err() != nil {
 		return nil, seed, errors.Join(build.err, ctx.Err(), ledger.ErrInvalid)
 	}
 	cache := filepath.Join(stage, "state", "gocache")

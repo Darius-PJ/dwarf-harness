@@ -193,7 +193,7 @@ func (s *Service) validationConfiguration(ctx context.Context, ids submissionIDs
 		return plan, validationRefuse("unavailable", "policy_unavailable", "field_law")
 	}
 	plan.subject = subject
-	plan.request = ledger.ValidationRequested{Origin: ledger.ValidationOrigin{AgentID: ids.agent, ExecutionSessionID: ids.session, ContextID: ids.context, TurnID: turn}, Trigger: trigger, Subject: subject.Descriptor(), ActivationRecordHash: active.RecordHash, Epoch: int64(active.Epoch), FieldLawSHA256: active.Target.FieldLawSHA256, ValidationPolicyHash: active.Target.ValidationPolicyHash, CheckPolicyHash: policy.CheckPolicyHash, EnvironmentPolicyHash: policy.EnvironmentPolicyHash}
+	plan.request = ledger.ValidationRequested{Backend: ledger.ValidationSandboxBackend, Origin: ledger.ValidationOrigin{AgentID: ids.agent, ExecutionSessionID: ids.session, ContextID: ids.context, TurnID: turn}, Trigger: trigger, Subject: subject.Descriptor(), ActivationRecordHash: active.RecordHash, Epoch: int64(active.Epoch), FieldLawSHA256: active.Target.FieldLawSHA256, ValidationPolicyHash: active.Target.ValidationPolicyHash, CheckPolicyHash: policy.CheckPolicyHash, EnvironmentPolicyHash: policy.EnvironmentPolicyHash}
 	plan.resources = runtime.capacity.PerJob
 	for _, id := range checks.Required {
 		var check ledger.CheckSpec

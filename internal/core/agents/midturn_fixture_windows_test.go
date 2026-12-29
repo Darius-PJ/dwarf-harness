@@ -131,7 +131,7 @@ func midTurnReleaseHeld(t *testing.T, f *validationFixture, notice midTurnNative
 	start := *f.service.p.midturn[notice.run].attempts[notice.ordinal-1].start
 	root := midTurnRoot(f.service.validation, notice.run)
 	f.service.mu.Unlock()
-	paths := validation.MidTurnLayout(root, start.ExecutionID)
+	paths := validation.MidTurnLayout(root, start.ExecutionID, start.NativeRootID)
 	entries, err := os.ReadDir(filepath.Join(paths.Native, "runs"))
 	if err != nil || len(entries) != 1 || !entries[0].IsDir() {
 		t.Fatalf("real native working tree missing: %v %v", entries, err)

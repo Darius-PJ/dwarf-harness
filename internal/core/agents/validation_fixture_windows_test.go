@@ -39,7 +39,11 @@ func newValidationFixture(t *testing.T, sources []string, hook bool, handler htt
 			http.Error(w, "unexpected", 500)
 		}
 	}
-	turn := newTurnFixture(t, "anthropic", handler, nil)
+	return validationFixtureForTurn(t, newTurnFixture(t, "anthropic", handler, nil), sources, hook)
+}
+
+func validationFixtureForTurn(t *testing.T, turn *turnFixture, sources []string, hook bool) *validationFixture {
+	t.Helper()
 	if err := turn.workspace.Close(); err != nil {
 		t.Fatal(err)
 	}
