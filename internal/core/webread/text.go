@@ -34,8 +34,12 @@ func Text(mediaType string, body []byte, base *url.URL) (string, error) {
 	return strings.Map(pageRune, string(body)), nil
 }
 
+func controlOrTag(r rune) bool {
+	return unicode.IsControl(r) || r >= 0xe0000 && r <= 0xe007f
+}
+
 func pageRune(r rune) rune {
-	if r < ' ' && r != '\t' && r != '\n' || r >= 0x7f && r <= 0x9f || r >= 0xe0000 && r <= 0xe007f {
+	if r != '\t' && r != '\n' && controlOrTag(r) {
 		return -1
 	}
 	return r
@@ -43,16 +47,14 @@ func pageRune(r rune) rune {
 
 func extractHTML(body []byte, base *url.URL) string {
 	// The body already bounds the tokenizer. A single text or script token
-	// can span almost all of it. Raw partitions the input before unescaping.
+	// can span almost all of it.
 	z := html.NewTokenizer(bytes.NewReader(body))
-	remaining := len(body)
 	var out htmlText
 	var drop bool
 	var target string
 	var linkStart int
 	for {
 		token := z.Next()
-		remaining -= len(z.Raw())
 		switch token {
 		case html.ErrorToken: // EOF: the reader is in memory and has no token limit.
 			return out.result()
@@ -77,11 +79,11 @@ func extractHTML(body []byte, base *url.URL) string {
 				"tbody", "td", "tfoot", "th", "thead", "title", "tr", "ul":
 				out.sep = '\n'
 			case "a":
-				if token == html.StartTagToken {
+				if token == html.StartTagToken && out.linkBytes <= MaxBodyBytes {
 					linkStart = out.text.Len()
 					target = linkTarget(z, attrs, base)
 				} else if token == html.EndTagToken && target != "" {
-					out.endLink(target, linkStart, remaining)
+					out.endLink(target, linkStart)
 					target = ""
 				}
 			}
@@ -96,12 +98,17 @@ func linkTarget(z *html.Tokenizer, attrs bool, base *url.URL) string {
 		if string(key) != "href" {
 			continue
 		}
-		a, ok := parse(strings.TrimSpace(string(value)), base)
+		// Never turn a link into a different destination by filtering it.
+		href := string(value)
+		if strings.ContainsFunc(href, controlOrTag) {
+			return ""
+		}
+		a, ok := parse(strings.TrimSpace(href), base)
 		if !ok {
 			return ""
 		}
 		target := a.Full()
-		if base != nil && target == base.String() {
+		if strings.ContainsFunc(target, controlOrTag) || base != nil && target == base.String() {
 			return ""
 		}
 		return target
@@ -110,10 +117,16 @@ func linkTarget(z *html.Tokenizer, attrs bool, base *url.URL) string {
 }
 
 type htmlText struct {
-	text    strings.Builder
-	sep     byte // pending whitespace: a block break takes precedence over a space
-	pre     bool
-	omitted bool
+	text      strings.Builder
+	sep       byte // pending whitespace: a block break takes precedence over a space
+	pre       bool
+	links     []linkNote
+	linkBytes int // includes the first note that could not possibly fit
+}
+
+type linkNote struct {
+	at   int // byte offset in the decoded words, before inserting any notes
+	text string
 }
 
 func (out *htmlText) write(s string) {
@@ -139,31 +152,59 @@ func (out *htmlText) write(s string) {
 
 const omittedLinks = "\n[Some link addresses were left out because this page has too many.]"
 
-func (out *htmlText) endLink(target string, start, remaining int) {
-	if strings.TrimSpace(out.text.String()[start:]) == target {
+func (out *htmlText) endLink(target string, start int) {
+	words := out.text.String()
+	if strings.TrimSpace(words[start:]) == target {
 		return
 	}
-	// A short relative href can repeat a long base many times. Leave room
-	// for all remaining page bytes, the separating space and parentheses,
-	// and one notice in case this or a later address does not fit.
-	if out.text.Len()+len(target)+3+remaining+len(omittedLinks) > MaxBodyBytes {
-		out.omitted = true
-		return
+	sep := " "
+	if len(words) == 0 && len(out.links) == 0 || strings.HasSuffix(words, "\n") {
+		sep = ""
+	} else if out.sep == '\n' {
+		sep = "\n"
 	}
-	out.write(" (" + target + ")")
+	note := sep + "(" + target + ")"
+	// A short relative href can repeat a long base many times. Stop
+	// collecting once the notes alone would exceed the output bound.
+	out.linkBytes += len(note)
+	if out.linkBytes <= MaxBodyBytes {
+		out.links = append(out.links, linkNote{at: len(words), text: note})
+	}
 }
 
 func (out *htmlText) result() string {
-	text := out.text.String()
-	var notice string
-	if out.omitted {
-		notice = omittedLinks
-	}
-	if limit := MaxBodyBytes - len(notice); len(text) > limit {
-		for !utf8.RuneStart(text[limit]) {
-			limit--
+	// References can expand when decoded. Only the finished words tell us
+	// how many bytes are left for link addresses and an omission notice.
+	words := out.text.String()
+	if len(words) > MaxBodyBytes {
+		end := MaxBodyBytes
+		for !utf8.RuneStart(words[end]) {
+			end--
 		}
-		text = text[:limit]
+		return words[:end]
 	}
-	return text + notice
+	if len(out.links) == 0 {
+		return words
+	}
+	room := MaxBodyBytes - len(words)
+	var notice string
+	if out.linkBytes > room && len(omittedLinks) <= room {
+		notice = omittedLinks
+		room -= len(notice)
+	}
+	var result strings.Builder
+	result.Grow(min(MaxBodyBytes, len(words)+out.linkBytes))
+	start := 0
+	for _, link := range out.links {
+		if len(link.text) > room {
+			break
+		}
+		result.WriteString(words[start:link.at])
+		result.WriteString(link.text)
+		room -= len(link.text)
+		start = link.at
+	}
+	result.WriteString(words[start:])
+	result.WriteString(notice)
+	return result.String()
 }

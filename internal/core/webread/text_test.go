@@ -36,16 +36,17 @@ func TestWebText(t *testing.T) {
 	})
 	t.Run("link expansion keeps the page's words", func(t *testing.T) {
 		t.Parallel()
-		const link = `<a href="next">read</a>`
-		words := strings.Repeat("x", MaxBodyBytes-len(link)-100) + " end"
+		// Each five-byte &nLt; expands to six bytes. The decoded words
+		// exactly fill the page, leaving no room even for an omission notice.
+		prefix := "read " + strings.Repeat("\u226a\u20d2", 200)
+		tail := strings.Repeat("x", MaxBodyBytes-len(prefix)-len(" end")) + " end"
 		page := Page{
-			URL:       pageAddress(t, "https://example.org/"+strings.Repeat("a", 200)+"/start"),
+			URL:       pageAddress(t, "https://example.org/guide/start"),
 			MediaType: "text/html",
-			Body:      []byte(link + " " + words),
+			Body:      []byte(`<a href="next">read</a> ` + strings.Repeat("&nLt;", 200) + tail),
 		}
-		got, err := page.Text()
-		if err != nil || len(got) > MaxBodyBytes || !strings.HasPrefix(got, "read "+words+"\n[") || !strings.HasSuffix(got, "]") {
-			t.Errorf("link expansion: got %d bytes, %v; want the words and an omission notice within the bound", len(got), err)
+		if got, err := page.Text(); err != nil || got != prefix+tail {
+			t.Errorf("link expansion: got %d bytes, %v; want all the decoded words and nothing else", len(got), err)
 		}
 	})
 	for _, row := range []struct{ media, body, cause string }{
